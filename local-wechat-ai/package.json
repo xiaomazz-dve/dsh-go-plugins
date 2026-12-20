@@ -1,0 +1,64 @@
+{
+  "name": "local-wechat-ai",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "description": "微信AI自动回复控制台：开关、固定首条、Qwen追问、白名单与拟人节奏。",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0 || >=0.3.0-alpha.1 <0.4.0-0"
+  },
+  "dshGo": {
+    "v": 1,
+    "title": {
+      "zh": "微信AI回复",
+      "en": "WeChat AI reply"
+    },
+    "icon": "wechat",
+    "contributes": {
+      "composer.strip": [
+        {
+          "id": "status",
+          "icon": "wechat",
+          "text": "微信AI回复",
+          "panel": "overview"
+        }
+      ],
+      "panels": [
+        {
+          "id": "overview",
+          "title": "总览",
+          "icon": "robot",
+          "placement": ["chat.panel", "session.tab", "features"],
+          "presentation": "page"
+        },
+        {
+          "id": "reply",
+          "title": "回复设置",
+          "icon": "edit",
+          "placement": ["session.tab", "features"],
+          "presentation": "page"
+        },
+        {
+          "id": "contacts",
+          "title": "联系人与节奏",
+          "icon": "user",
+          "placement": ["session.tab", "features"],
+          "presentation": "page"
+        },
+        {
+          "id": "qwen",
+          "title": "Qwen 设置",
+          "icon": "model",
+          "placement": ["session.tab", "features"],
+          "presentation": "page"
+        }
+      ]
+    }
+  }
+}

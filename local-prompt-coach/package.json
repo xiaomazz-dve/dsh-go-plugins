@@ -1,0 +1,52 @@
+{
+  "name": "local-prompt-coach",
+  "version": "0.1.0",
+  "private": true,
+  "description": "提示词教练：用户主动点按，只给一个最值得改的提示词习惯，并本地记录练习进度。",
+  "type": "module",
+  "main": "lib/index.js",
+  "files": ["lib", "cordis.patch.yml", "README.md"],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0 || >=0.3.0-alpha.1 <0.4.0-0",
+    "node": ">=22.19"
+  },
+  "dshGo": {
+    "v": 1,
+    "minApp": "1.0.11",
+    "title": { "zh": "提示词教练", "en": "Prompt coach" },
+    "icon": "lightbulb",
+    "wants": ["draft"],
+    "contributes": {
+      "composer.actions": [
+        {
+          "id": "coach",
+          "label": { "zh": "教练", "en": "Coach" },
+          "icon": "lightbulb"
+        }
+      ],
+      "panels": [
+        {
+          "id": "coach-panel",
+          "title": { "zh": "提示词教练", "en": "Prompt coach" },
+          "icon": "lightbulb",
+          "placement": ["chat.panel", "session.tab", "features"],
+          "presentation": "sheet"
+        },
+        {
+          "id": "coach-settings",
+          "title": { "zh": "教练设置", "en": "Coach settings" },
+          "icon": "settings",
+          "placement": ["features"]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "local-background-screen",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0 || >=0.3.0-alpha.1 <0.4.0-0"
+  },
+  "dshGo": {
+    "v": 1,
+    "title": { "zh": "虚拟屏优先", "en": "Virtual screen first" },
+    "icon": "phone",
+    "contributes": {
+      "composer.actions": [
+        {
+          "id": "bg-task",
+          "label": { "zh": "虚拟屏执行", "en": "Background" },
+          "icon": "phone"
+        }
+      ],
+      "panels": [
+        {
+          "id": "about",
+          "title": { "zh": "虚拟屏", "en": "Virtual screen" },
+          "icon": "phone",
+          "placement": ["features"]
+        }
+      ]
+    }
+  }
+}
