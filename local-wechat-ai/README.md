@@ -12,8 +12,8 @@
 - `runner/discover_adb.py`：ADB 探测脚本，优先尝试已保存串号，失败时扫描 `127.0.0.1:5555` 和 `127.0.0.1:30000–65535` 并更新 `adb_serial`。
 - `runner/ensure_engine_runner.sh`：DSH 引擎宿主里按需启动 runner 的 helper。
 - `runner/start.sh`、`stop.sh`、`termux_env.sh`：Termux 启停脚本。
-- `android/wxui.jar`、`android/wxui/WxUiMain.java`：基于 UiAutomation 的读屏/文本输入辅助。
-- `android/vdisplay`、`android/vd.jar`、`android/vd/VdMain.java`：创建隐藏虚拟屏的辅助程序。
+- `android/wxui.jar`、`android/WxUiMain.java`：基于 UiAutomation 的读屏/文本输入辅助。
+- `android/vdisplay`、`android/vd.jar`、`android/VdMain.java`：创建隐藏虚拟屏的辅助程序。
 
 ## 插件用法
 
