@@ -1,9 +1,244 @@
-# 每日大脑（local-daily-mind）
+# 每日大脑（DailyMind）
 
-- 输入框上方胶囊「存为灵感」：把当前输入框内容存进收件库
-- 长按助手消息「存入灵感库」：把该条回复存进收件库
-- 状态条「今日大脑：N 条」：点开今日总结面板
-- 面板：今日大脑、收件箱、采集状态
+把散落在 **DSH Go、得到大脑、DeepSeek、Grok、抖音** 里的每日记录，收进一个本地收件库，并在中午 12:00 生成分类日报。DSH Go 手机端有原生面板可以看今日总结、收件箱和采集状态。
 
-后台服务与数据在 `/root/DSH/daily-mind` 与 `/sdcard/Download/DSH-Go/DailyMind`。
-每天 12:00 自动采集并总结；面板里也可以点「立即总结」。
+> 个人自用项目：核心链路已在本机跑通，仍在持续迭代。没有官方个人历史 API 的来源使用 Android UI 自动化，稳定性会受 App 版本影响。
+
+## 解决什么问题
+
+一天里的“想法、问题、收藏”分散在多个 App：
+
+- 在 DSH Go 里问 AI 的问题；
+- 在得到大脑里记的笔记；
+- 在 DeepSeek / Grok 里聊过的话题；
+- 在抖音收藏的视频。
+
+它们很难被统一回顾。每日大脑做三件事：
+
+1. **收进来**：按来源适配器读取记录，统一成同一种 item 格式；
+2. **存得住**：写入本地 `inbox.jsonl`，按 id 去重，重复采集不会产生重复记录；
+3. **讲清楚**：按配置的分类让 LLM 输出当天总结、亮点和待办；模型失败时降级为按来源列出的原始摘要。
+
+## 组成
+
+| 部分 | 位置 | 作用 |
+| --- | --- | --- |
+| DSH Go 原生插件 | [`lib/index.js`](lib/index.js) | 胶囊、长按保存、状态条、今日大脑/收件箱/采集状态三个面板 |
+| Python 后台 | [`backend/daily_mind.py`](backend/daily_mind.py) | 采集、收件库、日报生成、HTTP 接口、定时任务 |
+| 来源适配器 | [`backend/adapters/`](backend/adapters) | DSH Go、得到大脑、DeepSeek、Grok、抖音 |
+| 运行脚本 | [`backend/ensure_daemon.sh`](backend/ensure_daemon.sh) 等 | 启动/停止后台服务 |
+| 配置示例 | [`backend/config.example.json`](backend/config.example.json) | 来源开关、模型认证、分类和总结时间 |
+
+插件和后台是分开的：插件负责 DSH Go 原生交互，后台是独立 Python 进程。这样重开 DSH Go 不会影响已采集的数据，后台也只在 `127.0.0.1` 暴露 HTTP 接口。
+
+## 架构
+
+```mermaid
+flowchart LR
+    subgraph Phone[Android / DSH Go 本机]
+        P[DSH Go 原生面板]
+        A1[DSH 会话文件]
+        A2[得到大脑 getnote CLI]
+        A3[DeepSeek App]
+        A4[Grok App]
+        A5[抖音收藏]
+    end
+
+    subgraph Backend[Python 后台 daily_mind.py]
+        C[collect_all]
+        I[(inbox.jsonl)]
+        S[summarize_day]
+        H[HTTP API 127.0.0.1:8790]
+        D[daemon 定时任务]
+    end
+
+    A1 --> C
+    A2 --> C
+    A3 -->|隐藏虚拟屏 + 无障碍结构树| C
+    A4 -->|隐藏虚拟屏 + 无障碍结构树| C
+    A5 -->|隐藏虚拟屏 + 无障碍结构树| C
+    C --> I
+    I --> S
+    S --> F[(daily/YYYY-MM-DD.md/json)]
+    D --> C
+    D --> S
+    H --> C
+    H --> S
+    F --> P
+    I --> P
+```
+
+## 来源
+
+| 来源 | 读取方式 | 读取内容 | 副作用 |
+| --- | --- | --- | --- |
+| `dsh` | 读取本地压缩会话文件（`zstandard`） | 用户消息 | 只读文件 |
+| `dedao` | 调用得到大脑官方 `getnote` CLI | 笔记标题、正文、标签、链接 | 只读 |
+| `deepseek` | 自带 `vdisplay`、`vd.jar`、`wxui.jar` 读无障碍结构树 | 历史侧边栏「今天 / 昨天」的对话标题 | 只打开侧边栏，不点开对话 |
+| `grok` | 同上 | 侧边栏新对话标题（首次只建立基线） | 只读 |
+| `douyin` | 同上 | 收藏视频的作者、文案、发布时间 | 只打开收藏视频，不点赞、不关注、不改收藏 |
+
+DeepSeek / Grok / 抖音适配器使用的 Android 辅助工具来自仓库里的 [`local-wechat-ai/android`](../local-wechat-ai/android)，需要先按该插件的说明部署到手机（`/data/local/tmp/vdisplay`、`/data/local/tmp/vd.jar`、`/data/local/tmp/wxui.jar`），并确保 ADB 连接可用。
+
+## 关键设计
+
+- **统一 item 模型**：来源、类型、标题、正文、URL、标签、创建时间，最终都落到 `inbox.jsonl`。
+- **幂等去重**：默认 id 为 `sha1(source|url|text)`；重复采集不会新增。得到大脑列表先拿到 preview、再补全正文时，会用更完整的正文更新原记录。
+- **采集与总结分离**：`collect` 只负责收，`summarize` 只读取时间窗口内的收件库并生成日报，可单独重跑某一天。
+- **LLM 输出约束**：要求只输出 JSON（总览、分类条目、亮点、待办），解析失败或模型不可用时降级为 `fallback_digest`。
+- **本地优先**：数据目录、日志和状态都在本机；后台只监听 `127.0.0.1:8790`。总结需要调用所配置的模型；如果模型是云端服务，摘要会把选中的记录文本发给模型，建议在配置里明确这一点。
+- **定时任务**：daemon 每 20 秒写心跳，到 `summaryTime` 后自动采集并生成当天日报；插件状态条会定期调用 `ensure_daemon.sh` 保活。
+- **路径可覆盖**：后台支持 `DAILY_MIND_DIR`；插件支持 `DAILY_MIND_SCRIPT` 和 `DAILY_MIND_ENSURE`，默认优先使用插件同目录的 `backend/`，没有时回退到 `/root/DSH/daily-mind/`。
+
+## 快速开始
+
+### 1. 准备后台
+
+要求 Python 3.10+。完整功能还需要：
+
+- `dsh` 来源：`zstandard`；
+- `dedao`：可执行的 `getnote` CLI；
+- `deepseek` / `grok` / `douyin`：Android ADB + 手机端 `vdisplay` / `vd.jar` / `wxui.jar`；
+- 总结模型：OpenAI 兼容的 `/chat/completions` 接口。
+
+```bash
+cd local-daily-mind/backend
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt
+
+# 数据目录：默认是 /sdcard/Download/DSH-Go/DailyMind；其他环境请改成自己的路径
+export DAILY_MIND_DIR=/sdcard/Download/DSH-Go/DailyMind
+
+python3 daily_mind.py init
+cp config.example.json "$DAILY_MIND_DIR/config.json"
+# 按需要编辑 config.json 的来源开关、模型和 ADB 串号
+
+python3 daily_mind.py collect --only dsh
+python3 daily_mind.py summarize --no-collect
+bash ensure_daemon.sh
+```
+
+也可以只启动 HTTP 服务或只在命令行运行：
+
+```bash
+python3 daily_mind.py serve        # 只启动 HTTP 服务
+python3 daily_mind.py daemon       # HTTP + 每日定时任务
+bash stop.sh                       # 停止 daemon
+```
+
+`ingest` 从标准输入读取一条文本记录，便于脚本手工入库：
+
+```bash
+printf '一个临时想法' | python3 daily_mind.py ingest --source manual --kind thought
+```
+
+### 2. 安装 DSH Go 插件
+
+```bash
+dsh plugin --profile web add /path/to/local-daily-mind
+```
+
+重启 DSH Go 引擎后，输入框上方会出现「今日大脑」状态条。插件默认先找同目录的 `backend/`，找不到时再使用 `/root/DSH/daily-mind/`；后台放在其他位置时，可以在引擎环境里设置：
+
+```bash
+DAILY_MIND_SCRIPT=/path/to/backend/daily_mind.py
+DAILY_MIND_ENSURE=/path/to/backend/ensure_daemon.sh
+```
+
+## 配置说明
+
+`backend/config.example.json` 是脱敏示例，实际的 `config.json` 不提交到仓库。主要字段：
+
+```json
+{
+  "summaryTime": "12:00",
+  "windowMode": "rolling24h",
+  "model": {
+    "baseUrl": "https://api.deepseek.com/v1",
+    "name": "deepseek-chat",
+    "auth": "bearer",
+    "apiKeyEnv": "DEEPSEEK_API_KEY"
+  }
+}
+```
+
+模型认证支持：
+
+| `auth` | 说明 |
+| --- | --- |
+| `none` | 不认证，适合本地 OpenAI 兼容服务 |
+| `bearer` | 发送 `Authorization: Bearer <apiKey>`；可用 `apiKey` 或 `apiKeyEnv` |
+| `dsh-account` | 读取 DSH 的 `.credentials.yaml` 中的 DeepSeek 账号 token；路径可用 `DSH_CREDENTIALS_PATH` 覆盖 |
+
+来源开关、采集周期和 Android 参数在 `sources` 中配置：
+
+- `dsh` / `dedao` 默认启用；
+- `deepseek`、`grok`、`douyin` 需要隐藏虚拟屏和 ADB，示例中默认关闭；
+- 抖音读取应用分身时，把 `sources.douyin.androidUser` 设为分身用户号（例如 `999`），并在 `account` 里写自己的本地备注；这些值只放在本地配置里。
+
+## HTTP 接口
+
+后台默认监听 `127.0.0.1:8790`：
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/health` | 健康检查 |
+| GET | `/status` | 来源采集状态、心跳、上次总结 |
+| GET | `/daily?date=YYYY-MM-DD` | 某天的日报 JSON |
+| GET | `/inbox?limit=50` | 收件库最近记录 |
+| GET | `/search?q=关键词` | 标题/正文搜索 |
+| POST | `/collect` | 立即采集（可传 `{"only":["dsh"]}`） |
+| POST | `/summarize` | 立即生成日报（可传 `{"date":"YYYY-MM-DD","collect":true}`） |
+| POST | `/ingest` | 写入一条记录 JSON |
+
+## 数据目录
+
+默认 `DAILY_MIND_DIR=/sdcard/Download/DSH-Go/DailyMind`，结构如下：
+
+```text
+DailyMind/
+├── config.json          # 本地配置，不提交仓库
+├── inbox.jsonl          # 统一收件库
+├── daily/               # YYYY-MM-DD.json / .md
+├── status.json          # 采集状态、服务心跳
+├── grok_titles.json     # Grok 已见过标题的基线
+├── daemon.pid
+├── daemon.log
+└── run.log
+```
+
+## 验证
+
+仓库里有两个不需要联网的离线测试：
+
+```bash
+# 插件：假宿主 + 临时数据目录，检查保存、去重、面板数据与状态条
+node local-daily-mind/test/plugin.test.mjs
+
+# 后台：init → ingest → 重复 ingest → status，检查 JSONL 与去重
+python3 local-daily-mind/test/test_backend.py
+```
+
+后台代码也需要能在 DSH Go 的本机环境中运行；真实采集依赖手机上的 App、ADB 和虚拟屏，不作为离线测试的覆盖范围。
+
+## 已知限制
+
+- **没有官方个人历史 API**：DeepSeek、Grok、抖音只能通过 UI 自动化读取；受 App 更新、系统字体和页面结构影响，需要维护选择器。
+- **只读的边界**：DeepSeek/Grok 只读取对话标题，不读取正文；抖音只读取收藏视频的作者/文案/时间，不点赞、不关注、不修改收藏。
+- **首次基线**：Grok 首次运行只记录已有标题作为基线，不把历史全部算进当天。
+- **模型质量**：总结依赖模型遵守 JSON 格式；失败时保底返回按来源列出的原始摘要。
+- **单机自用**：HTTP 接口只绑定回环地址，没有面向公网的多用户认证和并发控制；数据保护依赖设备本身。
+- **依赖外部工具**：`getnote` CLI、ADB、`vdisplay`、`vd.jar`、`wxui.jar` 需要单独准备，仓库不打包这些运行的二进制环境。
+
+## 后续可以做什么
+
+1. 用录制的 UI 结构树给适配器补离线测试，减少 App 更新回归；
+2. 增加失败重试、来源级退避和更清晰的采集健康指标；
+3. 将来源适配器抽象成更稳定的 provider 接口，并补一个本地模型示例配置；
+4. 把总结结果做版本对比，方便回看某次提示词/模型调整的效果。
+
+## 相关链接
+
+- [仓库首页](../README.md)
+- [Android 辅助工具（vdisplay / vd.jar / wxui.jar）](../local-wechat-ai/android)

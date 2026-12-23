@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 export const name = 'local-daily-mind'
 
@@ -10,8 +11,17 @@ const BASE_DIR = process.env.DAILY_MIND_DIR || '/sdcard/Download/DSH-Go/DailyMin
 const INBOX_PATH = path.join(BASE_DIR, 'inbox.jsonl')
 const DAILY_DIR = path.join(BASE_DIR, 'daily')
 const STATUS_PATH = path.join(BASE_DIR, 'status.json')
-const SCRIPT = '/root/DSH/daily-mind/daily_mind.py'
-const ENSURE_HELPER = '/root/DSH/daily-mind/ensure_daemon.sh'
+const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url))
+const BUNDLED_BACKEND = path.resolve(PLUGIN_DIR, '..', 'backend')
+const SCRIPT = process.env.DAILY_MIND_SCRIPT
+  || (fs.existsSync(path.join(BUNDLED_BACKEND, 'daily_mind.py'))
+    ? path.join(BUNDLED_BACKEND, 'daily_mind.py')
+    : '/root/DSH/daily-mind/daily_mind.py')
+const ENSURE_HELPER = process.env.DAILY_MIND_ENSURE
+  || (fs.existsSync(path.join(BUNDLED_BACKEND, 'ensure_daemon.sh'))
+    ? path.join(BUNDLED_BACKEND, 'ensure_daemon.sh')
+    : '/root/DSH/daily-mind/ensure_daemon.sh')
+const ENGINE_DIR = path.dirname(SCRIPT)
 const TZ = 'Asia/Shanghai'
 
 function pad(n) {
@@ -194,7 +204,7 @@ function statusData() {
   }
   if (status.heartbeatAt) items.push(['服务心跳', formatTime(status.heartbeatAt)])
   if (!items.length) items.push(['状态', '还没有采集记录'])
-  return { items, note: 'Grok 每 3 天读取一次；DeepSeek、抖音自动采集将在第 2 期接入。' }
+  return { items, note: '来源开关与采集频率由 config.json 控制；状态来自 status.json。' }
 }
 
 function runPython(args, timeoutMs = 55_000) {
@@ -203,7 +213,7 @@ function runPython(args, timeoutMs = 55_000) {
     let err = ''
     let done = false
     const child = spawn('python3', [SCRIPT, ...args], {
-      cwd: '/root/DSH/daily-mind',
+      cwd: ENGINE_DIR,
       env: { ...process.env, DAILY_MIND_DIR: BASE_DIR },
     })
     const timer = setTimeout(() => {
@@ -240,6 +250,7 @@ function startDaemon() {
     const child = spawn('/bin/bash', [ENSURE_HELPER], {
       detached: true,
       stdio: 'ignore',
+      cwd: path.dirname(ENSURE_HELPER),
       env: { ...process.env, DAILY_MIND_DIR: BASE_DIR },
     })
     child.unref()
@@ -252,7 +263,7 @@ function startDaemon() {
 function startCollect() {
   try {
     const child = spawn('python3', [SCRIPT, 'collect'], {
-      cwd: '/root/DSH/daily-mind',
+      cwd: ENGINE_DIR,
       env: { ...process.env, DAILY_MIND_DIR: BASE_DIR },
       detached: true,
       stdio: 'ignore',

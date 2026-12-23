@@ -1,0 +1,5 @@
+# 运行时依赖（标准库之外）
+# - PyYAML：auth=dsh-account 时读取 DSH 的凭据文件
+# - zstandard：dsh 来源读取压缩的 DSH 会话
+PyYAML>=6.0
+zstandard>=0.22

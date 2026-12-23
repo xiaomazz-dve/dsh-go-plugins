@@ -5,7 +5,10 @@
   "description": "每日大脑：收集每天的想法、AI 提问、得到大脑笔记和抖音收藏，每天 12 点分类总结。",
   "type": "module",
   "main": "lib/index.js",
-  "files": ["lib", "cordis.patch.yml", "README.md"],
+  "files": ["lib", "backend", "test", "cordis.patch.yml", "README.md"],
+  "scripts": {
+    "test": "node test/plugin.test.mjs"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
