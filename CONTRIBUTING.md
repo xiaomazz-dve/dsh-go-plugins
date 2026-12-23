@@ -20,6 +20,7 @@ make test        # 没有 make 时直接运行 sh scripts/test.sh
 
 - Node 测试：`local-prompt-coach`、`local-learn-space`、`local-daily-mind` 插件；
 - Python 测试：每日大脑后台的 CLI 冒烟测试，以及用 `local-daily-mind/test/fixtures/` 中脱敏录制 UI 结构树做的适配器解析回归。
+- 清单检查：每个插件都要声明 `engines.dsh`、`dshGo.minApp` 和入口文件，由 `scripts/check-manifests.mjs` 校验。
 
 ## 修改插件
 
@@ -34,6 +35,14 @@ make test        # 没有 make 时直接运行 sh scripts/test.sh
 - Python：标准库优先、四空格缩进，保留类型注解和 `from __future__ import annotations`。
 - 提交信息建议沿用 `feat(scope): ...` / `fix(scope): ...` / `docs(scope): ...`。
 - 不引入遥测；需要监听端口的后台只绑定 `127.0.0.1`；涉及发送消息或修改来源 App 数据的功能要默认关闭，或在 README 里明确说明触发条件。
+
+## DSH Go 更新后的兼容处理
+
+1. 先运行 `make test`；本机有插件测试工具包时，再用检查器检查受影响插件：
+   `node ~/.dsh/skills/dsh-go-plugin/kit/bin/check.mjs local-daily-mind --load --app <新版本> --lang zh`
+2. 如果新宿主或 App 破坏了旧插件，先在受影响插件的 `package.json` 里收紧 `engines.dsh` 上界（或 `dshGo.minApp`），避免新用户误装，并记录到 `CHANGELOG.md`。
+3. Issue 模板会收集 DSH Go App 版本、宿主/插件桥版本和插件版本；修复后提升 `engines.dsh` 下界 / `dshGo.minApp`，发布新的插件版本。
+4. UI 页面结构变化时，用脱敏后的新录制结构树更新 `local-daily-mind/test/fixtures/`，确保 `make test` 继续通过。
 
 ## PR 检查清单
 

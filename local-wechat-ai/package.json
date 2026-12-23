@@ -15,6 +15,7 @@
   },
   "dshGo": {
     "v": 1,
+    "minApp": "1.9.2",
     "title": {
       "zh": "微信AI回复",
       "en": "WeChat AI reply"

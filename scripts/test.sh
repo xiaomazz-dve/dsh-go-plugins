@@ -19,6 +19,7 @@ run() {
   fi
 }
 
+run "plugin manifests" node scripts/check-manifests.mjs
 run "local-prompt-coach (node)" node --test local-prompt-coach/test/*.test.js
 run "local-learn-space (node)" node --test local-learn-space/test/*.test.js
 run "local-daily-mind plugin (node)" node local-daily-mind/test/plugin.test.mjs
