@@ -1,0 +1,104 @@
+<?xml version='1.0' encoding='utf-8'?>
+<hierarchy rotation="0">
+  <node bounds="[0,0][1260,2800]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+    <node bounds="[0,0][1260,2800]" class="android.widget.LinearLayout" package="com.ss.android.ugc.aweme">
+      <node resource-id="android:id/content" bounds="[0,0][1260,2800]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+        <node resource-id="com.ss.android.ugc.aweme:id/kwu" bounds="[0,0][1260,2800]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+          <node resource-id="com.ss.android.ugc.aweme:id/rh5" bounds="[0,0][1260,2800]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+            <node resource-id="com.ss.android.ugc.aweme:id/kwu" bounds="[0,0][1260,2800]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+              <node resource-id="com.ss.android.ugc.aweme:id/viewpager" bounds="[0,0][1260,2800]" class="dmt.viewpager.DmtViewPager$MyAccessibilityDelegate" package="com.ss.android.ugc.aweme">
+                <node resource-id="com.ss.android.ugc.aweme:id/roe" bounds="[0,0][1260,2800]" class="android.widget.TabHost" package="com.ss.android.ugc.aweme">
+                  <node resource-id="com.ss.android.ugc.aweme:id/rm4" bounds="[0,0][1260,2800]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+                    <node resource-id="com.ss.android.ugc.aweme:id/1kk" bounds="[0,0][1260,2800]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+                      <node bounds="[0,0][1260,2800]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+                        <node resource-id="com.ss.android.ugc.aweme:id/qy8" bounds="[0,0][1260,2800]" class="android.widget.LinearLayout" package="com.ss.android.ugc.aweme">
+                          <node resource-id="com.ss.android.ugc.aweme:id/scroll_layout" bounds="[0,0][1260,2800]" class="android.widget.LinearLayout" package="com.ss.android.ugc.aweme">
+                            <node resource-id="com.ss.android.ugc.aweme:id/wl9" bounds="[0,0][1260,1769]" class="android.view.ViewGroup" package="com.ss.android.ugc.aweme">
+                              <node resource-id="com.ss.android.ugc.aweme:id/wil" bounds="[0,1629][1260,1769]" class="android.widget.HorizontalScrollView" package="com.ss.android.ugc.aweme">
+                                <node bounds="[0,1629][1260,1769]" class="android.widget.LinearLayout" package="com.ss.android.ugc.aweme">
+                                  <node content-desc="按钮" bounds="[504,1629][756,1769]" class="androidx.appcompat.app.ActionBar$Tab" package="com.ss.android.ugc.aweme">
+                                    <node resource-id="com.ss.android.ugc.aweme:id/1mv" bounds="[525,1629][735,1769]" class="android.view.ViewGroup" package="com.ss.android.ugc.aweme">
+                                      <node resource-id="com.ss.android.ugc.aweme:id/q2a" bounds="[577,1669][683,1729]" class="android.view.ViewGroup" package="com.ss.android.ugc.aweme">
+                                        <node text="收藏" content-desc="按钮" resource-id="android:id/text1" bounds="[577,1669][683,1729]" class="android.widget.TextView" package="com.ss.android.ugc.aweme" />
+                                      </node>
+                                    </node>
+                                  </node>
+                                </node>
+                              </node>
+                            </node>
+                            <node resource-id="com.ss.android.ugc.aweme:id/yn_" bounds="[0,1769][1260,2800]" class="androidx.viewpager.widget.ViewPager" package="com.ss.android.ugc.aweme">
+                              <node resource-id="com.ss.android.ugc.aweme:id/wg9" bounds="[0,1769][-1260,2800]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+                                <node resource-id="com.ss.android.ugc.aweme:id/i=t" bounds="[0,1769][-1260,2800]" class="android.view.ViewGroup" package="com.ss.android.ugc.aweme">
+                                  <node resource-id="com.ss.android.ugc.aweme:id/i=s" bounds="[0,1769][-1260,2800]" class="androidx.recyclerview.widget.RecyclerView" package="com.ss.android.ugc.aweme">
+                                    <node resource-id="com.ss.android.ugc.aweme:id/container" bounds="[0,1983][-2103,2539]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+                                      <node resource-id="com.ss.android.ugc.aweme:id/qa_" bounds="[0,1983][-2103,2539]" class="android.view.View" package="com.ss.android.ugc.aweme" />
+                                    </node>
+                                  </node>
+                                </node>
+                              </node>
+                              <node resource-id="com.ss.android.ugc.aweme:id/root_view" bounds="[0,1769][1260,2800]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+                                <node resource-id="com.ss.android.ugc.aweme:id/sn6" bounds="[0,1769][1260,2800]" class="android.widget.LinearLayout" package="com.ss.android.ugc.aweme">
+                                  <node bounds="[0,1769][1260,1951]" class="android.view.ViewGroup" package="com.ss.android.ugc.aweme">
+                                    <node resource-id="com.ss.android.ugc.aweme:id/075" bounds="[0,1769][1260,1951]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+                                      <node bounds="[0,1769][1260,1951]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+                                        <node resource-id="com.ss.android.ugc.aweme:id/wil" bounds="[0,1769][1260,1951]" class="android.widget.HorizontalScrollView" package="com.ss.android.ugc.aweme">
+                                          <node bounds="[0,1776][1260,1944]" class="android.widget.LinearLayout" package="com.ss.android.ugc.aweme">
+                                            <node content-desc="按钮" bounds="[42,1776][384,1944]" class="androidx.appcompat.app.ActionBar$Tab" package="com.ss.android.ugc.aweme">
+                                              <node bounds="[56,1816][370,1904]" class="android.widget.LinearLayout" package="com.ss.android.ugc.aweme">
+                                                <node text="我的收藏夹" resource-id="com.ss.android.ugc.aweme:id/gp5" bounds="[98,1834][328,1886]" class="android.widget.TextView" package="com.ss.android.ugc.aweme" />
+                                              </node>
+                                            </node>
+                                            <node content-desc="按钮" bounds="[384,1776][588,1944]" class="androidx.appcompat.app.ActionBar$Tab" package="com.ss.android.ugc.aweme">
+                                              <node bounds="[398,1816][574,1904]" class="android.widget.LinearLayout" package="com.ss.android.ugc.aweme">
+                                                <node text="视频" resource-id="com.ss.android.ugc.aweme:id/gp5" bounds="[440,1834][532,1886]" class="android.widget.TextView" package="com.ss.android.ugc.aweme" />
+                                              </node>
+                                            </node>
+                                          </node>
+                                        </node>
+                                      </node>
+                                    </node>
+                                  </node>
+                                  <node resource-id="com.ss.android.ugc.aweme:id/jz0" bounds="[0,1951][1260,2800]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+                                    <node bounds="[0,1951][1260,2800]" class="android.widget.LinearLayout" package="com.ss.android.ugc.aweme">
+                                      <node resource-id="com.ss.android.ugc.aweme:id/jzz" bounds="[0,1951][1260,2800]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+                                        <node resource-id="com.ss.android.ugc.aweme:id/wl4" bounds="[0,1951][1260,2800]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+                                          <node resource-id="com.ss.android.ugc.aweme:id/i=t" bounds="[0,1951][1260,2800]" class="com.bytedance.highperformanceview.layout.MeasureOnceRelativeLayout2" package="com.ss.android.ugc.aweme">
+                                            <node resource-id="com.ss.android.ugc.aweme:id/i=s" bounds="[0,1951][1260,2800]" class="androidx.recyclerview.widget.RecyclerView" package="com.ss.android.ugc.aweme">
+                                              <node resource-id="com.ss.android.ugc.aweme:id/container" bounds="[0,1955][417,2512]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+                                                <node resource-id="com.ss.android.ugc.aweme:id/qa_" bounds="[0,1955][417,2511]" class="android.view.View" package="com.ss.android.ugc.aweme" />
+                                              </node>
+                                              <node resource-id="com.ss.android.ugc.aweme:id/container" bounds="[421,1955][838,2512]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+                                                <node resource-id="com.ss.android.ugc.aweme:id/qa_" bounds="[421,1955][838,2511]" class="android.view.View" package="com.ss.android.ugc.aweme" />
+                                              </node>
+                                              <node resource-id="com.ss.android.ugc.aweme:id/container" bounds="[842,1955][1260,2512]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+                                                <node resource-id="com.ss.android.ugc.aweme:id/qa_" bounds="[842,1955][1260,2512]" class="android.view.View" package="com.ss.android.ugc.aweme" />
+                                              </node>
+                                              <node resource-id="com.ss.android.ugc.aweme:id/container" bounds="[0,2516][417,2800]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+                                                <node resource-id="com.ss.android.ugc.aweme:id/qa_" bounds="[0,2516][417,2800]" class="android.view.View" package="com.ss.android.ugc.aweme" />
+                                              </node>
+                                              <node resource-id="com.ss.android.ugc.aweme:id/container" bounds="[421,2516][838,2800]" class="android.widget.FrameLayout" package="com.ss.android.ugc.aweme">
+                                                <node resource-id="com.ss.android.ugc.aweme:id/qa_" bounds="[421,2516][838,2800]" class="android.view.View" package="com.ss.android.ugc.aweme" />
+                                              </node>
+                                            </node>
+                                          </node>
+                                        </node>
+                                      </node>
+                                    </node>
+                                  </node>
+                                </node>
+                              </node>
+                            </node>
+                          </node>
+                        </node>
+                      </node>
+                    </node>
+                  </node>
+                </node>
+              </node>
+            </node>
+          </node>
+        </node>
+      </node>
+    </node>
+  </node>
+</hierarchy>

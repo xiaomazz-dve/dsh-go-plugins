@@ -1,0 +1,34 @@
+<?xml version='1.0' encoding='utf-8'?>
+<hierarchy rotation="0">
+  <node bounds="[0,0][1260,2800]" class="android.widget.FrameLayout" package="com.vivo.doubleinstance">
+    <node bounds="[0,0][1260,2800]" class="android.widget.LinearLayout" package="com.vivo.doubleinstance">
+      <node resource-id="android:id/content" bounds="[0,0][1260,2800]" class="android.widget.FrameLayout" package="com.vivo.doubleinstance">
+        <node resource-id="com.vivo.doubleinstance:id/container" bounds="[0,0][1260,2800]" class="android.widget.FrameLayout" package="com.vivo.doubleinstance">
+          <node resource-id="com.vivo.doubleinstance:id/coordinator" bounds="[0,0][1260,2800]" class="android.view.ViewGroup" package="com.vivo.doubleinstance">
+            <node resource-id="com.vivo.doubleinstance:id/design_bottom_sheet" bounds="[0,2011][1260,2800]" class="android.widget.LinearLayout" package="com.vivo.doubleinstance">
+              <node resource-id="com.vivo.doubleinstance:id/sheet_dialog_title_container" bounds="[0,2011][1260,2207]" class="android.widget.RelativeLayout" package="com.vivo.doubleinstance">
+                <node resource-id="com.vivo.doubleinstance:id/container" bounds="[0,2062][1260,2188]" class="android.widget.RelativeLayout" package="com.vivo.doubleinstance">
+                  <node resource-id="com.vivo.doubleinstance:id/sheet_btn" bounds="[0,2062][1260,2188]" class="android.widget.RelativeLayout" package="com.vivo.doubleinstance">
+                    <node text="选择要使用的应用" resource-id="com.vivo.doubleinstance:id/sheet_dialog_title" bounds="[221,2093][1039,2156]" class="android.widget.TextView" package="com.vivo.doubleinstance" />
+                  </node>
+                </node>
+              </node>
+              <node bounds="[0,2207][1260,2800]" class="android.widget.ScrollView" package="com.vivo.doubleinstance">
+                <node resource-id="com.vivo.doubleinstance:id/container" bounds="[0,2207][1260,2800]" class="android.widget.LinearLayout" package="com.vivo.doubleinstance">
+                  <node bounds="[98,2263][1162,2517]" class="android.widget.LinearLayout" package="com.vivo.doubleinstance">
+                    <node resource-id="com.vivo.doubleinstance:id/main" bounds="[98,2263][630,2517]" class="android.widget.LinearLayout" package="com.vivo.doubleinstance">
+                      <node text="抖音" resource-id="android:id/text1" bounds="[98,2473][630,2517]" class="android.widget.TextView" package="com.vivo.doubleinstance" />
+                    </node>
+                    <node resource-id="com.vivo.doubleinstance:id/clone" bounds="[630,2263][1162,2517]" class="android.widget.LinearLayout" package="com.vivo.doubleinstance">
+                      <node text="Ⅱ·抖音" resource-id="android:id/text1" bounds="[630,2473][1162,2517]" class="android.widget.TextView" package="com.vivo.doubleinstance" />
+                    </node>
+                  </node>
+                </node>
+              </node>
+            </node>
+          </node>
+        </node>
+      </node>
+    </node>
+  </node>
+</hierarchy>

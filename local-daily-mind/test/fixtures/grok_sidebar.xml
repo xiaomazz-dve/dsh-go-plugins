@@ -1,0 +1,104 @@
+<?xml version='1.0' encoding='utf-8'?>
+<hierarchy rotation="0">
+  <node bounds="[0,0][1260,2800]" class="android.widget.FrameLayout" package="ai.x.grok">
+    <node bounds="[0,0][1260,2800]" class="android.widget.LinearLayout" package="ai.x.grok">
+      <node bounds="[0,0][1260,2800]" class="android.widget.FrameLayout" package="ai.x.grok">
+        <node resource-id="ai.x.grok:id/action_bar_root" bounds="[0,0][1260,2800]" class="android.widget.LinearLayout" package="ai.x.grok">
+          <node resource-id="android:id/content" bounds="[0,0][1260,2800]" class="android.widget.FrameLayout" package="ai.x.grok">
+            <node bounds="[0,0][1260,2800]" class="androidx.compose.ui.platform.ComposeView" package="ai.x.grok">
+              <node bounds="[0,0][1260,2800]" class="android.view.View" package="ai.x.grok">
+                <node bounds="[0,0][1260,2800]" class="android.view.View" package="ai.x.grok">
+                  <node bounds="[0,0][1260,2800]" class="android.view.View" package="ai.x.grok">
+                    <node bounds="[0,0][1008,2800]" class="android.view.View" package="ai.x.grok">
+                      <node bounds="[0,0][1008,2800]" class="android.view.View" package="ai.x.grok">
+                        <node bounds="[0,210][1008,378]" class="android.view.View" package="ai.x.grok">
+                          <node bounds="[28,210][980,378]" class="android.view.View" package="ai.x.grok">
+                            <node text="Grok 对话 01" bounds="[196,257][456,332]" class="android.widget.TextView" package="ai.x.grok" />
+                          </node>
+                        </node>
+                        <node bounds="[0,378][1008,546]" class="android.view.View" package="ai.x.grok">
+                          <node bounds="[28,378][980,546]" class="android.view.View" package="ai.x.grok">
+                            <node text="Grok 对话 02" bounds="[196,425][352,500]" class="android.widget.TextView" package="ai.x.grok" />
+                          </node>
+                        </node>
+                        <node bounds="[0,546][1008,714]" class="android.view.View" package="ai.x.grok">
+                          <node bounds="[28,546][980,714]" class="android.view.View" package="ai.x.grok">
+                            <node text="Grok 对话 03" bounds="[196,593][300,668]" class="android.widget.TextView" package="ai.x.grok" />
+                          </node>
+                        </node>
+                        <node bounds="[0,714][1008,882]" class="android.view.View" package="ai.x.grok">
+                          <node bounds="[28,714][980,882]" class="android.view.View" package="ai.x.grok">
+                            <node text="Grok 对话 04" bounds="[196,765][415,831]" class="android.widget.TextView" package="ai.x.grok" />
+                          </node>
+                        </node>
+                        <node bounds="[0,924][1008,1092]" class="android.view.View" package="ai.x.grok">
+                          <node bounds="[28,924][980,1092]" class="android.view.View" package="ai.x.grok">
+                            <node text="Grok 对话 05" bounds="[70,971][567,1046]" class="android.widget.TextView" package="ai.x.grok" />
+                          </node>
+                        </node>
+                        <node bounds="[0,1092][1008,1260]" class="android.view.View" package="ai.x.grok">
+                          <node bounds="[28,1092][980,1260]" class="android.view.View" package="ai.x.grok">
+                            <node text="Grok 对话 06" bounds="[70,1139][843,1214]" class="android.widget.TextView" package="ai.x.grok" />
+                          </node>
+                        </node>
+                        <node bounds="[0,1260][1008,1428]" class="android.view.View" package="ai.x.grok">
+                          <node bounds="[28,1260][980,1428]" class="android.view.View" package="ai.x.grok">
+                            <node text="Grok 对话 07" bounds="[70,1307][638,1382]" class="android.widget.TextView" package="ai.x.grok" />
+                          </node>
+                        </node>
+                        <node bounds="[0,1428][1008,1596]" class="android.view.View" package="ai.x.grok">
+                          <node bounds="[28,1428][980,1596]" class="android.view.View" package="ai.x.grok">
+                            <node text="Grok 对话 08" bounds="[70,1475][563,1550]" class="android.widget.TextView" package="ai.x.grok" />
+                          </node>
+                        </node>
+                        <node bounds="[0,1596][1008,1764]" class="android.view.View" package="ai.x.grok">
+                          <node bounds="[28,1596][980,1764]" class="android.view.View" package="ai.x.grok">
+                            <node text="Grok 对话 09" bounds="[70,1643][638,1718]" class="android.widget.TextView" package="ai.x.grok" />
+                          </node>
+                        </node>
+                        <node bounds="[0,1764][1008,1932]" class="android.view.View" package="ai.x.grok">
+                          <node bounds="[28,1764][980,1932]" class="android.view.View" package="ai.x.grok">
+                            <node text="Grok 对话 10" bounds="[70,1811][448,1886]" class="android.widget.TextView" package="ai.x.grok" />
+                          </node>
+                        </node>
+                        <node bounds="[0,1932][1008,2100]" class="android.view.View" package="ai.x.grok">
+                          <node bounds="[28,1932][980,2100]" class="android.view.View" package="ai.x.grok">
+                            <node text="Grok 对话 11" bounds="[70,1979][538,2054]" class="android.widget.TextView" package="ai.x.grok" />
+                          </node>
+                        </node>
+                        <node bounds="[0,2100][1008,2268]" class="android.view.View" package="ai.x.grok">
+                          <node bounds="[28,2100][980,2268]" class="android.view.View" package="ai.x.grok">
+                            <node text="Grok 对话 12" bounds="[70,2147][590,2222]" class="android.widget.TextView" package="ai.x.grok" />
+                          </node>
+                        </node>
+                      </node>
+                      <node bounds="[56,14][224,182]" class="android.view.View" package="ai.x.grok">
+                        <node content-desc="按钮" resource-id="history_drawer_search_button" bounds="[56,14][224,182]" class="android.widget.Button" package="ai.x.grok" />
+                      </node>
+                      <node bounds="[0,2422][1008,2800]" class="android.view.View" package="ai.x.grok">
+                        <node bounds="[70,2590][938,2758]" class="android.view.View" package="ai.x.grok">
+                          <node resource-id="history_drawer_account" bounds="[70,2590][238,2758]" class="android.view.View" package="ai.x.grok">
+                            <node bounds="[70,2590][238,2758]" class="android.view.View" package="ai.x.grok">
+                              <node content-desc="按钮" bounds="[91,2611][217,2737]" class="android.view.View" package="ai.x.grok" />
+                            </node>
+                          </node>
+                          <node resource-id="history_drawer_new_chat" bounds="[624,2590][938,2758]" class="android.view.View" package="ai.x.grok">
+                            <node content-desc="按钮" bounds="[624,2590][938,2758]" class="android.view.View" package="ai.x.grok" />
+                            <node text="聊天" bounds="[771,2637][875,2712]" class="android.widget.TextView" package="ai.x.grok" />
+                          </node>
+                        </node>
+                      </node>
+                    </node>
+                    <node bounds="[1008,0][1260,2800]" class="android.view.View" package="ai.x.grok">
+                      <node content-desc="关闭历史" bounds="[1008,0][1260,2800]" class="android.view.View" package="ai.x.grok" />
+                    </node>
+                  </node>
+                </node>
+              </node>
+            </node>
+          </node>
+        </node>
+      </node>
+    </node>
+  </node>
+</hierarchy>

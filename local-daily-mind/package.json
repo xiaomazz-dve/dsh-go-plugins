@@ -7,7 +7,7 @@
   "main": "lib/index.js",
   "files": ["lib", "backend", "test", "docs", "cordis.patch.yml", "README.md"],
   "scripts": {
-    "test": "node test/plugin.test.mjs"
+    "test": "node test/plugin.test.mjs && python3 -m unittest discover -s test -p 'test_*.py'"
   },
   "dsh": {
     "bundle": {
