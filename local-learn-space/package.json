@@ -1,0 +1,45 @@
+{
+  "name": "local-learn-space",
+  "version": "0.1.0",
+  "private": true,
+  "description": "学习空间（DSH Go 原生面板）：查看课程进度、节点笔记、错题和学习记录，读取 dsh-learn-space 在同一数据目录下的 Markdown。",
+  "type": "module",
+  "main": "lib/index.js",
+  "files": ["lib", "cordis.patch.yml", "README.md"],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.3.0-alpha.1 <0.4.0-0",
+    "node": ">=22.19"
+  },
+  "dshGo": {
+    "v": 1,
+    "minApp": "1.0.11",
+    "title": { "zh": "学习空间", "en": "Learning space" },
+    "icon": "school",
+    "contributes": {
+      "composer.strip": [
+        {
+          "id": "learn-strip",
+          "icon": "school",
+          "panel": "learn"
+        }
+      ],
+      "panels": [
+        {
+          "id": "learn",
+          "title": { "zh": "学习空间", "en": "Learning space" },
+          "icon": "school",
+          "placement": ["chat.panel", "session.tab", "features", "plugin"],
+          "presentation": "sheet"
+        }
+      ]
+    }
+  }
+}
