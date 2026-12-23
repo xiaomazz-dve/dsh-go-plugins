@@ -169,7 +169,7 @@ function inboxData() {
     dedao: '得到大脑',
     deepseek: 'DeepSeek',
     grok: 'Grok',
-    douyin: '抖音2',
+    douyin: '抖音',
     manual: '手动',
   }
   for (const item of items.slice(-40).reverse()) {

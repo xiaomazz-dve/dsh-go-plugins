@@ -1,7 +1,10 @@
-"""读取抖音2（应用分身 user 999 / 小号「姑溪」）收藏夹里的视频描述。
+"""读取抖音收藏夹里的视频描述。
 
-自动流程：启动抖音2到隐藏虚拟屏 -> 进入「我 -> 收藏 -> 视频」 -> 逐个打开视频读取
+自动流程：启动抖音到隐藏虚拟屏 -> 进入「我 -> 收藏 -> 视频」 -> 逐个打开视频读取
 作者、文案、发布时间 -> 返回列表。只做只读操作，不点赞、不关注、不修改收藏。
+
+默认读取当前用户；如果要读取应用分身或小号，设置 sources.douyin.androidUser
+与 account（两者都只在本地配置里，不需要写进代码）。
 
 不依赖截屏识别；界面文字来自 wxui 无障碍结构树。视频分享面板在当前版本只提供
 「复制口令」而没有直接链接，因此这里只保存作者/文案，用户发到得到大脑的链接笔记
@@ -22,13 +25,13 @@ from pathlib import Path
 
 NAME = "douyin"
 META = {
-    "title": "抖音2",
-    "description": "读取抖音2（应用分身）收藏夹视频的作者和文案。",
-    "defaultName": "抖音2",
+    "title": "抖音",
+    "description": "读取抖音收藏夹视频的作者和文案；支持应用分身，账号可在设置里填写。",
+    "defaultName": "抖音",
     "defaultIntervalHours": 24,
     "fields": [
-        {"key": "androidUser", "label": "Android 用户", "type": "number", "integer": True, "min": 0, "max": 999, "default": 999},
-        {"key": "account", "label": "账号名称", "type": "text", "default": "姑溪", "maxLength": 40},
+        {"key": "androidUser", "label": "Android 用户", "type": "number", "integer": True, "min": 0, "max": 999, "default": 0},
+        {"key": "account", "label": "账号名称（本地备注）", "type": "text", "default": "", "maxLength": 40},
         {"key": "maxItems", "label": "每次最多采集条数", "type": "number", "integer": True, "min": 1, "max": 50, "default": 15},
         {"key": "stopAfterSeen", "label": "连续遇到已收录就停", "type": "number", "integer": True, "min": 1, "max": 20, "default": 3},
     ],
@@ -156,7 +159,7 @@ def _is_resolver(root: ET.Element | None) -> bool:
 
 
 def _launch_clone(serial: str, display: str, user: int) -> bool:
-    """把抖音2（分身 user 999）启动到虚拟屏；遇到 vivo 分身选择框就选右边那个。"""
+    """把抖音（可指定分身 user）启动到虚拟屏；遇到系统分身选择框就选右边那个。"""
     top = _top_on_display(serial, display)
     if f"u{user} com.ss.android.ugc.aweme/" in top:
         return True
@@ -305,8 +308,8 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
         or os.environ.get("DAILY_MIND_ADB_SERIAL")
         or "127.0.0.1:5555"
     )
-    user = int(settings.get("androidUser") or 999)
-    account = str(settings.get("account") or "姑溪")
+    user = int(settings.get("androidUser") or 0)
+    account = str(settings.get("account") or "")
     max_items = int(settings.get("maxItems") or 15)
     stop_after_seen = int(settings.get("stopAfterSeen") or 3)
     pkg = "com.ss.android.ugc.aweme"
@@ -314,9 +317,9 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
     if not display:
         raise RuntimeError("隐藏虚拟屏没有启动")
     if not _launch_clone(serial, display, user):
-        raise RuntimeError("抖音2 没有在虚拟屏启动（可能账号或分身已变更）")
+        raise RuntimeError("抖音没有在虚拟屏启动（可能账号或分身已变更）")
     if not _goto_favorites(serial, display, pkg):
-        raise RuntimeError("没能进入抖音2的收藏页")
+        raise RuntimeError("没能进入抖音的收藏页")
     # 回到列表顶部，确保先读到最新收藏
     for _ in range(4):
         _vdisplay(serial, f"swipe 630 1150 630 2500 350 {pkg}")
@@ -368,15 +371,16 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
             else:
                 seen_consecutive = 0
                 title = f"{author}：{caption[:60]}" if author else caption[:80]
+                source_label = f"抖音（{account}）" if account else "抖音"
                 results.append(
                     {
                         "id": uid,
                         "source": "douyin",
                         "kind": "video",
                         "title": title,
-                        "text": f"作者：{author}\n文案：{caption}\n发布时间：{info['published']}\n来源：抖音2（{account}）收藏",
+                        "text": f"作者：{author}\n文案：{caption}\n发布时间：{info['published']}\n来源：{source_label} 收藏",
                         "url": "",
-                        "tags": ["抖音2", "收藏", account],
+                        "tags": ["抖音", "收藏"] + ([account] if account else []),
                         "createdAt": datetime.now(since.tzinfo).isoformat(timespec="seconds"),
                         "meta": {
                             "account": account,
