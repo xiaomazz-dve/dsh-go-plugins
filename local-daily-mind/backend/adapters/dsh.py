@@ -9,6 +9,13 @@ from pathlib import Path
 
 NAME = "dsh"
 SESSIONS_ROOT = Path("/root/.dsh/sessions")
+META = {
+    "title": "DSH Go 对话",
+    "description": "读取 DSH Go 本地会话历史，不需要截屏。",
+    "defaultName": "DSH Go",
+    "defaultIntervalHours": 24,
+    "fields": [],
+}
 
 
 def _sid(*parts: str) -> str:

@@ -6,12 +6,12 @@
 
 [**项目说明 / 架构 / 取舍 / 复盘**](local-daily-mind/README.md) · [后台源码](local-daily-mind/backend) · [配置示例](local-daily-mind/backend/config.example.json)
 
-把散落在 **DSH Go、得到大脑、DeepSeek、Grok、抖音** 里的每日记录，收进一个本地收件库，并在中午 12:00 生成分类日报。DSH Go 原生面板可以看今日总结、收件箱和采集状态。
+把散落在 **DSH Go、得到大脑、DeepSeek、Grok、抖音** 里的每日记录，收进一个本地收件库，按每个软件自己的时间采集，并在每日总结时刻生成分类日报。DSH Go 原生面板可以看今日大脑、收件箱、采集源和添加/编辑软件。
 
 这个项目由三部分组成：
 
-- **原生插件**：胶囊「存为灵感」、长按消息「存入灵感库」、状态条「今日大脑：N 条」，以及三个原生面板；
-- **Python 后台**：多来源采集、`inbox.jsonl` 去重入库、模型总结与降级、HTTP 接口和定时任务；
+- **原生插件**：胶囊「存为灵感」、长按消息「存入灵感库」、状态条「今日大脑：N 条」，以及四个原生面板；可在采集源里直接添加软件、改采集时间或删除；
+- **Python 后台**：多来源采集、`inbox.jsonl` 去重入库、模型总结与降级、HTTP 接口和按来源独立的调度；
 - **来源适配器**：DSH 会话、得到大脑 `getnote` CLI、DeepSeek / Grok 侧边栏、抖音收藏，其中 Android 来源复用 `local-wechat-ai/android` 的 `vdisplay`、`vd.jar` 与 `wxui.jar`。
 
 与只有 UI 的小插件不同，它有独立后台、来源状态、失败降级和可重跑的数据管道，适合用来观察一个个人 AI 工具如何从“能用”走到“可维护”。
@@ -20,7 +20,7 @@
 
 | 插件 | 作用 | 说明 |
 | --- | --- | --- |
-| [local-daily-mind](local-daily-mind) | **每日大脑**：收集每天的想法、AI 提问、得到大脑笔记和抖音收藏，每天 12 点分类总结；面板可查看今日大脑、收件箱与采集状态。 | [项目说明](local-daily-mind/README.md) |
+| [local-daily-mind](local-daily-mind) | **每日大脑**：收集想法、AI 提问、得到大脑笔记、Grok 和抖音收藏，按来源自己的时间采集并生成每日总结；面板有今日大脑、收件箱、采集源、添加/编辑软件。 | [项目说明](local-daily-mind/README.md) |
 | [local-accelerator](local-accelerator) | 「闪电猫自动加速」：联网前自动打开并开启闪电猫加速器，结束后自动关闭。 | [用法与注意事项](local-accelerator/README.md) |
 | [local-background-screen](local-background-screen) | 「虚拟屏优先」：手机操控默认在后台虚拟屏执行，主屏保持不动。 | [用法与注意事项](local-background-screen/README.md) |
 | [local-prompt-coach](local-prompt-coach) | 「提示词教练」：点一下「教练」，每次只指出一个最值得改的提示词习惯。 | [用法与注意事项](local-prompt-coach/README.md) |

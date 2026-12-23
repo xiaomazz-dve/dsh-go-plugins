@@ -1,8 +1,8 @@
 {
   "name": "local-daily-mind",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "每日大脑：收集每天的想法、AI 提问、得到大脑笔记和抖音收藏，每天 12 点分类总结。",
+  "description": "每日大脑：收集想法、AI 提问、得到大脑笔记、Grok 和抖音收藏，按来源独立调度并生成每日总结。",
   "type": "module",
   "main": "lib/index.js",
   "files": ["lib", "backend", "test", "cordis.patch.yml", "README.md"],
@@ -20,7 +20,7 @@
   },
   "dshGo": {
     "v": 1,
-    "minApp": "1.0.11",
+    "minApp": "1.9.2",
     "title": { "zh": "每日大脑", "en": "Daily mind" },
     "icon": "lightbulb",
     "wants": ["draft", "message"],
@@ -57,9 +57,15 @@
           "placement": ["session.tab", "features"]
         },
         {
-          "id": "mind-status",
-          "title": { "zh": "采集状态", "en": "Status" },
+          "id": "mind-sources",
+          "title": { "zh": "采集源", "en": "Sources" },
           "icon": "settings",
+          "placement": ["chat.panel", "session.tab", "features"]
+        },
+        {
+          "id": "mind-source-edit",
+          "title": { "zh": "添加/编辑软件", "en": "Add / edit source" },
+          "icon": "edit",
           "placement": ["features"]
         }
       ]

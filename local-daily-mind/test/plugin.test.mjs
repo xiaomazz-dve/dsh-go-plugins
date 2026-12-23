@@ -45,12 +45,22 @@ assert(inbox[0].source === 'manual' && inbox[0].kind === 'thought', 'item fields
 let emitted
 const fakeScope = {}
 const caps = { locale: 'zh-CN' }
-for (const id of ['mind-daily', 'mind-inbox', 'mind-status']) {
+for (const id of ['mind-daily', 'mind-inbox', 'mind-sources', 'mind-source-edit']) {
   const view = panels[id].view(fakeScope, caps)
   assert(view && view.type === 'stack', id + ' view invalid')
   panels[id].data(fakeScope, (d) => { emitted = d }, {})
   assert(emitted, id + ' data missing')
 }
+const sourcesView = panels['mind-sources'].view(fakeScope, caps)
+const addAction = sourcesView.children
+  .find((child) => child.type === 'actions')?.items
+  .find((item) => item.action === 'add_software')
+assert(addAction && addAction.label.includes('添加软件'), 'missing prominent add-software action')
+const request = panels['mind-source-edit'].actions.request_software(fakeScope, {})
+assert(
+  request && typeof request.insert === 'string' && request.insert.includes('软件名'),
+  'new-software request should insert the template into the chat composer',
+)
 // strip 输出
 let stripOut
 const cleanup = stripFn(fakeScope, (d) => { stripOut = d }, caps)

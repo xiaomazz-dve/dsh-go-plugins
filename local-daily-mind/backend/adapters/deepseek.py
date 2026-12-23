@@ -15,6 +15,16 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 
 NAME = "deepseek"
+META = {
+    "title": "DeepSeek",
+    "description": "读取 DeepSeek App 在虚拟屏里的历史对话标题。",
+    "defaultName": "DeepSeek",
+    "defaultIntervalHours": 24,
+    "fields": [
+        {"key": "androidUser", "label": "Android 用户", "type": "number", "integer": True, "min": 0, "max": 999, "default": 0},
+        {"key": "maxItems", "label": "最多采集条数", "type": "number", "integer": True, "min": 1, "max": 100, "default": 20},
+    ],
+}
 V = "/data/local/tmp/vdisplay"
 WX_DUMP = "CLASSPATH=/data/local/tmp/wxui.jar app_process /system/bin wxui.WxUiMain dump"
 BASE_DIR = os.environ.get("DAILY_MIND_DIR", "/sdcard/Download/DSH-Go/DailyMind")
@@ -41,11 +51,16 @@ def _vdisplay(serial: str, command: str, timeout: int = 40) -> str:
 
 
 def _display_id(serial: str) -> str:
-    out = _shell(serial, "cat /data/local/tmp/vdisplay.state")
-    m = re.search(r"^display=(\d+)", out, re.M)
-    if not m:
-        out = _vdisplay(serial, "start")
-        m = re.search(r"display=(\d+)", out)
+    """Return a live hidden-display id, starting vdisplay when needed.
+
+    vdisplay closes itself after three minutes without input, and a stale
+    vdisplay.state can survive a crashed helper, so check the service status
+    instead of trusting the state file alone.
+    """
+    out = _vdisplay(serial, "status")
+    if "RUNNING" not in out:
+        out = _vdisplay(serial, "start", timeout=60)
+    m = re.search(r"display=(\d+)", out)
     return m.group(1) if m else ""
 
 

@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""每日大脑：把分散在 AI 对话、笔记和视频收藏里的内容收进统一收件库，生成每日分类总结。
+"""每日大脑：收集每天在 AI / 笔记 / 视频里的内容，按中午 12 点生成分类总结。
 
 数据目录默认 /sdcard/Download/DSH-Go/DailyMind，可用 DAILY_MIND_DIR 覆盖。
-适配器位于 adapters/ 下，每个模块提供 NAME 与 collect(settings, config, since, until)。
+适配器位于 adapters/ 下，每个模块提供 NAME 与 collect(settings, since, until)。
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
+import math
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -18,6 +21,8 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -32,6 +37,9 @@ LOG_PATH = BASE_DIR / "run.log"
 PID_PATH = BASE_DIR / "daemon.pid"
 # /sdcard 的 FUSE 文件系统不支持 flock，锁放在 /tmp。
 LOCK_PATH = Path("/tmp/daily_mind_inbox.lock")
+RUN_LOCK_PATH = Path("/tmp/daily_mind_run.lock")
+
+_RUN_THREAD_LOCK = threading.RLock()
 
 DEFAULT_CONFIG = {
     "enabled": True,
@@ -104,17 +112,139 @@ def load_config() -> dict:
         data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         data = {}
-    cfg = deep_merge(DEFAULT_CONFIG, data if isinstance(data, dict) else {})
-    # 补全可能缺失的来源配置
-    sources = dict(DEFAULT_CONFIG["sources"])
-    if isinstance(cfg.get("sources"), dict):
-        for name, value in cfg["sources"].items():
-            if isinstance(value, dict) and isinstance(sources.get(name), dict):
-                sources[name] = {**sources[name], **value}
-            else:
-                sources[name] = value
-    cfg["sources"] = sources
+    if not isinstance(data, dict):
+        data = {}
+    cfg = deep_merge(DEFAULT_CONFIG, data)
+    # sources 是用户配置：文件里一旦出现就只保留文件里的实例，删除/停用的来源
+    # 不能因为默认值又自动冒出来。
+    if isinstance(data.get("sources"), dict):
+        cfg["sources"] = {
+            str(name): (dict(value) if isinstance(value, dict) else {})
+            for name, value in data["sources"].items()
+        }
+    else:
+        cfg["sources"] = {name: dict(value) for name, value in DEFAULT_CONFIG["sources"].items()}
     return cfg
+
+
+def parse_hhmm(text, fallback: str = "12:00") -> tuple[int, int]:
+    for candidate in (text, fallback, "12:00"):
+        match = re.match(r"^(\d{1,2}):(\d{2})$", str(candidate or "").strip())
+        if not match:
+            continue
+        hour, minute = int(match.group(1)), int(match.group(2))
+        if 0 <= hour < 24 and 0 <= minute < 60:
+            return hour, minute
+    return 12, 0
+
+
+def format_hhmm(hour: int, minute: int) -> str:
+    return f"{hour:02d}:{minute:02d}"
+
+
+def effective_schedule(source_cfg: dict, cfg: dict) -> dict:
+    """Return the schedule used by the scheduler.
+
+    Old configs only have intervalHours. They used to be collected at summary
+    time, so keep that behavior: 24h -> every day at summary time, 72h -> every
+    3 days at summary time. Configs with an explicit scheduleMode are exact.
+    """
+    summary_time = str(cfg.get("summaryTime") or "12:00")
+    mode = str(source_cfg.get("scheduleMode") or "").strip().lower()
+    if mode in {"interval", "daily", "days"}:
+        try:
+            hours = float(source_cfg.get("intervalHours") or 24)
+        except (TypeError, ValueError):
+            hours = 24.0
+        if mode == "interval":
+            return {
+                "mode": "interval",
+                "intervalHours": max(0.1, hours),
+                "time": summary_time,
+                "days": 1,
+            }
+        hour, minute = parse_hhmm(source_cfg.get("scheduleTime"), summary_time)
+        try:
+            days = max(1, int(source_cfg.get("scheduleDays") or 1))
+        except (TypeError, ValueError):
+            days = 1
+        if mode == "daily":
+            days = 1
+        return {
+            "mode": mode,
+            "intervalHours": float(days * 24),
+            "time": format_hhmm(hour, minute),
+            "days": days,
+        }
+    try:
+        hours = float(source_cfg.get("intervalHours") or 24)
+    except (TypeError, ValueError):
+        hours = 24.0
+    if hours >= 24 and abs(hours / 24 - round(hours / 24)) < 1e-9:
+        days = max(1, int(round(hours / 24)))
+        return {
+            "mode": "daily" if days == 1 else "days",
+            "intervalHours": hours,
+            "time": summary_time,
+            "days": days,
+        }
+    return {"mode": "interval", "intervalHours": max(0.1, hours), "time": summary_time, "days": 1}
+
+
+def source_window_hours(source_cfg: dict, cfg: dict) -> float:
+    eff = effective_schedule(source_cfg, cfg)
+    if eff["mode"] == "interval":
+        return float(eff["intervalHours"])
+    if eff["mode"] == "daily":
+        return 24.0
+    return float(eff["days"] * 24)
+
+
+def next_run_at(source_cfg: dict, cfg: dict, last: datetime | None, now: datetime) -> datetime | None:
+    eff = effective_schedule(source_cfg, cfg)
+    if eff["mode"] == "interval":
+        if last is None:
+            return None
+        return last + timedelta(hours=float(eff["intervalHours"]))
+    hour, minute = parse_hhmm(eff["time"], str(cfg.get("summaryTime") or "12:00"))
+    if last is None:
+        candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if candidate <= now:
+            candidate += timedelta(days=1)
+        return candidate
+    if eff["mode"] == "daily":
+        candidate = last.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if candidate <= last:
+            candidate += timedelta(days=1)
+        return candidate
+    days = max(1, int(eff["days"]))
+    candidate = last.replace(hour=hour, minute=minute, second=0, microsecond=0) + timedelta(days=days)
+    while candidate <= last:
+        candidate += timedelta(days=days)
+    return candidate
+
+
+def source_is_due(source_cfg: dict, cfg: dict, last: datetime | None, now: datetime) -> bool:
+    if effective_schedule(source_cfg, cfg)["mode"] == "interval" and last is None:
+        return True
+    next_at = next_run_at(source_cfg, cfg, last, now)
+    return next_at is not None and now >= next_at
+
+
+@contextmanager
+def run_guard():
+    """Serialize collection/summary across daemon threads and CLI processes."""
+    with _RUN_THREAD_LOCK:
+        handle = open(RUN_LOCK_PATH, "a+", encoding="utf-8")
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            yield
+        finally:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            handle.close()
 
 
 def init_config(force: bool = False) -> str:
@@ -250,11 +380,332 @@ def load_adapter(source: str):
     return module
 
 
+def read_raw_config() -> dict:
+    ensure_dirs()
+    try:
+        data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_config_file(raw: dict) -> None:
+    ensure_dirs()
+    if CONFIG_PATH.exists():
+        try:
+            CONFIG_PATH.with_suffix(".json.bak").write_bytes(CONFIG_PATH.read_bytes())
+        except OSError:
+            pass
+    tmp = CONFIG_PATH.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(CONFIG_PATH)
+
+
+def validate_hhmm(text) -> tuple[int, int]:
+    match = re.match(r"^(\d{1,2}):(\d{2})$", str(text or "").strip())
+    if not match:
+        raise ValueError("采集时刻要写成 HH:MM，例如 08:00")
+    hour, minute = int(match.group(1)), int(match.group(2))
+    if not (0 <= hour < 24 and 0 <= minute < 60):
+        raise ValueError("采集时刻不在有效范围内")
+    return hour, minute
+
+
+def default_field_value(field: dict):
+    if "default" in field:
+        return field.get("default")
+    kind = str(field.get("type") or "text")
+    if kind == "toggle":
+        return False
+    if kind == "number":
+        return field.get("min", 0)
+    if kind == "select":
+        options = field.get("options") or []
+        if options:
+            first = options[0]
+            return first.get("value", first.get("label")) if isinstance(first, dict) else first
+        return ""
+    return ""
+
+
+def coerce_field_value(field: dict, value) -> object:
+    label = str(field.get("label") or field.get("key") or "字段")
+    kind = str(field.get("type") or "text")
+    if kind == "toggle":
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in {"1", "true", "yes", "on"}
+    if kind == "number":
+        if value is None or value == "":
+            raise ValueError(f"{label}需要一个数字")
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{label}需要一个数字")
+        if not math.isfinite(number):
+            raise ValueError(f"{label}需要一个数字")
+        if field.get("min") is not None and number < float(field["min"]):
+            raise ValueError(f"{label}不能小于 {field['min']}")
+        if field.get("max") is not None and number > float(field["max"]):
+            raise ValueError(f"{label}不能大于 {field['max']}")
+        if field.get("integer") or float(number).is_integer():
+            return int(number)
+        return number
+    if kind == "select":
+        allowed = []
+        for option in field.get("options") or []:
+            if isinstance(option, dict):
+                allowed.append(option.get("value", option.get("label")))
+            else:
+                allowed.append(option)
+        text = str(value or "")
+        if text not in [str(item) for item in allowed]:
+            raise ValueError(f"{label}的选项不正确")
+        return text
+    text = str(value or "").strip()
+    if field.get("required") and not text:
+        raise ValueError(f"{label}不能为空")
+    if field.get("maxLength") and len(text) > int(field["maxLength"]):
+        raise ValueError(f"{label}太长了")
+    return text
+
+
+def adapter_catalog() -> list[dict]:
+    root = Path(__file__).resolve().parent / "adapters"
+    catalog = []
+    preference = ["dsh", "dedao", "deepseek", "grok", "douyin"]
+    for path in sorted(root.glob("*.py")):
+        name = path.stem
+        if name.startswith("_"):
+            continue
+        try:
+            module = load_adapter(name)
+        except Exception:  # noqa: BLE001
+            continue
+        if not hasattr(module, "collect"):
+            continue
+        meta = getattr(module, "META", None)
+        meta = meta if isinstance(meta, dict) else {}
+        fields = []
+        for field in meta.get("fields") or []:
+            if isinstance(field, dict) and field.get("key"):
+                fields.append(dict(field))
+        title = str(meta.get("title") or getattr(module, "NAME", name) or name)
+        catalog.append(
+            {
+                "type": name,
+                "title": title,
+                "description": str(meta.get("description") or ""),
+                "defaultName": str(meta.get("defaultName") or title),
+                "defaultIntervalHours": float(meta.get("defaultIntervalHours") or 24),
+                "needsVpn": bool(meta.get("needsVpn")),
+                "fields": fields,
+            }
+        )
+    catalog.sort(
+        key=lambda item: (
+            preference.index(item["type"]) if item["type"] in preference else len(preference),
+            item["title"],
+        )
+    )
+    return catalog
+
+
+def source_meta(source_type: str, catalog: list[dict] | None = None) -> dict:
+    for item in catalog or adapter_catalog():
+        if item.get("type") == source_type:
+            return item
+    return {
+        "type": source_type,
+        "title": source_type,
+        "description": "",
+        "defaultName": source_type,
+        "defaultIntervalHours": 24.0,
+        "needsVpn": False,
+        "fields": [],
+    }
+
+
+def build_sources_payload(now: datetime | None = None) -> dict:
+    cfg = load_config()
+    status = load_status()
+    now = now or now_local(cfg)
+    catalog = adapter_catalog()
+    by_type = {item["type"]: item for item in catalog}
+    collected = status.get("collected") if isinstance(status.get("collected"), dict) else {}
+    sources = []
+    for source_id, source_cfg in (cfg.get("sources") or {}).items():
+        if not isinstance(source_cfg, dict):
+            continue
+        source_type = str(source_cfg.get("type") or source_id)
+        meta = by_type.get(source_type) or source_meta(source_type, catalog)
+        entry = collected.get(source_id) if isinstance(collected.get(source_id), dict) else {}
+        last = parse_datetime(str(entry.get("at") or ""), now.tzinfo)
+        schedule = effective_schedule(source_cfg, cfg)
+        next_at = next_run_at(source_cfg, cfg, last, now)
+        fields = {}
+        for field in meta.get("fields") or []:
+            key = field.get("key")
+            if key:
+                fields[key] = source_cfg.get(key, default_field_value(field))
+        sources.append(
+            {
+                "id": source_id,
+                "type": source_type,
+                "name": str(source_cfg.get("name") or meta.get("defaultName") or source_id),
+                "enabled": bool(source_cfg.get("enabled", True)),
+                "scheduleMode": schedule["mode"],
+                "intervalHours": schedule["intervalHours"],
+                "scheduleTime": schedule["time"],
+                "scheduleDays": schedule["days"],
+                "nextRunAt": iso(next_at) if next_at else None,
+                "due": source_is_due(source_cfg, cfg, last, now),
+                "lastAt": str(entry.get("at") or "") or None,
+                "lastOk": bool(entry.get("ok")) if entry else None,
+                "lastAdded": entry.get("added") if entry else None,
+                "lastFetched": entry.get("fetched") if entry else None,
+                "lastError": str(entry.get("error") or "") if entry else "",
+                "fields": fields,
+                "meta": meta,
+            }
+        )
+    return {
+        "ok": True,
+        "now": iso(now),
+        "summaryTime": str(cfg.get("summaryTime") or "12:00"),
+        "sources": sources,
+        "catalog": catalog,
+    }
+
+
+def save_source_payload(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("保存内容格式不正确")
+    cfg = load_config()
+    raw = read_raw_config()
+    raw_sources = raw.get("sources")
+    if not isinstance(raw_sources, dict):
+        raw_sources = {}
+        raw["sources"] = raw_sources
+    catalog = {item["type"]: item for item in adapter_catalog()}
+    source_id = str(payload.get("id") or "").strip()
+    if source_id:
+        if source_id not in raw_sources:
+            raise ValueError("这个采集源不存在")
+        existing = raw_sources[source_id] if isinstance(raw_sources[source_id], dict) else {}
+        source_type = str(existing.get("type") or source_id)
+        meta = catalog.get(source_type) or source_meta(source_type, list(catalog.values()))
+        source = dict(existing)
+        is_new = False
+        old_schedule = effective_schedule(source, cfg)
+    else:
+        source_type = str(payload.get("type") or "").strip()
+        if source_type not in catalog:
+            raise ValueError("没有这个采集器")
+        meta = catalog[source_type]
+        source = {"type": source_type}
+        is_new = True
+        old_schedule = {
+            "mode": "interval",
+            "intervalHours": float(meta.get("defaultIntervalHours") or 24),
+            "time": str(cfg.get("summaryTime") or "12:00"),
+            "days": 1,
+        }
+        source_id = source_type
+        if source_id in raw_sources:
+            source_id = f"{source_type}-{uuid.uuid4().hex[:6]}"
+        while source_id in raw_sources:
+            source_id = f"{source_type}-{uuid.uuid4().hex[:6]}"
+    name = str(payload.get("name", source.get("name", meta.get("defaultName") or source_type)) or "").strip()
+    if not name:
+        name = str(meta.get("defaultName") or source_type)
+    if len(name) > 60:
+        raise ValueError("来源名称最多 60 个字")
+    enabled = payload.get("enabled", source.get("enabled", True))
+    if isinstance(enabled, str):
+        enabled = enabled.strip().lower() in {"1", "true", "yes", "on"}
+    mode = str(payload.get("scheduleMode") or old_schedule.get("mode") or "interval").strip().lower()
+    if mode not in {"interval", "daily", "days"}:
+        raise ValueError("调度方式不正确")
+    try:
+        hours = float(payload.get("intervalHours", old_schedule.get("intervalHours", 24)))
+    except (TypeError, ValueError):
+        raise ValueError("间隔小时需要数字")
+    if not math.isfinite(hours) or hours <= 0 or hours > 24 * 365:
+        raise ValueError("间隔小时不在有效范围内")
+    hour, minute = validate_hhmm(
+        payload.get("scheduleTime", old_schedule.get("time", cfg.get("summaryTime", "12:00")))
+    )
+    try:
+        days = int(payload.get("scheduleDays", old_schedule.get("days", 1)))
+    except (TypeError, ValueError):
+        raise ValueError("间隔天数需要整数")
+    if days < 1 or days > 365:
+        raise ValueError("间隔天数不在有效范围内")
+    if mode == "daily":
+        days = 1
+        hours = 24.0
+    elif mode == "days":
+        hours = float(days * 24)
+    source.update(
+        {
+            "type": source_type,
+            "name": name,
+            "enabled": bool(enabled),
+            "scheduleMode": mode,
+            "intervalHours": hours,
+            "scheduleTime": format_hhmm(hour, minute),
+            "scheduleDays": days,
+        }
+    )
+    fields = payload.get("fields")
+    fields = fields if isinstance(fields, dict) else {}
+    for field in meta.get("fields") or []:
+        key = str(field.get("key") or "")
+        if not key:
+            continue
+        if key in fields:
+            source[key] = coerce_field_value(field, fields[key])
+        elif is_new:
+            source[key] = coerce_field_value(field, default_field_value(field))
+    raw_sources[source_id] = source
+    write_config_file(raw)
+    return {"ok": True, "id": source_id}
+
+
+def delete_source_payload(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("删除内容格式不正确")
+    source_id = str(payload.get("id") or "").strip()
+    raw = read_raw_config()
+    sources = raw.get("sources")
+    if not isinstance(sources, dict) or source_id not in sources:
+        raise ValueError("这个采集源不存在")
+    del sources[source_id]
+    write_config_file(raw)
+    status = load_status()
+    collected = status.get("collected")
+    if isinstance(collected, dict):
+        collected.pop(source_id, None)
+        status["collected"] = collected
+        save_status(status)
+    return {"ok": True, "id": source_id}
+
+
+def save_summary_time(value) -> dict:
+    hour, minute = validate_hhmm(value)
+    raw = read_raw_config()
+    raw["summaryTime"] = format_hhmm(hour, minute)
+    write_config_file(raw)
+    return {"ok": True, "summaryTime": raw["summaryTime"]}
+
+
 def collect_source(name: str, source_cfg: dict, cfg: dict, now: datetime) -> dict:
     status_entry = {"at": iso(now), "ok": False, "added": 0, "error": ""}
     try:
-        module = load_adapter(name)
-        hours = float(source_cfg.get("intervalHours") or 24)
+        adapter_type = str(source_cfg.get("type") or name)
+        module = load_adapter(adapter_type)
+        hours = source_window_hours(source_cfg, cfg)
         since = now - timedelta(hours=hours)
         items = module.collect(source_cfg, cfg, since, now)
         added = append_items(list(items or []), cfg)
@@ -269,28 +720,29 @@ def collect_all(
     cfg: dict,
     force: bool = False,
     only: list[str] | None = None,
-    max_interval_hours: float | None = None,
+    now: datetime | None = None,
 ) -> dict:
     status = load_status()
     collected = status.get("collected") if isinstance(status.get("collected"), dict) else {}
-    now = now_local(cfg)
+    now = now or now_local(cfg)
     results = {}
     for name, source_cfg in cfg.get("sources", {}).items():
-        if not isinstance(source_cfg, dict) or not source_cfg.get("enabled"):
+        if not isinstance(source_cfg, dict):
             continue
         if only and name not in only:
             continue
-        hours = float(source_cfg.get("intervalHours") or 24)
+        if not source_cfg.get("enabled", True) and not only:
+            continue
         last = parse_datetime(str(collected.get(name, {}).get("at") or ""), now.tzinfo)
-        always = max_interval_hours is not None and hours <= max_interval_hours
-        if not force and not always and last and (now - last).total_seconds() < hours * 3600:
+        if not force and not source_is_due(source_cfg, cfg, last, now):
             continue
         entry = collect_source(name, source_cfg, cfg, now)
         collected[name] = entry
         results[name] = entry
         log(f"collect {name}: ok={entry['ok']} added={entry['added']} error={entry['error']}")
     status["collected"] = collected
-    status["lastCollectAt"] = iso(now)
+    if results:
+        status["lastCollectAt"] = iso(now)
     save_status(status)
     return results
 
@@ -629,6 +1081,8 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 ]
                 self._json(200, {"items": items[::-1][:100], "total": len(items)})
+            elif url.path == "/sources":
+                self._json(200, build_sources_payload())
             else:
                 self._json(404, {"error": "没有这个接口"})
         except Exception as exc:  # noqa: BLE001
@@ -653,11 +1107,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "added": added, "item": item if added else None})
             elif url.path == "/collect":
                 only = body.get("only") if isinstance(body, dict) else None
-                self._json(200, {"ok": True, "results": collect_all(cfg, force=True, only=only)})
+                with run_guard():
+                    self._json(200, {"ok": True, "results": collect_all(cfg, force=True, only=only)})
             elif url.path == "/summarize":
                 day = body.get("date") if isinstance(body, dict) else None
                 collect_first = bool(body.get("collect", True)) if isinstance(body, dict) else True
-                data = summarize_day(day, cfg, collect_first=collect_first)
+                with run_guard():
+                    data = summarize_day(day, cfg, collect_first=collect_first)
                 self._json(200, {"ok": True, "daily": data})
             else:
                 self._json(404, {"error": "没有这个接口"})
@@ -702,30 +1158,30 @@ def run_daemon(port: int) -> None:
     last_summary_date = ""
     while True:
         try:
-            cfg = load_config()
-            status = load_status()
-            now = now_local(cfg)
-            status["heartbeatAt"] = iso(now)
-            save_status(status)
-            if cfg.get("enabled", True):
-                hh, mm = (cfg.get("summaryTime") or "12:00").split(":")
-                due_at = now.replace(
-                    hour=int(hh), minute=int(mm), second=0, microsecond=0
-                )
-                day = now.strftime("%Y-%m-%d")
-                if now >= due_at and last_summary_date != day:
-                    last_summary_date = day
-                    data = read_daily(day)
-                    generated = (
-                        parse_datetime(str(data.get("generatedAt") or ""), now.tzinfo)
-                        if isinstance(data, dict)
-                        else None
-                    )
-                    if data is None or generated is None or generated < due_at:
-                        log(f"daemon: scheduled summary for {day}")
-                        # 24 小时周期的来源每次定时都刷新；Grok(72h) 只在到期时读
-                        collect_all(cfg, max_interval_hours=24)
-                        summarize_day(day, cfg, collect_first=False)
+            with run_guard():
+                cfg = load_config()
+                status = load_status()
+                now = now_local(cfg)
+                status["heartbeatAt"] = iso(now)
+                save_status(status)
+                if cfg.get("enabled", True):
+                    # 每个来源按照自己的调度到期；不再只在中午一起采集。
+                    collect_all(cfg, now=now)
+                    now = now_local(cfg)
+                    hour, minute = parse_hhmm(cfg.get("summaryTime"), "12:00")
+                    due_at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+                    day = now.strftime("%Y-%m-%d")
+                    if now >= due_at and last_summary_date != day:
+                        last_summary_date = day
+                        data = read_daily(day)
+                        generated = (
+                            parse_datetime(str(data.get("generatedAt") or ""), now.tzinfo)
+                            if isinstance(data, dict)
+                            else None
+                        )
+                        if data is None or generated is None or generated < due_at:
+                            log(f"daemon: scheduled summary for {day}")
+                            summarize_day(day, cfg, collect_first=False)
         except Exception:  # noqa: BLE001
             log(traceback.format_exc())
         time.sleep(20)
@@ -746,21 +1202,27 @@ def main() -> int:
     p_srv.add_argument("--port", type=int, default=8790)
     p_dae = sub.add_parser("daemon", help="后台服务 + 每日 12 点定时")
     p_dae.add_argument("--port", type=int, default=8790)
-    p_ing = sub.add_parser("ingest", help="从标准输入读取一条文本记录")
+    p_ing = sub.add_parser("ingest", help="从标准输入读取一条 JSON 记录")
     p_ing.add_argument("--source", default="manual")
     p_ing.add_argument("--kind", default="note")
     p_ing.add_argument("--title", default="")
     p_ing.add_argument("--url", default="")
     sub.add_parser("status", help="显示状态")
+    sub.add_parser("sources", help="输出采集源、调度与可用适配器（JSON）")
+    sub.add_parser("source-save", help="从标准输入保存一个采集源（JSON）")
+    sub.add_parser("source-delete", help="从标准输入删除一个采集源（JSON）")
+    sub.add_parser("set-summary-time", help="从标准输入设置每日总结时间（JSON）")
     args = parser.parse_args()
     cfg = load_config()
     if args.command == "init":
         print(init_config())
     elif args.command == "collect":
-        print(json.dumps(collect_all(cfg, force=True, only=args.only), ensure_ascii=False, indent=2))
+        with run_guard():
+            print(json.dumps(collect_all(cfg, force=True, only=args.only), ensure_ascii=False, indent=2))
     elif args.command == "summarize":
-        data = summarize_day(args.date, cfg, collect_first=not args.no_collect)
-        print(json.dumps(data, ensure_ascii=False, indent=2))
+        with run_guard():
+            data = summarize_day(args.date, cfg, collect_first=not args.no_collect)
+            print(json.dumps(data, ensure_ascii=False, indent=2))
     elif args.command == "serve":
         run_server(args.port)
     elif args.command == "daemon":
@@ -783,6 +1245,21 @@ def main() -> int:
         status = load_status()
         status["inboxCount"] = len(load_inbox())
         print(json.dumps(status, ensure_ascii=False, indent=2))
+    elif args.command == "sources":
+        print(json.dumps(build_sources_payload(), ensure_ascii=False))
+    elif args.command in {"source-save", "source-delete", "set-summary-time"}:
+        try:
+            payload = json.loads(sys.stdin.read() or "{}")
+            if args.command == "source-save":
+                result = save_source_payload(payload)
+            elif args.command == "source-delete":
+                result = delete_source_payload(payload)
+            else:
+                result = save_summary_time(payload.get("summaryTime") if isinstance(payload, dict) else "")
+            print(json.dumps(result, ensure_ascii=False))
+        except Exception as exc:  # noqa: BLE001
+            print(str(exc), file=sys.stderr)
+            return 1
     else:
         parser.print_help()
     return 0

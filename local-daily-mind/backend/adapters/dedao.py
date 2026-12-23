@@ -9,6 +9,13 @@ import subprocess
 from datetime import datetime
 
 NAME = "dedao"
+META = {
+    "title": "得到大脑",
+    "description": "通过官方 getnote CLI 读取得到大脑笔记。",
+    "defaultName": "得到大脑",
+    "defaultIntervalHours": 24,
+    "fields": [],
+}
 
 
 def _sid(*parts: str) -> str:
