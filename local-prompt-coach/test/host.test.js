@@ -16,8 +16,15 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-coach-host-'))
 const settingsFile = path.join(tempDir, 'settings.json')
 process.env.DSH_GO_PROMPT_COACH_SETTINGS = settingsFile
 
-const { createTestHost } = await import(pathToFileURL(kitTesting).href)
-const { checkView } = await import(pathToFileURL(kitView).href)
+// CI 等没有本机 DSH 插件工具包的环境里，宿主测试会跳过；不要在这里提前导入 kit。
+let createTestHost = null
+let checkView = null
+if (hasKit) {
+  const testing = await import(pathToFileURL(kitTesting).href)
+  const viewCheck = await import(pathToFileURL(kitView).href)
+  createTestHost = testing.createTestHost
+  checkView = viewCheck.checkView
+}
 
 function findNode(view, type) {
   if (!view || typeof view !== 'object') return null
