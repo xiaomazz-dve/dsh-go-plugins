@@ -1,12 +1,24 @@
 # DSH Go 本机插件合集
 
-这里收集了我为 DSH Go 手机 App 编写的 6 个原生小插件，以及其中最完整的端到端项目「每日大脑」的插件与 Python 后台。它们不是 Cordis 插件，插件目录位于 `$DSH_HOME/dsh-go/plugins/`。
+这里收集了我为 DSH Go 手机 App 编写的 6 个原生插件，以及其中最完整的端到端项目「每日大脑」的插件与 Python 后台。它们不是 Cordis 插件，插件目录位于 `$DSH_HOME/dsh-go/plugins/`。
 
 ## 重点项目：每日大脑（DailyMind）
 
-[**项目说明 / 架构 / 取舍 / 复盘**](local-daily-mind/README.md) · [后台源码](local-daily-mind/backend) · [配置示例](local-daily-mind/backend/config.example.json)
+[**怎么用 / 界面截图 / 架构 / 复盘**](local-daily-mind/README.md) · [后台源码](local-daily-mind/backend) · [配置示例](local-daily-mind/backend/config.example.json)
 
 把散落在 **DSH Go、得到大脑、DeepSeek、Grok、抖音** 里的每日记录，收进一个本地收件库，按每个软件自己的时间采集，并在每日总结时刻生成分类日报。DSH Go 原生面板可以看今日大脑、收件箱、采集源和添加/编辑软件。
+
+<p align="center">
+  <img src="local-daily-mind/docs/screenshot-today.jpg" width="300" alt="每日大脑的今日大脑面板">
+  <img src="local-daily-mind/docs/screenshot-add-source.jpg" width="300" alt="每日大脑的添加/编辑软件面板">
+</p>
+<p align="center"><sub>左：今日大脑；右：添加/编辑软件。截图来自作者的真实使用记录，图中的「抖音2」是应用分身来源的本地名称。</sub></p>
+
+**怎么用（3 步）**
+
+1. 在 DSH Go 输入框上方点「今日大脑」状态条（有记录时会显示「今日大脑：N 条」），看今天的记录和总结；
+2. 在「采集源」点「＋ 添加软件」，选软件并设置采集时间；
+3. 想保留的想法，点「存为灵感」或长按消息「存入灵感库」。
 
 这个项目由三部分组成：
 
@@ -37,7 +49,7 @@ dsh plugin --profile web add /path/to/dsh-go/plugins/local-prompt-coach
 
 改完插件代码后，重启 DSH Go 引擎使改动生效。每个插件的具体入口、用法和额外依赖见上表对应的说明文档。
 
-每日大脑需要额外的 Python 后台和（可选的）Android 辅助工具，步骤见 [local-daily-mind/README.md](local-daily-mind/README.md#快速开始)。
+每日大脑需要额外的 Python 后台和（可选的）Android 辅助工具，步骤见 [local-daily-mind/README.md](local-daily-mind/README.md#安装与运行)。
 
 ## 测试
 

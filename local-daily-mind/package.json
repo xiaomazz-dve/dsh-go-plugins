@@ -5,7 +5,7 @@
   "description": "每日大脑：收集想法、AI 提问、得到大脑笔记、Grok 和抖音收藏，按来源独立调度并生成每日总结。",
   "type": "module",
   "main": "lib/index.js",
-  "files": ["lib", "backend", "test", "cordis.patch.yml", "README.md"],
+  "files": ["lib", "backend", "test", "docs", "cordis.patch.yml", "README.md"],
   "scripts": {
     "test": "node test/plugin.test.mjs"
   },
