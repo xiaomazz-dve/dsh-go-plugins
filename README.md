@@ -75,7 +75,7 @@ dsh plugin --profile web add /path/to/dsh-go/plugins/local-prompt-coach
 make test
 ```
 
-没有 `make` 时直接运行 `sh scripts/test.sh`。它会跑提示词教练、学习空间、每日大脑插件的 Node 测试，以及每日大脑后台的 Python 测试（含用脱敏录制 UI 结构树做的适配器解析回归）。真实采集依赖手机上的 App 与虚拟屏，不在离线测试范围内。
+没有 `make` 时直接运行 `sh scripts/test.sh`。它会先检查各插件的清单声明（`engines.dsh`、`dshGo.minApp` 等），再跑提示词教练、学习空间、每日大脑插件的 Node 测试，以及每日大脑后台的 Python 测试（含用脱敏录制 UI 结构树做的适配器解析回归）。真实采集依赖手机上的 App 与虚拟屏，不在离线测试范围内。
 
 ## 安全与隐私（通用边界）
 
@@ -94,4 +94,4 @@ make test
 
 ## 许可证与贡献
 
-本项目采用 [MIT 许可证](LICENSE)。欢迎 Issue 和 PR，开发环境、测试方式和代码风格见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+本项目采用 [MIT 许可证](LICENSE)。欢迎 Issue 和 PR，开发环境、测试方式和代码风格见 [CONTRIBUTING.md](CONTRIBUTING.md)，变更记录见 [CHANGELOG.md](CHANGELOG.md)。

@@ -1,0 +1,87 @@
+name: Bug 报告
+description: 插件不工作、报错或与 DSH Go 版本不兼容
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。请先查看仓库 README 和对应插件的说明；提交前请删除日志里的密钥、验证码、聊天记录等敏感信息。
+
+  - type: dropdown
+    id: plugin
+    attributes:
+      label: 涉及插件
+      options:
+        - 每日大脑（local-daily-mind）
+        - 提示词教练（local-prompt-coach）
+        - 学习空间（local-learn-space）
+        - 微信AI回复（local-wechat-ai）
+        - 闪电猫自动加速（local-accelerator）
+        - 后台虚拟屏（local-background-screen）
+        - 仓库整体 / 不确定
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么
+      description: 现象、报错信息，以及和预期有什么不同。
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开 ...
+        2. 点击 ...
+        3. 看到 ...
+    validations:
+      required: true
+
+  - type: input
+    id: dsh-go-version
+    attributes:
+      label: DSH Go App 版本
+      description: 在 App 的 设置 → 关于 中查看。
+      placeholder: 例如 1.9.2
+    validations:
+      required: true
+
+  - type: input
+    id: plugin-version
+    attributes:
+      label: 插件版本
+      description: 对应插件 package.json 里的 version，或安装时看到的版本。
+      placeholder: 例如 0.2.0
+
+  - type: input
+    id: host-version
+    attributes:
+      label: 宿主 / 插件桥版本（可选）
+      description: 如果诊断或 About 页能看到 DSH 内核、原生插件桥版本，请填这里。
+
+  - type: input
+    id: device
+    attributes:
+      label: 手机与系统（可选）
+      placeholder: 例如 vivo OriginOS / Android 15
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 诊断（可选）
+      description: 请只贴脱敏后的相关日志。不要包含密钥、验证码、聊天记录或其他个人信息。
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索现有 Issue，确认不是重复问题。
+          required: true
+        - label: 我已检查并移除日志中的密钥、验证码、聊天记录等敏感信息。
+          required: true
