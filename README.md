@@ -1,5 +1,7 @@
 # DSH Go 本机插件合集
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 这里收集了我为 DSH Go 手机 App 编写的 6 个原生插件，以及其中最完整的端到端项目「每日大脑」的插件与 Python 后台。它们不是 Cordis 插件，插件目录位于 `$DSH_HOME/dsh-go/plugins/`。
 
 > 名字里的「Go」指 DSH Go 手机 App，不是 Go 语言。这里的插件是 JavaScript（ESM）与 Python，所以各插件目录用 `package.json` 管理，不需要 `go.mod`。
