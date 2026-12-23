@@ -2,6 +2,20 @@
 
 这里收集了我为 DSH Go 手机 App 编写的 6 个原生插件，以及其中最完整的端到端项目「每日大脑」的插件与 Python 后台。它们不是 Cordis 插件，插件目录位于 `$DSH_HOME/dsh-go/plugins/`。
 
+> 名字里的「Go」指 DSH Go 手机 App，不是 Go 语言。这里的插件是 JavaScript（ESM）与 Python，所以各插件目录用 `package.json` 管理，不需要 `go.mod`。
+
+## 快速开始
+
+以依赖最少的「提示词教练」为例：
+
+```sh
+git clone https://github.com/xiaomazz-dve/dsh-go-plugins.git
+cp -r dsh-go-plugins/local-prompt-coach "$DSH_HOME/dsh-go/plugins/"
+dsh plugin --profile web add "$DSH_HOME/dsh-go/plugins/local-prompt-coach"
+```
+
+重启 DSH Go 引擎后，输入框上方会出现「教练」按钮。其他插件的额外依赖和用法见各自的 README。
+
 ## 重点项目：每日大脑（DailyMind）
 
 [**怎么用 / 界面截图 / 架构 / 复盘**](local-daily-mind/README.md) · [后台源码](local-daily-mind/backend) · [配置示例](local-daily-mind/backend/config.example.json)
@@ -53,12 +67,21 @@ dsh plugin --profile web add /path/to/dsh-go/plugins/local-prompt-coach
 
 ## 测试
 
-每日大脑仓库包含两个离线测试：
+仓库自带离线测试，不需要手机、ADB 或网络：
 
 ```sh
-node local-daily-mind/test/plugin.test.mjs
-python3 local-daily-mind/test/test_backend.py
+make test
 ```
+
+没有 `make` 时直接运行 `sh scripts/test.sh`。它会跑提示词教练、学习空间、每日大脑插件的 Node 测试，以及每日大脑后台的 Python 测试（含用脱敏录制 UI 结构树做的适配器解析回归）。真实采集依赖手机上的 App 与虚拟屏，不在离线测试范围内。
+
+## 安全与隐私（通用边界）
+
+- 仓库内没有遥测代码，插件不会主动上报使用数据。
+- 需要 HTTP 接口的插件默认只监听回环地址：每日大脑 `127.0.0.1:8790`，微信AI回复 `127.0.0.1:8765`。
+- 采集类功能是只读的：每日大脑读取 DSH 会话、得到大脑笔记，以及 DeepSeek / Grok 的对话标题、抖音收藏的作者/文案/时间；不点赞、不关注、不修改收藏。微信AI回复只会在总开关打开、联系人在白名单内且不在安静时段等前提下发送，发送前还会检查主微信账号。
+- 需要模型时，相关文本会发送到你配置的模型服务（例如每日大脑生成总结、微信AI回复生成内容）。配置、密钥、`config.json` 和运行数据都留在本机，不提交到仓库。
+- 更细的边界见各插件 README；不要在公开 Issue 里贴出密钥、聊天记录或个人采集内容。
 
 ## 通用注意事项
 
@@ -66,3 +89,7 @@ python3 local-daily-mind/test/test_backend.py
 - 仓库包含插件源码和每日大脑的后台源码；不包含本地运行状态、个人设置、`config.json`、日志和 `.bak` 备份文件。
 - 每日大脑的示例配置在 `local-daily-mind/backend/config.example.json`，实际使用前请复制到自己的数据目录并修改。
 - 微信回复的运行方式见 [local-wechat-ai/README.md](local-wechat-ai/README.md)。
+
+## 许可证与贡献
+
+本项目采用 [MIT 许可证](LICENSE)。欢迎 Issue 和 PR，开发环境、测试方式和代码风格见 [CONTRIBUTING.md](CONTRIBUTING.md)。
