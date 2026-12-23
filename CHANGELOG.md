@@ -8,6 +8,7 @@
 
 - 添加 MIT 许可证和 README 许可证徽章。
 - 添加 `CONTRIBUTING.md`、`CHANGELOG.md` 和 Bug 报告 Issue 模板。
+- 添加 GitHub Actions 离线测试工作流（push、PR、手动触发）。
 - 为每日大脑的 DeepSeek、Grok、抖音适配器添加基于脱敏录制 UI 结构树的离线回归测试。
 - 添加统一测试入口 `make test` / `scripts/test.sh`，并加入插件清单检查。
 

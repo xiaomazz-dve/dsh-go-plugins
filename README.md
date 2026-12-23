@@ -1,6 +1,7 @@
 # DSH Go 本机插件合集
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Test](https://github.com/xiaomazz-dve/dsh-go-plugins/actions/workflows/test.yml/badge.svg)](https://github.com/xiaomazz-dve/dsh-go-plugins/actions/workflows/test.yml)
 
 这里收集了我为 DSH Go 手机 App 编写的 6 个原生插件，以及其中最完整的端到端项目「每日大脑」的插件与 Python 后台。它们不是 Cordis 插件，插件目录位于 `$DSH_HOME/dsh-go/plugins/`。
 
@@ -75,7 +76,7 @@ dsh plugin --profile web add /path/to/dsh-go/plugins/local-prompt-coach
 make test
 ```
 
-没有 `make` 时直接运行 `sh scripts/test.sh`。它会先检查各插件的清单声明（`engines.dsh`、`dshGo.minApp` 等），再跑提示词教练、学习空间、每日大脑插件的 Node 测试，以及每日大脑后台的 Python 测试（含用脱敏录制 UI 结构树做的适配器解析回归）。真实采集依赖手机上的 App 与虚拟屏，不在离线测试范围内。
+没有 `make` 时直接运行 `sh scripts/test.sh`。它会先检查各插件的清单声明（`engines.dsh`、`dshGo.minApp` 等），再跑提示词教练、学习空间、每日大脑插件的 Node 测试，以及每日大脑后台的 Python 测试（含用脱敏录制 UI 结构树做的适配器解析回归）。push 和 PR 会自动运行同样的测试（见 `.github/workflows/test.yml`）；真实采集依赖手机上的 App 与虚拟屏，不在离线测试范围内。
 
 ## 安全与隐私（通用边界）
 
