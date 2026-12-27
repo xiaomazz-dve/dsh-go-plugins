@@ -63,7 +63,7 @@ DEFAULT_CONFIG = {
     "model": {
         "baseUrl": "https://api.deepseek.com/v1",
         "name": "deepseek-flash",
-        "auth": "dsh-account",
+        "auth": "auto",
         "disableThinking": True,
         "maxTokens": 2000,
         "temperature": 0.3,
@@ -1615,7 +1615,8 @@ REVIEW_SECTION_KEYS = {"actions", "later"}
 
 
 def sha1short(value, length: int = 16) -> str:
-    return hashlib.sha1(str(value or "").encode("utf-8")).hexdigest()[:length]
+    text = "" if value is None else str(value)
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:length]
 
 
 def read_actions() -> dict:

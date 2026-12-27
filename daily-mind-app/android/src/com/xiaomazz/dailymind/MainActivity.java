@@ -156,6 +156,24 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public void openDsh() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    Intent launch = getPackageManager()
+                            .getLaunchIntentForPackage("io.github.ccch1mneyyy.dsh_app");
+                    if (launch == null) {
+                        android.widget.Toast.makeText(MainActivity.this,
+                                "没有找到 DSH Go", android.widget.Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(launch);
+                }
+            });
+        }
     }
 
     @Override

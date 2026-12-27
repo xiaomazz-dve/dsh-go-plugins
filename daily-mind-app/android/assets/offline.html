@@ -12,6 +12,7 @@
   p { font-size: 14px; color: #52606d; line-height: 1.7; margin: 0 0 8px; }
   .small { font-size: 12px; color: #7b8794; }
   button { margin-top: 16px; border: 0; background: #2f5d62; color: #fff; border-radius: 12px; padding: 12px 22px; font-size: 15px; }
+  button.ghost { background: #e3efec; color: #2f5d62; margin-left: 8px; }
 </style>
 </head>
 <body>
@@ -21,9 +22,15 @@
     <p>每日大脑的数据和后台需要先在 DSH Go 里运行。请打开 DSH Go，等后台启动后点下面的按钮。</p>
     <p class="small">本页会每 5 秒自动检查一次。</p>
     <button onclick="location.href='http://127.0.0.1:8790/app/'">重试</button>
+    <button class="ghost" onclick="openDsh()">打开 DSH Go 启动后台</button>
   </div>
   <script>
     function retry() { location.href = 'http://127.0.0.1:8790/app/'; }
+    function openDsh() {
+      if (window.DailyMindAndroid && typeof window.DailyMindAndroid.openDsh === 'function') {
+        window.DailyMindAndroid.openDsh();
+      }
+    }
     function check() {
       fetch('http://127.0.0.1:8790/health', { mode: 'no-cors', cache: 'no-store' })
         .then(function () { retry(); })
