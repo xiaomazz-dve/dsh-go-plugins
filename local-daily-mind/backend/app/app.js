@@ -813,6 +813,9 @@
       (ib.sources || []).map(function (s) {
         return '<button class="chip ' + (ib.source === s.id ? 'active' : '') + '" data-act="inbox-source" data-source="' + esc(s.id) + '">' + esc(s.label || sourceLabel(s.id)) + ' <span class="count">' + s.count + '</span></button>';
       }).join('') + '</div>';
+    if (ib.legacyTotal) {
+      html += '<div class="muted tiny" style="margin:2px 2px 8px">已有 ' + ib.legacyTotal + ' 条旧版仅提问记录并入对应对话，不再重复显示。</div>';
+    }
     if (ib.error) html += '<div class="notice danger"><div class="grow">' + esc(ib.error) + ' <button class="btn-link" data-act="load-more">重试</button></div></div>';
     if (!ib.loaded && ib.loading) {
       html += '<div class="card empty"><span class="loading"></span> <span class="muted small">正在读收件箱…</span></div>';
@@ -828,7 +831,7 @@
 
   function itemCardHtml(item) {
     var snippet = String(item.text || '').replace(/\s+/g, ' ').slice(0, 180);
-    var kind = item.kind === 'video' ? '<span class="badge">视频</span>' : item.kind === 'question' ? '<span class="badge">提问</span>' : item.kind === 'link' ? '<span class="badge">链接</span>' : '';
+    var kind = item.kind === 'conversation' ? '<span class="badge accent">对话</span>' : item.kind === 'video' ? '<span class="badge">视频</span>' : item.kind === 'question' ? '<span class="badge">提问</span>' : item.kind === 'link' ? '<span class="badge">链接</span>' : '';
     return '<div class="item-card" data-act="open-item" data-id="' + esc(item.id) + '" role="button">' +
       '<div class="item-meta"><span class="badge" data-source="' + esc(item.source) + '">' + esc(sourceLabel(item.source)) + '</span>' + kind + '<span class="time">' + esc(fmtTime(item.createdAt || item.capturedAt)) + '</span></div>' +
       '<div class="item-title">' + esc(item.title || '未命名记录') + '</div>' +

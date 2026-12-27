@@ -1,7 +1,8 @@
-"""读取 Grok App 历史侧边栏中的新对话标题（配置为每 72 小时读一次）。
+"""读取 Grok App 最近对话的完整正文（用户提问 + 助手回答）。
 
-Grok 侧边栏不显示日期，首次运行只建立“已见过”的基线，之后只把新出现的标题
-作为当天记录。状态保存在数据目录的 grok_titles.json。
+Grok 侧边栏不显示日期，首次运行只建立“已见过”的基线，之后把新出现或正文
+发生变化的对话作为当天记录。状态保存在数据目录的 grok_titles.json 和
+grok_conversations.json（正文快照哈希，用于发现同一对话框的新回复）。
 """
 
 from __future__ import annotations
@@ -19,26 +20,48 @@ from pathlib import Path
 NAME = "grok"
 META = {
     "title": "Grok",
-    "description": "读取 Grok 历史侧边栏的新对话标题；外部 App，需要闪电猫 VPN。",
+    "description": "读取 Grok 最近对话的完整正文（用户提问 + 助手回答）；外部 App，需要闪电猫 VPN。",
     "defaultName": "Grok",
-    "defaultIntervalHours": 72,
+    "defaultIntervalHours": 24,
     "needsVpn": True,
     "fields": [
         {"key": "androidUser", "label": "Android 用户", "type": "number", "integer": True, "min": 0, "max": 999, "default": 0},
         {"key": "autoVpn", "label": "自动开关闪电猫", "type": "toggle", "default": True},
+        {"key": "maxItems", "label": "最多读取最近对话数", "type": "number", "integer": True, "min": 1, "max": 20, "default": 8},
+        {"key": "fetchContent", "label": "读取完整对话正文", "type": "toggle", "default": True},
+        {"key": "maxContentChars", "label": "每条对话正文上限字数", "type": "number", "integer": True, "min": 500, "max": 12000, "default": 6000},
     ],
 }
 V = "/data/local/tmp/vdisplay"
 WX_DUMP = "CLASSPATH=/data/local/tmp/wxui.jar app_process /system/bin wxui.WxUiMain dump"
-BASE_DIR = os.environ.get("DAILY_MIND_DIR", "/sdcard/Download/DSH-Go/DailyMind")
-UI_FILE = f"{BASE_DIR}/grok_ui.xml"
-LOCAL_UI_FILE = UI_FILE
+UI_FILE = "/sdcard/Download/DSH-Go/DailyMind/grok_ui.xml"
+LOCAL_UI_FILE = "/sdcard/Download/DSH-Go/DailyMind/grok_ui.xml"
 PKG = "ai.x.grok"
 ACTIVITY = "ai.x.grok/.main.GrokActivity"
 VPN_PKG = "com.flashcat.vpn"
 VPN_ACTIVITY = "com.flashcat.vpn/com.sesame.open.ui.SplashActivity"
 VPN_BUTTON = (631, 597)
 VPN_LOG = "vpn.log"
+MAX_SCROLLS = 24
+SWIPE_MS = 300
+CONTENT_BUDGET_SECONDS = 240
+CHAT_MIN_Y = 170
+CHAT_MAX_Y = 2400
+NOISE_TEXTS = {
+    "显示导航栏", "开始新的聊天", "更多选项", "创建", "私密聊天", "滚动至底部",
+    "询问 Grok Bot", "开始说话", "专家", "发送消息", "启动图库选择器", "开始听写",
+    "启动 Grok 语音功能", "随便问点什么", "搜索", "账户", "新建对话", "新 Bot", "聊天",
+    "自动化任务", "照片库", "项目", "Grok Bot", "关闭历史",
+}
+NOISE_PATTERNS = (
+    re.compile(r"^(已)?思考了.*$"),
+    re.compile(r"^(今天|昨天|前天)?\s*\d{1,2}[:：]\d{2}$"),
+    re.compile(r"^(上午|下午)\s*\d{1,2}[:：]\d{2}$"),
+    re.compile(r"^\d{1,2}:\d{2}\s*(上午|下午)$"),
+    re.compile(r"^\d{1,2}月\d{1,2}日.*$"),
+    re.compile(r"^[•·\-*]$"),
+    re.compile(r"^\d+[.、)]$"),
+)
 
 
 def _sid(*parts: str) -> str:
@@ -235,21 +258,34 @@ def _history_titles(root: ET.Element | None) -> list[str]:
     return out
 
 
-def _collect_grok(settings: dict, config: dict, since, until) -> list[dict]:
-    serial = str(settings.get("adbSerial") or config.get("adbSerial") or "127.0.0.1:5555")
-    user = int(settings.get("androidUser") or 0)
-    display = _display_id(serial)
-    if not display:
-        raise RuntimeError("隐藏虚拟屏没有启动")
-    if not _ensure_app(serial, display, user):
-        raise RuntimeError("Grok 没有在虚拟屏前台")
-    # 打开历史侧边栏
-    root = None
-    for _ in range(4):
+def _as_bool(value, default: bool = True) -> bool:
+    if value is None or value == "":
+        return default
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def _is_sidebar(root: ET.Element | None) -> bool:
+    if root is None:
+        return False
+    return any((n.get("content-desc") or "").strip() == "关闭历史" for n in _nodes(root))
+
+
+def _is_chat_page(root: ET.Element | None) -> bool:
+    if root is None or _is_sidebar(root):
+        return False
+    return any(
+        (n.get("content-desc") or "").strip() in ("显示导航栏", "开始新的聊天")
+        for n in _nodes(root)
+    )
+
+
+def _open_sidebar_grok(serial: str, display: str) -> ET.Element | None:
+    for _ in range(7):
         root = _dump(serial, display)
-        descs = [(n.get("content-desc") or "").strip() for n in _nodes(root)]
-        if "关闭历史" in descs:
-            break
+        if _is_sidebar(root):
+            return root
         node = None
         for n in _nodes(root):
             if (n.get("content-desc") or "").strip() == "显示导航栏":
@@ -259,13 +295,201 @@ def _collect_grok(settings: dict, config: dict, since, until) -> list[dict]:
             box = _bounds(node)
             if len(box) == 4:
                 _vdisplay(serial, f"tap {(box[0]+box[2])//2} {(box[1]+box[3])//2}")
-                time.sleep(1.5)
+                time.sleep(1.6)
                 continue
         break
     root = _dump(serial, display)
+    return root if _is_sidebar(root) else None
+
+
+def _sidebar_title_node(root: ET.Element | None, title: str) -> ET.Element | None:
+    if root is None:
+        return None
+    for node in _nodes(root):
+        if (node.get("text") or "").strip() != title:
+            continue
+        box = _bounds(node)
+        if len(box) == 4 and box[1] > 200:
+            return node
+    return None
+
+
+def _screen_width(root: ET.Element) -> int:
+    width = 1260
+    for node in _nodes(root):
+        box = _bounds(node)
+        if len(box) == 4 and box[0] <= 0 and box[1] <= 0:
+            width = max(width, box[2])
+    return width
+
+
+def _is_noise(text: str) -> bool:
+    if text in NOISE_TEXTS:
+        return True
+    return any(pattern.match(text) for pattern in NOISE_PATTERNS)
+
+
+def _chat_pieces(root: ET.Element, width: int) -> list[tuple[str, str]]:
+    """把当前屏幕上的消息片段按从上到下排序，并区分用户（靠右）和 Grok（靠左）。"""
+    rows: list[tuple[int, int, str, str]] = []
+    for node in _nodes(root):
+        text = (node.get("text") or "").strip()
+        if not text or _is_noise(text):
+            continue
+        box = _bounds(node)
+        if len(box) != 4:
+            continue
+        left, top, right, bottom = box
+        if top >= CHAT_MAX_Y or bottom <= CHAT_MIN_Y:
+            continue
+        if right <= 0 or left >= width:
+            continue
+        role = "用户" if left >= int(width * 0.2) and right >= int(width * 0.7) else "Grok"
+        rows.append((top, left, role, text))
+    rows.sort(key=lambda row: (row[0], row[1]))
+    return [(role, text) for _top, _left, role, text in rows]
+
+
+def _merge_pages(chunks: list[list[tuple[str, str]]], max_chars: int) -> str:
+    """chunks 按「最新页→最早页」排列；从最早页倒序拼回并按角色合并成消息。"""
+    seen: set[tuple[str, str]] = set()
+    messages: list[list[str]] = []
+    for pieces in reversed(chunks):
+        for role, text in pieces:
+            key = (role, text)
+            if key in seen:
+                continue
+            seen.add(key)
+            if messages and messages[-1][0] == role:
+                messages[-1][1] = messages[-1][1] + "\n" + text
+            else:
+                messages.append([role, text])
+    if not messages:
+        return ""
+    body = "\n".join(f"【{role}】{text}" for role, text in messages)
+    if len(body) > max_chars:
+        head = int(max_chars * 0.4)
+        tail = max_chars - head
+        body = body[:head] + "\n……（中间内容已截断）……\n" + body[-tail:]
+    return body
+
+
+def _read_open_chat(
+    serial: str, display: str, max_chars: int, deadline: float | None = None
+) -> str:
+    """对话页已打开时读取完整正文：从最新消息一直向上滑，到顶或不再变化就停。"""
+    root = None
+    for _ in range(8):
+        root = _dump(serial, display)
+        if _is_chat_page(root):
+            break
+        time.sleep(1.0)
+    else:
+        root = None
+    if root is None:
+        return ""
+    width = _screen_width(root)
+    # 应用可能记住上次滚动位置：先点「滚动至底部」回到最新消息，再向上读完整对话。
+    for _ in range(4):
+        jump = None
+        for n in _nodes(root):
+            if (n.get("content-desc") or "").strip() == "滚动至底部":
+                jump = n
+                break
+        if jump is None:
+            break
+        box = _bounds(jump)
+        if len(box) != 4:
+            break
+        _vdisplay(serial, f"tap {(box[0]+box[2])//2} {(box[1]+box[3])//2}")
+        time.sleep(1.2)
+        root = _dump(serial, display)
+        if not _is_chat_page(root):
+            break
+    chunks: list[list[tuple[str, str]]] = []
+    previous = None
+    for index in range(MAX_SCROLLS):
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        if index:
+            x = width // 2
+            _vdisplay(serial, f"swipe {x} 800 {x} 1600 {SWIPE_MS}")
+            time.sleep(1.2)
+            root = _dump(serial, display)
+            if not _is_chat_page(root):
+                break
+        pieces = _chat_pieces(root, width)
+        if not pieces:
+            break
+        signature = "\u0001".join(f"{role}:{text}" for role, text in pieces)
+        if signature == previous:
+            break
+        previous = signature
+        chunks.append(pieces)
+    return _merge_pages(chunks, max_chars)
+
+
+def _open_chat(serial: str, display: str, title: str) -> bool:
+    root = _open_sidebar_grok(serial, display)
+    node = _sidebar_title_node(root, title)
+    if node is None:
+        return False
+    box = _bounds(node)
+    if len(box) != 4:
+        return False
+    _vdisplay(serial, f"tap {(box[0]+box[2])//2} {(box[1]+box[3])//2}")
+    time.sleep(0.8)
+    for _ in range(12):
+        root = _dump(serial, display)
+        if _is_chat_page(root):
+            return True
+        time.sleep(1.0)
+    return _is_chat_page(_dump(serial, display))
+
+
+def _read_one(
+    serial: str,
+    display: str,
+    title: str,
+    max_chars: int,
+    deadline: float | None = None,
+    user: int = 0,
+) -> tuple[str, bool]:
+    """点开一条对话读完整正文，读完返回侧边栏。返回（正文, 是否还在侧边栏）。"""
+    if not _open_chat(serial, display, title):
+        return "", True
+    body = _read_open_chat(serial, display, max_chars, deadline)
+    root = _open_sidebar_grok(serial, display)
+    if root is None and _ensure_app(serial, display, user):
+        root = _open_sidebar_grok(serial, display)
+    return body, root is not None
+
+
+def _collect_grok(settings: dict, config: dict, since, until) -> list[dict]:
+    serial = str(settings.get("adbSerial") or config.get("adbSerial") or "127.0.0.1:5555")
+    user = int(settings.get("androidUser") or 0)
+    display = _display_id(serial)
+    if not display:
+        raise RuntimeError("隐藏虚拟屏没有启动")
+    if not _ensure_app(serial, display, user):
+        raise RuntimeError("Grok 没有在虚拟屏前台")
+    root = _open_sidebar_grok(serial, display)
+    if root is None:
+        raise RuntimeError("没能打开 Grok 历史侧边栏")
     titles = _history_titles(root)
     if not titles:
         raise RuntimeError("没读到 Grok 历史对话标题")
+    try:
+        max_items = max(1, min(20, int(settings.get("maxItems") or 8)))
+    except (TypeError, ValueError):
+        max_items = 8
+    fetch_content = _as_bool(settings.get("fetchContent"), True)
+    try:
+        max_chars = int(settings.get("maxContentChars") or 6000)
+    except (TypeError, ValueError):
+        max_chars = 6000
+    max_chars = max(300, min(12000, max_chars))
+    top_titles = titles[:max_items]
 
     base = Path(os.environ.get("DAILY_MIND_DIR", "/sdcard/Download/DSH-Go/DailyMind"))
     state_path = base / "grok_titles.json"
@@ -274,35 +498,131 @@ def _collect_grok(settings: dict, config: dict, since, until) -> list[dict]:
     except (OSError, ValueError):
         state = None
     if not isinstance(state, dict) or not isinstance(state.get("seen"), list):
-        # 第一次只建立基线，避免把很久以前的历史算进今天
+        # 第一次只建立标题基线，避免把很久以前的历史算进今天
         state_path.write_text(
-            json.dumps({"seen": titles, "updatedAt": datetime.now().astimezone().isoformat(timespec="seconds")},
-                       ensure_ascii=False, indent=2) + "\n",
+            json.dumps(
+                {"seen": titles, "updatedAt": datetime.now().astimezone().isoformat(timespec="seconds")},
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
             encoding="utf-8",
         )
         return []
     previous = set(str(t) for t in state.get("seen") or [])
-    fresh = [t for t in titles if t not in previous]
-    if fresh:
-        state["seen"] = list(previous | set(fresh))
-        state["updatedAt"] = datetime.now().astimezone().isoformat(timespec="seconds")
-        state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    snap_path = base / "grok_conversations.json"
+    try:
+        snap_data = json.loads(snap_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        snap_data = {}
+    if not isinstance(snap_data, dict):
+        snap_data = {}
+    snapshots = snap_data.get("snapshots")
+    if not isinstance(snapshots, dict):
+        snapshots = {}
+    skip_titles = {str(x) for x in (snap_data.get("skip") or [])}
+    deadline = time.monotonic() + CONTENT_BUDGET_SECONDS
+    now_iso = datetime.now().astimezone().isoformat(timespec="seconds")
     tz = since.tzinfo
     created = until.astimezone(tz).replace(microsecond=0)
-    return [
-        {
-            "id": _sid("grok", title),
-            "source": "grok",
-            "kind": "question",
-            "title": title[:150],
-            "text": f"Grok 新对话：{title}",
-            "url": "",
-            "tags": ["Grok"],
-            "createdAt": created.isoformat(timespec="seconds"),
-            "meta": {},
-        }
-        for title in fresh
-    ]
+    items: list[dict] = []
+    processed: set[str] = set()
+    snapshots_changed = False
+    for title in top_titles:
+        title = str(title or "").strip()
+        if not title:
+            continue
+        if title in skip_titles:
+            processed.add(title)
+            continue
+        if time.monotonic() >= deadline:
+            break
+        is_fresh = title not in previous
+        body = ""
+        if fetch_content:
+            body, _can_continue = _read_one(serial, display, title, max_chars, deadline, user)
+            if body:
+                digest = hashlib.sha1(body.encode("utf-8")).hexdigest()
+                prev = snapshots.get(title)
+                prev = prev if isinstance(prev, dict) else {}
+                prev_hash = str(prev.get("hash") or "")
+                changed = bool(prev_hash and digest != prev_hash)
+                known = bool(prev_hash)
+                snapshots[title] = {
+                    "hash": digest,
+                    "chars": len(body),
+                    "messageCount": body.count("【用户】") + body.count("【Grok】"),
+                    "readAt": now_iso,
+                }
+                snapshots_changed = True
+                emit = is_fresh or changed
+                if not emit:
+                    # 已有正文基线且没有变化：不是今天的对话
+                    processed.add(title)
+                    continue
+                items.append(
+                    {
+                        "id": _sid("grok", title),
+                        "source": "grok",
+                        "kind": "conversation",
+                        "title": title[:150],
+                        "text": f"Grok 对话：{title}\n\n{body}",
+                        "url": "",
+                        "tags": ["Grok", "对话"],
+                        "createdAt": created.isoformat(timespec="seconds"),
+                        "meta": {
+                            "conversationId": title,
+                            "contentFetched": True,
+                            "messageCount": body.count("【用户】") + body.count("【Grok】"),
+                            "lastAt": created.isoformat(timespec="seconds"),
+                            "group": "recent",
+                        },
+                    }
+                )
+                processed.add(title)
+                continue
+            # 没读到正文：新对话至少保留标题
+            if is_fresh:
+                items.append(
+                    {
+                        "id": _sid("grok", title),
+                        "source": "grok",
+                        "kind": "question",
+                        "title": title[:150],
+                        "text": f"Grok 新对话：{title}",
+                        "url": "",
+                        "tags": ["Grok"],
+                        "createdAt": created.isoformat(timespec="seconds"),
+                        "meta": {},
+                    }
+                )
+                processed.add(title)
+            continue
+        if is_fresh:
+            items.append(
+                {
+                    "id": _sid("grok", title),
+                    "source": "grok",
+                    "kind": "question",
+                    "title": title[:150],
+                    "text": f"Grok 新对话：{title}",
+                    "url": "",
+                    "tags": ["Grok"],
+                    "createdAt": created.isoformat(timespec="seconds"),
+                    "meta": {},
+                }
+            )
+            processed.add(title)
+    new_seen = previous | processed
+    if new_seen != previous:
+        state["seen"] = sorted(new_seen)
+        state["updatedAt"] = now_iso
+        state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if snapshots_changed:
+        snap_data["snapshots"] = snapshots
+        snap_data["updatedAt"] = now_iso
+        snap_path.write_text(json.dumps(snap_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return items
 
 
 def collect(settings: dict, config: dict, since, until) -> list[dict]:

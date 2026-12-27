@@ -20,14 +20,14 @@ from datetime import datetime, timedelta
 NAME = "deepseek"
 META = {
     "title": "DeepSeek",
-    "description": "读取 DeepSeek App 在虚拟屏里的历史对话标题，可顺便点开新对话读取正文。",
+    "description": "读取 DeepSeek App 虚拟屏历史对话的完整正文（用户提问 + 助手回答）；没有正文时退回标题。",
     "defaultName": "DeepSeek",
     "defaultIntervalHours": 24,
     "fields": [
         {"key": "androidUser", "label": "Android 用户", "type": "number", "integer": True, "min": 0, "max": 999, "default": 0},
         {"key": "maxItems", "label": "最多采集条数", "type": "number", "integer": True, "min": 1, "max": 100, "default": 20},
-        {"key": "fetchContent", "label": "读取对话正文", "type": "toggle", "default": True},
-        {"key": "maxContentChars", "label": "每条正文上限字数", "type": "number", "integer": True, "min": 500, "max": 6000, "default": 3000},
+        {"key": "fetchContent", "label": "读取完整对话正文", "type": "toggle", "default": True},
+        {"key": "maxContentChars", "label": "每条对话正文上限字数", "type": "number", "integer": True, "min": 500, "max": 12000, "default": 6000},
     ],
 }
 V = "/data/local/tmp/vdisplay"
@@ -48,9 +48,10 @@ THINK_RE = re.compile(r"^已(?:深度)?思考（用时.*）$")
 CITE_RE = re.compile(r"^\d+\s*个网页$")
 CHAT_MIN_Y = 170
 CHAT_INPUT_TOP = 2390
-MAX_SCROLLS = 12
+MAX_SCROLLS = 30
 SWIPE_MS = 300
-CONTENT_BUDGET_SECONDS = 90
+CONTENT_BUDGET_SECONDS = 240
+CONTENT_REFRESH_SECONDS = 6 * 3600
 PAGE_TEXT = "搜索对话内容..."
 SIDEBAR_DESC = "打开侧边栏"
 
@@ -263,14 +264,16 @@ def _merge_pages(chunks: list[list[tuple[str, str]]], max_chars: int) -> str:
         return ""
     body = "\n".join(f"【{role}】{text}" for role, text in messages)
     if len(body) > max_chars:
-        head = int(max_chars * 0.6)
+        head = int(max_chars * 0.4)
         tail = max_chars - head
         body = body[:head] + "\n……（中间内容已截断）……\n" + body[-tail:]
     return body
 
 
-def _read_open_chat(serial: str, display: str, max_chars: int) -> str:
-    """对话页已打开时读取正文：从最新消息向上滑，到顶或不再变化就停。"""
+def _read_open_chat(
+    serial: str, display: str, max_chars: int, deadline: float | None = None
+) -> str:
+    """对话页已打开时读取完整正文：从最新消息一直向上滑，到顶或不再变化就停。"""
     root = None
     for _ in range(6):
         root = _dump(serial, display)
@@ -284,8 +287,9 @@ def _read_open_chat(serial: str, display: str, max_chars: int) -> str:
     width = _screen_width(root)
     chunks: list[list[tuple[str, str]]] = []
     previous = None
-    seen_user = False
     for index in range(MAX_SCROLLS):
+        if deadline is not None and time.monotonic() >= deadline:
+            break
         if index:
             x = width // 2
             _vdisplay(serial, f"swipe {x} 800 {x} 1600 {SWIPE_MS}")
@@ -301,10 +305,6 @@ def _read_open_chat(serial: str, display: str, max_chars: int) -> str:
             break
         previous = signature
         chunks.append(pieces)
-        if seen_user:
-            break  # 看到最近一次用户提问后再多看一屏，确认提问没有被截在屏幕外
-        if any(role == "用户" for role, _text in pieces):
-            seen_user = True
     return _merge_pages(chunks, max_chars)
 
 
@@ -318,7 +318,13 @@ def _sidebar_title_node(root: ET.Element | None, title: str) -> ET.Element | Non
     return None
 
 
-def _read_one(serial: str, display: str, title: str, max_chars: int) -> tuple[str, bool]:
+def _read_one(
+    serial: str,
+    display: str,
+    title: str,
+    max_chars: int,
+    deadline: float | None = None,
+) -> tuple[str, bool]:
     """从侧边栏点开一条对话读正文，读完返回侧边栏。返回（正文, 是否还能继续）。"""
     root = _dump(serial, display)
     node = _sidebar_title_node(root, title)
@@ -331,7 +337,7 @@ def _read_one(serial: str, display: str, title: str, max_chars: int) -> tuple[st
     x, y = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
     _vdisplay(serial, f"tap {x} {y}")
     time.sleep(0.5)
-    body = _read_open_chat(serial, display, max_chars)
+    body = _read_open_chat(serial, display, max_chars, deadline)
     # 用页面左上角的「打开侧边栏」返回；返回键会退出应用。
     root = _open_sidebar(serial, display)
     return body, root is not None
@@ -347,10 +353,10 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
     max_items = int(settings.get("maxItems") or 20)
     fetch_content = _as_bool(settings.get("fetchContent"), True)
     try:
-        max_chars = int(settings.get("maxContentChars") or 3000)
+        max_chars = int(settings.get("maxContentChars") or 6000)
     except (TypeError, ValueError):
         max_chars = 3000
-    max_chars = max(300, min(6000, max_chars))
+    max_chars = max(300, min(12000, max_chars))
     state = _load_state()
     fetched = state["fetched"]
     failed = state["failed"]
@@ -385,15 +391,29 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
             meta = {"group": label, "date": str(day)}
             stored = fetched.get(uid)
             body = stored.get("body") if isinstance(stored, dict) else ""
-            if fetch_content and not body and int(failed.get(uid) or 0) < 2:
+            need_refresh = True
+            if isinstance(stored, dict) and stored.get("at"):
+                try:
+                    at_dt = datetime.fromisoformat(str(stored["at"]).replace("Z", "+00:00"))
+                    if at_dt.tzinfo is None:
+                        at_dt = at_dt.replace(tzinfo=tz)
+                    age = (
+                        datetime.now().astimezone() - at_dt.astimezone()
+                    ).total_seconds()
+                    need_refresh = age >= CONTENT_REFRESH_SECONDS
+                except (ValueError, TypeError):
+                    need_refresh = True
+            if fetch_content and (not body or need_refresh) and int(failed.get(uid) or 0) < 2:
                 if time.monotonic() < deadline:
-                    body, can_continue = _read_one(serial, display, title, max_chars)
-                    if body:
+                    new_body, can_continue = _read_one(serial, display, title, max_chars, deadline)
+                    if new_body:
+                        body = new_body
                         fetched[uid] = {
                             "at": datetime.now().astimezone().isoformat(timespec="seconds"),
                             "chars": len(body),
                             "body": body,
                         }
+                        failed.pop(uid, None)
                     else:
                         failed[uid] = int(failed.get(uid) or 0) + 1
                     _save_state(state)
@@ -406,15 +426,16 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
             if body:
                 text = f"{text}\n\n{body}"
                 meta["contentFetched"] = True
+                meta["messageCount"] = body.count("【用户】") + body.count("【DeepSeek】")
             items.append(
                 {
                     "id": uid,
                     "source": "deepseek",
-                    "kind": "question",
+                    "kind": "conversation" if body else "question",
                     "title": title[:150],
                     "text": text,
                     "url": "",
-                    "tags": ["DeepSeek"],
+                    "tags": ["DeepSeek", "对话"] if body else ["DeepSeek"],
                     "createdAt": created.isoformat(timespec="seconds"),
                     "meta": meta,
                 }

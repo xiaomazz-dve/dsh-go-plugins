@@ -79,10 +79,11 @@ DEFAULT_CONFIG = {
         "dsh": {"enabled": True, "intervalHours": 24},
         "dedao": {"enabled": True, "intervalHours": 24},
         "deepseek": {"enabled": False, "intervalHours": 24},
-        "grok": {"enabled": False, "intervalHours": 72},
+        "grok": {"enabled": False, "intervalHours": 24},
     },
     "maxItemsPerSummary": 80,
     "maxCharsPerItem": 1500,
+    "maxCharsPerConversation": 6000,
 }
 
 
@@ -319,6 +320,7 @@ def make_id(source: str, *parts: str) -> str:
 
 def normalize_item(item: dict, cfg: dict) -> dict:
     source = str(item.get("source") or "manual").strip().lower()
+    kind = str(item.get("kind") or "note")
     title = str(item.get("title") or "").strip()
     text = str(item.get("text") or "").strip()
     if not title:
@@ -326,12 +328,13 @@ def normalize_item(item: dict, cfg: dict) -> dict:
     captured = iso(now_local(cfg))
     created = str(item.get("createdAt") or captured)
     uid = str(item.get("id") or make_id(source, item.get("url") or "", text or title))
+    text_limit = 20000 if kind == "conversation" else 8000
     return {
         "id": uid,
         "source": source,
-        "kind": str(item.get("kind") or "note"),
+        "kind": kind,
         "title": title[:200],
-        "text": text[:8000],
+        "text": text[:text_limit],
         "url": str(item.get("url") or "")[:1000],
         "tags": list(item.get("tags") or [])[:20],
         "createdAt": created,
@@ -354,12 +357,39 @@ def append_items(items: list[dict], cfg: dict) -> int:
             item = normalize_item(raw, cfg)
             if item["id"] in existing:
                 # 同一 id 拿到更完整的正文时（例如得到大脑 preview -> 全文）更新原条目
-                if len(item.get("text") or "") > len(existing[item["id"]].get("text") or ""):
+                old = existing[item["id"]]
+                old_meta = old.get("meta") if isinstance(old.get("meta"), dict) else {}
+                new_meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
+                longer = len(item.get("text") or "") > len(old.get("text") or "")
+                newer = item.get("kind") == "conversation" and str(
+                    new_meta.get("lastAt") or ""
+                ) > str(old_meta.get("lastAt") or "")
+                if longer or newer:
                     existing[item["id"]] = item
                     updated = True
                 continue
             existing[item["id"]] = item
             new_items.append(item)
+        # 对话框记录会覆盖同一会话里旧的“只有用户提问”条目：旧条目保留在收件库，
+        # 但标记 supersededBy，避免重复进入总结。
+        conversations = {}
+        for item in existing.values():
+            if item.get("kind") == "conversation":
+                cid = str((item.get("meta") or {}).get("conversationId") or "")
+                if cid:
+                    conversations[(item.get("source"), cid)] = item["id"]
+        if conversations:
+            for item in existing.values():
+                if item.get("kind") == "conversation":
+                    continue
+                meta = item.get("meta")
+                if not isinstance(meta, dict):
+                    continue
+                cid = str(meta.get("sessionId") or "")
+                conv_id = conversations.get((item.get("source"), cid))
+                if conv_id and meta.get("supersededBy") != conv_id:
+                    meta["supersededBy"] = conv_id
+                    updated = True
         if new_items or updated:
             with open(INBOX_PATH, "w", encoding="utf-8") as f:
                 for item in existing.values():
@@ -377,6 +407,11 @@ def parse_datetime(value: str, tz) -> datetime | None:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=tz)
     return dt.astimezone(tz)
+
+
+def is_superseded(item: dict) -> bool:
+    meta = item.get("meta")
+    return isinstance(meta, dict) and bool(meta.get("supersededBy"))
 
 
 # --------------------------------------------------------------- collection
@@ -970,6 +1005,8 @@ def select_items(cfg: dict, start: datetime, end: datetime) -> list[dict]:
     tz = start.tzinfo
     selected = []
     for item in load_inbox():
+        if is_superseded(item):
+            continue
         created = parse_datetime(item.get("createdAt", ""), tz)
         if created and start <= created < end:
             selected.append(item)
@@ -1081,16 +1118,33 @@ def normalize_learning_candidates(data: dict) -> list[dict]:
     return out
 
 
+def _clip_text(text: str, limit: int, keep_tail: bool = False) -> str:
+    text = str(text or "")
+    if limit <= 0 or len(text) <= limit:
+        return text
+    if not keep_tail:
+        return text[:limit] + "…"
+    head = max(1, int(limit * 0.4))
+    tail = max(1, limit - head)
+    return text[:head] + "\n……（中间内容已截断）……\n" + text[-tail:]
+
+
 def build_prompt(cfg: dict, items: list[dict], day: str, learning: list[dict] | None = None) -> list[dict]:
     limit = int(cfg.get("maxCharsPerItem") or 1500)
+    conv_limit = int(cfg.get("maxCharsPerConversation") or 6000)
     lines = []
     for i, item in enumerate(items, 1):
-        text = str(item.get("text") or "").strip().replace("\n", " ")
-        if len(text) > limit:
-            text = text[:limit] + "…"
+        raw_text = str(item.get("text") or "").strip()
+        is_conv = str(item.get("kind") or "") == "conversation"
+        if is_conv:
+            text = _clip_text(raw_text, conv_limit, keep_tail=True)
+            kind_label = "完整对话（用户+助手）"
+        else:
+            text = _clip_text(raw_text.replace("\n", " "), limit)
+            kind_label = item.get("kind")
         url = item.get("url") or ""
         lines.append(
-            f"[{i}] 来源:{item.get('source')} 类型:{item.get('kind')} 时间:{item.get('createdAt')}\n"
+            f"[{i}] 来源:{item.get('source')} 类型:{kind_label} 时间:{item.get('createdAt')}\n"
             f"标题:{item.get('title')}\n内容:{text}\n链接:{url}"
         )
     cats = cfg.get("categories") or []
@@ -1116,6 +1170,8 @@ def build_prompt(cfg: dict, items: list[dict], day: str, learning: list[dict] | 
         "只输出一个 JSON 对象，不要 Markdown 代码块。"
         "不要编造原文没有的内容；没有内容的分类不要输出。"
         "每个条目的 summary 用一两句中文讲清楚要点，item 编号用 origin 字段标注。"
+        "记录里可能是一整段完整对话（同时包含用户提问和助手回答），请结合双方内容总结，"
+        "不要只复述用户的提问而忽略助手的回答。"
         "learning 里的学习候选必须来自记录中的真实线索，不得编造；没有合适的就输出空数组。"
     )
     user = (
@@ -1159,10 +1215,12 @@ def fallback_digest(cfg: dict, items: list[dict]) -> dict:
         source = str(item.get("source") or "unknown")
         key = f"source:{source}"
         titles[key] = source_name(source)
+        raw_text = str(item.get("text") or "")
+        summary = raw_text[:1200] if item.get("kind") == "conversation" else raw_text[:600]
         sections.setdefault(key, []).append(
             {
                 "title": str(item.get("title") or "未命名"),
-                "summary": str(item.get("text") or "")[:600],
+                "summary": summary,
                 "origin": [index],
                 "action": "",
             }
@@ -1355,6 +1413,8 @@ def select_items_between(cfg: dict, start: datetime, end: datetime, limit: int) 
     tz = start.tzinfo
     selected = []
     for item in load_inbox():
+        if is_superseded(item):
+            continue
         created = parse_datetime(item.get("createdAt", ""), tz)
         if created and start <= created < end:
             selected.append(item)
@@ -1366,17 +1426,24 @@ def select_items_between(cfg: dict, start: datetime, end: datetime, limit: int) 
 
 def build_weekly_prompt(cfg: dict, items: list[dict], start: datetime, end: datetime, days: int) -> list[dict]:
     limit = 500 if days <= 7 else 400
+    conv_limit = 1500 if days <= 7 else 1000
     lines = []
     for i, item in enumerate(items, 1):
-        text = str(item.get("text") or "").strip().replace("\n", " ")
-        if len(text) > limit:
-            text = text[:limit] + "…"
+        raw_text = str(item.get("text") or "").strip()
+        is_conv = str(item.get("kind") or "") == "conversation"
+        if is_conv:
+            text = _clip_text(raw_text, conv_limit, keep_tail=True)
+            kind_label = "完整对话（用户+助手）"
+        else:
+            text = _clip_text(raw_text.replace("\n", " "), limit)
+            kind_label = item.get("kind")
         lines.append(
-            f"[{i}] 来源:{item.get('source')} 类型:{item.get('kind')} 时间:{item.get('createdAt')}\n"
+            f"[{i}] 来源:{item.get('source')} 类型:{kind_label} 时间:{item.get('createdAt')}\n"
             f"标题:{item.get('title')}\n内容:{text}"
         )
     system = (
         "你是用户的每周/每月回顾助手。只根据给出的记录做归纳，不要编造原文没有的内容。"
+        "记录里可能是一整段完整对话（同时包含用户提问和助手回答），请结合双方内容归纳。"
         "只输出一个 JSON 对象，不要 Markdown 代码块。用中文，简洁具体。"
     )
     user = (
@@ -2453,16 +2520,20 @@ def learning_payload(cfg: dict) -> dict:
 
 
 # ------------------------------------------------------------------ app data
-def inbox_payload(cfg: dict, q: str = "", source: str = "", limit=50, offset=0) -> dict:
+def inbox_payload(
+    cfg: dict, q: str = "", source: str = "", limit=50, offset=0, include_legacy: bool = False
+) -> dict:
     items = load_inbox()
+    legacy_total = sum(1 for item in items if is_superseded(item))
+    visible = items if include_legacy else [item for item in items if not is_superseded(item)]
     all_sources: dict[str, int] = {}
-    for item in items:
+    for item in visible:
         src = str(item.get("source") or "unknown")
         all_sources[src] = all_sources.get(src, 0) + 1
     term = str(q or "").strip().lower()
     source_filter = str(source or "").strip().lower()
     filtered = []
-    for item in items:
+    for item in visible:
         src = str(item.get("source") or "unknown").lower()
         if source_filter and src != source_filter:
             continue
@@ -2490,7 +2561,10 @@ def inbox_payload(cfg: dict, q: str = "", source: str = "", limit=50, offset=0) 
     return {
         "items": page,
         "total": len(filtered),
-        "totalAll": len(items),
+        "totalAll": len(visible),
+        "storedTotal": len(items),
+        "legacyTotal": legacy_total,
+        "includeLegacy": bool(include_legacy),
         "offset": offset,
         "limit": limit,
         "hasMore": offset + limit < len(filtered),
@@ -2541,7 +2615,8 @@ def today_payload(cfg: dict, day: str | None = None) -> dict:
                     }
                 )
     inbox = load_inbox()
-    today_count = sum(1 for item in inbox if str(item.get("createdAt") or "").startswith(day))
+    visible = [item for item in inbox if not is_superseded(item)]
+    today_count = sum(1 for item in visible if str(item.get("createdAt") or "").startswith(day))
     return {
         "date": day,
         "daily": daily,
@@ -2549,7 +2624,11 @@ def today_payload(cfg: dict, day: str | None = None) -> dict:
         "sources": sources,
         "failedSources": failed,
         "status": status,
-        "counts": {"inbox": len(inbox), "today": today_count},
+        "counts": {
+            "inbox": len(visible),
+            "today": today_count,
+            "legacy": len(inbox) - len(visible),
+        },
         "summaryTime": cfg.get("summaryTime"),
         "model": model_public_config(cfg),
     }
@@ -2761,11 +2840,24 @@ class Handler(BaseHTTPRequestHandler):
                 offset = (q.get("offset") or ["0"])[0]
                 term = (q.get("q") or [""])[0]
                 source = (q.get("source") or [""])[0]
-                self._json(200, inbox_payload(cfg, term, source, limit, offset))
+                include_legacy = str((q.get("includeLegacy") or ["0"])[0]).lower() in {
+                    "1",
+                    "true",
+                    "yes",
+                }
+                self._json(
+                    200,
+                    inbox_payload(cfg, term, source, limit, offset, include_legacy),
+                )
             elif url.path == "/search":
                 term = (q.get("q") or [""])[0]
                 source = (q.get("source") or [""])[0]
-                self._json(200, inbox_payload(cfg, term, source, 100, 0))
+                include_legacy = str((q.get("includeLegacy") or ["0"])[0]).lower() in {
+                    "1",
+                    "true",
+                    "yes",
+                }
+                self._json(200, inbox_payload(cfg, term, source, 100, 0, include_legacy))
             elif url.path == "/actions":
                 self._json(200, read_actions())
             elif url.path == "/action-items":

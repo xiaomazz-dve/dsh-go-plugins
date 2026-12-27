@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -240,6 +241,68 @@ class AppBackendTest(unittest.TestCase):
         self.assertIn("模型不可用", report["error"])
         self.assertEqual(report["fallbackBySource"][0]["source"], "dsh")
         self.assertEqual(report["fallbackBySource"][0]["items"][0]["title"], "一条真实记录")
+
+    def test_legacy_dsh_items_are_superseded_and_excluded_from_summary(self) -> None:
+        cfg = self.cfg
+        old = self.dm.normalize_item(
+            {
+                "id": "old-dsh-1",
+                "source": "dsh",
+                "kind": "question",
+                "title": "旧提问",
+                "text": "只有用户提问的内容",
+                "createdAt": "2026-12-28T09:00:00+08:00",
+                "meta": {"sessionId": "sess-1", "sessionTitle": "旧提问", "messageId": "m1"},
+            },
+            cfg,
+        )
+        self.dm.append_items([old], cfg)
+        conv = self.dm.normalize_item(
+            {
+                "id": "conv-dsh-1",
+                "source": "dsh",
+                "kind": "conversation",
+                "title": "完整对话",
+                "text": "【用户】问题\n【助手】回答",
+                "createdAt": "2026-12-28T09:05:00+08:00",
+                "meta": {
+                    "conversationId": "sess-1",
+                    "sessionId": "sess-1",
+                    "lastAt": "2026-12-28T09:05:00+08:00",
+                },
+            },
+            cfg,
+        )
+        self.dm.append_items([conv], cfg)
+        items = {it["id"]: it for it in self.dm.load_inbox()}
+        self.assertEqual(items["old-dsh-1"]["meta"]["supersededBy"], "conv-dsh-1")
+        tz = self.dm.ZoneInfo("Asia/Shanghai")
+        start = datetime(2026, 12, 28, 0, 0, 0, tzinfo=tz)
+        end = datetime(2026, 12, 28, 23, 59, 59, tzinfo=tz)
+        selected = self.dm.select_items(cfg, start, end)
+        ids = [it["id"] for it in selected]
+        self.assertIn("conv-dsh-1", ids)
+        self.assertNotIn("old-dsh-1", ids)
+        payload = self.dm.inbox_payload(cfg)
+        self.assertEqual(payload["legacyTotal"], 1)
+        self.assertNotIn("old-dsh-1", [it["id"] for it in payload["items"]])
+        with_legacy = self.dm.inbox_payload(cfg, include_legacy=True)
+        self.assertIn("old-dsh-1", [it["id"] for it in with_legacy["items"]])
+
+    def test_prompt_labels_conversation_and_uses_larger_limit(self) -> None:
+        cfg = dict(self.cfg)
+        cfg["maxCharsPerConversation"] = 200
+        item = {
+            "source": "dsh",
+            "kind": "conversation",
+            "title": "对话",
+            "text": "【用户】" + "甲" * 300 + "\n【助手】" + "乙" * 300,
+            "createdAt": "2026-12-28T09:00:00+08:00",
+        }
+        prompt = self.dm.build_prompt(cfg, [item], "2026-12-28")
+        self.assertIn("完整对话（用户+助手）", prompt[1]["content"])
+        self.assertIn("同时包含用户提问和助手回答", prompt[0]["content"])
+        self.assertIn("已截断", prompt[1]["content"])
 
 
 if __name__ == "__main__":

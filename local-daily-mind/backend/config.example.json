@@ -23,7 +23,7 @@
     "dsh": {"enabled": true, "scheduleMode": "daily", "intervalHours": 24, "scheduleTime": "12:00", "scheduleDays": 1},
     "dedao": {"enabled": true, "scheduleMode": "daily", "intervalHours": 24, "scheduleTime": "12:00", "scheduleDays": 1},
     "deepseek": {"enabled": false, "scheduleMode": "daily", "intervalHours": 24, "scheduleTime": "12:00", "scheduleDays": 1, "androidUser": 0, "maxItems": 20},
-    "grok": {"enabled": false, "scheduleMode": "days", "intervalHours": 72, "scheduleTime": "12:00", "scheduleDays": 3, "androidUser": 0, "autoVpn": true}
+    "grok": {"enabled": false, "scheduleMode": "daily", "intervalHours": 24, "scheduleTime": "12:00", "scheduleDays": 1, "androidUser": 0, "autoVpn": true}
   },
   "maxItemsPerSummary": 80,
   "maxCharsPerItem": 1500

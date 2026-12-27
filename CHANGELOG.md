@@ -13,6 +13,7 @@
 - 回顾操作在 Python 后台实现（与插件共用 `actions.json` 及相同键格式），`/today`、`/action-items` 提供回顾队列与待办。
 - 模型失败的降级：日报按来源列出原始记录，周报/月报带 `fallbackBySource`。
 - 后台离线测试新增 `test_app_backend.py`，覆盖筛选、回顾操作撤销、深入思考、学习计划、模型 Key 本地保存与报告列表。
+- 采集口径升级：DSH Go、DeepSeek、Grok 按对话框采集用户与助手的完整对话（`kind=conversation`），总结同时参考双方；旧版仅提问记录保留但标记已并入对话，不再重复进入总结；Grok 支持把指定对话加入跳过名单。
 
 ### 保持
 

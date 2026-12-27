@@ -20,6 +20,7 @@ python3 daily_mind.py daemon
 
 - `daily_mind.py`：数据目录、收件库、采集、总结、HTTP 服务、CLI 和 daemon；
 - `app/`：独立安卓应用使用的 Web 界面（由 `GET /app/` 托管），手机竖屏优先的四页：今日、收件箱、报告、行动；
+- 对话框采集：DSH Go / DeepSeek / Grok 按对话框收集【用户】与【助手】双方消息（`kind=conversation`）；旧版 DSH 仅提问记录保留但标记 `meta.supersededBy`，不会重复进入总结，收件箱默认隐藏它们（`GET /inbox?includeLegacy=1` 可查看）；
 - `adapters/`：每个来源一个模块，暴露 `collect(settings, since, until)`，可在顶部用 `META` 声明名称、默认周期、VPN 需求和专属字段；
 - `ensure_daemon.sh`、`start.sh`、`stop.sh`：后台进程管理；
 - `config.example.json`：脱敏配置示例，实际使用的 `config.json` 不提交；

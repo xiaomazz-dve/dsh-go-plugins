@@ -1,4 +1,10 @@
-"""读取 DSH Go 本地会话（/root/.dsh/sessions），不需要截屏。"""
+"""读取 DSH Go 本地会话，按“对话框”采集用户和助手的完整对话。
+
+旧版本只收集用户提问；现在每个被今天窗口激活的会话（session）会生成一条
+`kind=conversation` 记录，包含这个会话里双方的消息：用户真正说的话，以及
+助手每一轮最终的文本回答（不包含隐藏推理和工具调用）。
+数据仍来自 /root/.dsh/sessions，不需要截屏。
+"""
 
 from __future__ import annotations
 
@@ -11,11 +17,18 @@ NAME = "dsh"
 SESSIONS_ROOT = Path("/root/.dsh/sessions")
 META = {
     "title": "DSH Go 对话",
-    "description": "读取 DSH Go 本地会话历史，不需要截屏。",
+    "description": "读取 DSH Go 本地会话，按对话框收集用户和助手的完整对话，不需要截屏。",
     "defaultName": "DSH Go",
     "defaultIntervalHours": 24,
     "fields": [],
 }
+CONVERSATION_MAX_CHARS = 16000
+SYSTEM_PREFIXES = (
+    "<system-reminder>",
+    "<ctx-search-hint>",
+    "<magic-context>",
+    "<available_skills>",
+)
 
 
 def _sid(*parts: str) -> str:
@@ -48,9 +61,119 @@ def _read_events(path: Path) -> list[dict]:
     return events
 
 
+def _content_text(content) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    parts = []
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "text":
+                text = str(block.get("text") or "").strip()
+                if text:
+                    parts.append(text)
+    return "\n".join(parts).strip()
+
+
+def _is_real_user_message(event: dict) -> bool:
+    data = event.get("data") or {}
+    source = data.get("source")
+    if isinstance(source, dict):
+        kind = source.get("kind")
+        if kind not in (None, "user"):
+            return False
+    text = _content_text(data.get("content"))
+    if not text:
+        return False
+    head = text.lstrip()
+    if head.startswith(SYSTEM_PREFIXES):
+        return False
+    return True
+
+
+def _extract_conversation(events: list[dict], tz) -> tuple[str, list[dict]]:
+    """返回（会话标题, 按时间排序的双边消息）。
+
+    - 用户：只保留真正由用户发出的消息（过滤运行时注入的提醒）；
+    - 助手：每一轮只取最后一个有文本的回答，避免把中间步骤的进度话术、
+      隐藏推理和工具调用当成聊天内容。
+    """
+    title = ""
+    current_turn = None
+    user_rows: list[dict] = []
+    assistant_by_turn: dict[object, dict] = {}
+    assistant_loose: list[dict] = []
+    seen_user_ids: set[str] = set()
+    for event in events:
+        etype = event.get("type")
+        data = event.get("data") or {}
+        if etype == "session/title":
+            new_title = str(data.get("title") or "").strip()
+            if new_title:
+                title = new_title
+        elif etype == "turn/start":
+            turn = data.get("turn")
+            if turn is not None:
+                current_turn = turn
+        elif etype == "user/message":
+            if not _is_real_user_message(event):
+                continue
+            text = _content_text(data.get("content"))
+            message_id = str(data.get("id") or event.get("seq") or "")
+            if message_id and message_id in seen_user_ids:
+                continue
+            if message_id:
+                seen_user_ids.add(message_id)
+            user_rows.append(
+                {"role": "user", "text": text, "time": event.get("time") or 0}
+            )
+        elif etype == "assistant/message":
+            message = data.get("message") or {}
+            text = _content_text(message.get("content"))
+            if not text:
+                continue
+            turn = data.get("turn")
+            if turn is None:
+                turn = current_turn
+            row = {"role": "assistant", "text": text, "time": event.get("time") or 0}
+            if turn is None:
+                assistant_loose.append(row)
+            else:
+                assistant_by_turn[turn] = row
+    messages = user_rows + list(assistant_by_turn.values()) + assistant_loose
+    messages.sort(key=lambda row: (row.get("time") or 0, 0 if row["role"] == "user" else 1))
+    return title, messages
+
+
+def _clip_middle(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    head = int(limit * 0.4)
+    tail = limit - head
+    return text[:head] + "\n……（中间内容已截断）……\n" + text[-tail:]
+
+
+def _conversation_block(messages: list[dict], limit: int = CONVERSATION_MAX_CHARS) -> str:
+    lines = []
+    for message in messages:
+        role = "用户" if message.get("role") == "user" else "助手"
+        text = str(message.get("text") or "").strip()
+        if not text:
+            continue
+        lines.append(f"【{role}】{text}")
+    return _clip_middle("\n".join(lines), limit)
+
+
+def _iso_from_ms(ms, tz) -> str:
+    try:
+        return datetime.fromtimestamp(int(ms) / 1000.0, tz).isoformat(timespec="seconds")
+    except (TypeError, ValueError, OSError):
+        return ""
+
+
 def collect(settings: dict, config: dict, since, until) -> list[dict]:
     since_ms = since.timestamp() * 1000
     until_ms = until.timestamp() * 1000
+    tz = since.tzinfo
     items = []
     if not SESSIONS_ROOT.exists():
         return items
@@ -61,46 +184,56 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
         except OSError:
             continue
         events = _read_events(path)
+        if not events:
+            continue
         session_id = path.parent.name
-        title = ""
-        for event in events:
-            etype = event.get("type")
-            data = event.get("data") or {}
-            etime = event.get("time") or 0
-            if etype == "session/title" and isinstance(data, dict):
-                title = str(data.get("title") or "").strip() or title
-            elif etype == "user/message" and isinstance(data, dict):
-                source = data.get("source") or {}
-                if isinstance(source, dict) and source.get("kind") not in (None, "user"):
-                    continue
-                if not (since_ms <= etime < until_ms):
-                    continue
-                parts = []
-                for block in data.get("content") or []:
-                    if isinstance(block, dict) and block.get("type") == "text":
-                        parts.append(str(block.get("text") or ""))
-                text = "\n".join(p for p in parts if p).strip()
-                if len(text) < 4:
-                    continue
-                # 每条用户消息单独成一条记录，id 稳定，重复采集不会产生新版本
-                message_id = str(data.get("id") or event.get("seq") or etime)
-                created = datetime.fromtimestamp(int(etime) / 1000.0, since.tzinfo)
-                first_line = text.splitlines()[0].strip()
-                items.append(
-                    {
-                        "id": _sid("dsh", session_id, message_id),
-                        "source": "dsh",
-                        "kind": "question",
-                        "title": (first_line[:80] or title or "DSH Go 提问"),
-                        "text": text[:4000],
-                        "url": "",
-                        "tags": ["DSH Go"],
-                        "createdAt": created.isoformat(timespec="seconds"),
-                        "meta": {
-                            "sessionId": session_id,
-                            "sessionTitle": title,
-                            "messageId": message_id,
-                        },
-                    }
-                )
+        title, messages = _extract_conversation(events, tz)
+        messages = [
+            message
+            for message in messages
+            if (message.get("time") or 0) <= until_ms
+        ]
+        if not messages:
+            continue
+        active = [
+            message
+            for message in messages
+            if since_ms <= (message.get("time") or 0) < until_ms
+        ]
+        if not active:
+            continue
+        latest = max(messages, key=lambda row: row.get("time") or 0)
+        created = _iso_from_ms(latest.get("time"), tz) or until.isoformat(timespec="seconds")
+        if not title:
+            first_user = next(
+                (m["text"] for m in messages if m["role"] == "user"), messages[0]["text"]
+            )
+            title = first_user.splitlines()[0].strip()[:80] or "DSH Go 对话"
+        body = _conversation_block(messages)
+        if not body:
+            continue
+        first_time = min(messages, key=lambda row: row.get("time") or 0)
+        items.append(
+            {
+                "id": _sid("dsh-conversation", session_id),
+                "source": "dsh",
+                "kind": "conversation",
+                "title": title[:150],
+                "text": body,
+                "url": "",
+                "tags": ["DSH Go", "对话"],
+                "createdAt": created,
+                "meta": {
+                    "conversationId": session_id,
+                    "sessionId": session_id,
+                    "sessionTitle": title,
+                    "messageCount": len(messages),
+                    "userCount": sum(1 for m in messages if m["role"] == "user"),
+                    "assistantCount": sum(1 for m in messages if m["role"] == "assistant"),
+                    "firstAt": _iso_from_ms(first_time.get("time"), tz),
+                    "lastAt": created,
+                    "contentFetched": True,
+                },
+            }
+        )
     return items
