@@ -61,6 +61,8 @@ public class MainActivity extends Activity {
             @Override
             public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
                 if (failingUrl != null && failingUrl.startsWith(APP_URL)) {
+                    // 清掉失败页的历史，返回键不再回到已经失败的页面
+                    view.clearHistory();
                     view.loadUrl("file:///android_asset/offline.html");
                 }
             }
@@ -119,10 +121,16 @@ public class MainActivity extends Activity {
     private class Bridge {
         @JavascriptInterface
         public String consumeShares() {
+            // 只读不删：网页端保存成功后会调用 commitShares 确认，防止保存失败时丢内容
             SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-            String raw = prefs.getString("shares", "[]");
-            prefs.edit().putString("shares", "[]").apply();
-            return raw;
+            return prefs.getString("shares", "[]");
+        }
+
+        @JavascriptInterface
+        public void commitShares(final String raw) {
+            if (raw == null) return;
+            SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+            prefs.edit().putString("shares", raw).apply();
         }
 
         @JavascriptInterface
@@ -138,7 +146,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String version() {
-            return "1.0";
+            return "1.3";
         }
 
         @JavascriptInterface
@@ -191,16 +199,24 @@ public class MainActivity extends Activity {
             super.onBackPressed();
             return;
         }
-        if (webView.canGoBack()) {
-            webView.goBack();
+        String url = webView.getUrl();
+        // 离线页按返回直接退出应用，不回退到失败的页面
+        if (url != null && url.startsWith("file:///android_asset/offline.html")) {
+            finish();
             return;
         }
+        // 先让网页关掉弹层 / 返回「今日」，再考虑 WebView 历史
         webView.evaluateJavascript(
             "(window.handleBack && window.handleBack()) ? 'true' : 'false'",
             new ValueCallback<String>() {
                 @Override
                 public void onReceiveValue(String value) {
-                    if (value == null || !value.contains("true")) {
+                    if (value != null && value.contains("true")) {
+                        return;
+                    }
+                    if (webView.canGoBack()) {
+                        webView.goBack();
+                    } else {
                         finish();
                     }
                 }

@@ -544,6 +544,7 @@ def adapter_catalog() -> list[dict]:
                 "type": name,
                 "title": title,
                 "description": str(meta.get("description") or ""),
+                "method": [str(x) for x in (meta.get("method") or [])][:12],
                 "defaultName": str(meta.get("defaultName") or title),
                 "defaultIntervalHours": float(meta.get("defaultIntervalHours") or 24),
                 "needsVpn": bool(meta.get("needsVpn")),
@@ -884,6 +885,7 @@ def model_public_config(cfg: dict) -> dict:
     api_key = configured_model_key(cfg)
     dsh_token = read_dsh_token()
     mode = _resolve_model_auth(cfg, model, base.rstrip("/"), api_key)
+    temperature = model.get("temperature")
     return {
         "baseUrl": base,
         "name": str(model.get("name") or ""),
@@ -894,7 +896,7 @@ def model_public_config(cfg: dict) -> dict:
         "effectiveAuth": mode,
         "disableThinking": bool(model.get("disableThinking", False)),
         "maxTokens": int(model.get("maxTokens") or 2000),
-        "temperature": float(model.get("temperature") or 0.3),
+        "temperature": float(temperature) if temperature not in (None, "") else 0.3,
     }
 
 
@@ -932,34 +934,53 @@ def test_model_config(cfg: dict) -> dict:
     try:
         reply = llm_chat(cfg, [{"role": "user", "content": "请只回复四个字：连接正常"}], max_tokens=16)
         return {"ok": True, "reply": reply[:200], "error": ""}
+    except ModelError as exc:
+        return {"ok": False, "reply": "", "error": exc.message, "errorKind": exc.kind}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "reply": "", "error": str(exc)[:500]}
+
+
+class ModelError(RuntimeError):
+    """模型调用失败，message 是对用户友好的中文说明，kind 供前端决定展示方式。"""
+
+    def __init__(self, kind: str, message: str):
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+
+
+def friendly_model_error(exc: Exception) -> dict:
+    """把模型相关异常转成 {error, errorKind}，绝不把原始响应给用户。"""
+    if isinstance(exc, ModelError):
+        return {"error": exc.message, "errorKind": exc.kind}
+    return {"error": str(exc)[:400], "errorKind": "unknown"}
 
 
 def llm_chat(cfg: dict, messages: list[dict], max_tokens: int | None = None) -> str:
     model = cfg.get("model", {}) or {}
     base = str(model.get("baseUrl") or "").rstrip("/")
     if not base:
-        raise RuntimeError("没有配置模型地址")
+        raise ModelError("model-missing", "还没有配置可用的模型，去设置里填写 API Key")
     api_key = configured_model_key(cfg)
     mode = _resolve_model_auth(cfg, model, base, api_key)
     headers = {"User-Agent": "daily-mind", "Content-Type": "application/json"}
     if mode == "bearer":
         if not api_key:
-            raise RuntimeError("总结模型缺少 API Key，请在每日大脑设置里填写")
+            raise ModelError("model-missing", "还没有配置可用的模型，去设置里填写 API Key")
         headers["Authorization"] = "Bearer " + api_key
     elif mode == "dsh-account":
         token = read_dsh_token()
         if not token:
-            raise RuntimeError("没有找到 DSH 的 DeepSeek 账号令牌，请在每日大脑设置里填写 API Key")
+            raise ModelError("model-missing", "还没有配置可用的模型，去设置里填写 API Key")
         headers["x-dsh-auth-token"] = token
     elif mode not in {"none", "local", ""}:
-        raise RuntimeError(f"不支持的模型认证方式：{mode}")
+        raise ModelError("model-missing", "还没有配置可用的模型，去设置里填写 API Key")
+    temperature = model.get("temperature")
     payload = {
         "model": str(model.get("name") or "deepseek-flash"),
         "messages": messages,
         "max_tokens": int(max_tokens or model.get("maxTokens") or 2000),
-        "temperature": float(model.get("temperature") or 0.3),
+        "temperature": float(temperature) if temperature not in (None, "") else 0.3,
         "stream": False,
     }
     if bool(model.get("disableThinking", False)):
@@ -973,18 +994,22 @@ def llm_chat(cfg: dict, messages: list[dict], max_tokens: int | None = None) -> 
         with urllib.request.urlopen(req, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            detail = exc.read().decode("utf-8", "replace")[:300]
-        except Exception:  # noqa: BLE001
-            pass
-        raise RuntimeError(f"模型服务返回 {exc.code}：{detail or exc.reason}") from exc
+        if exc.code == 401:
+            raise ModelError(
+                "model-missing",
+                "还没有配置可用的模型：服务拒绝访问（401），API Key 可能不对或已过期，去设置里填写 API Key",
+            ) from exc
+        if exc.code == 429:
+            raise ModelError("http", "模型服务限流（429），请稍后再试") from exc
+        raise ModelError(
+            "http", f"模型服务返回错误 {exc.code}，请检查接口地址和模型名是否正确"
+        ) from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"连不上模型服务：{exc.reason}") from exc
+        raise ModelError("network", "连不上模型服务，请检查网络和接口地址") from exc
     try:
         content = data["choices"][0]["message"].get("content") or ""
     except (KeyError, IndexError, TypeError):
-        raise RuntimeError("模型返回格式不符合 OpenAI 兼容接口") from None
+        raise ModelError("format", "模型返回的内容格式不对，请换一个模型试试") from None
     return str(content).strip()
 
 
@@ -1245,6 +1270,7 @@ def summarize_day(day: str | None, cfg: dict, collect_first: bool = False) -> di
     next_learning = learning_next(cfg)
     data = None
     error = ""
+    error_kind = ""
     if items:
         try:
             reply = llm_chat(cfg, build_prompt(cfg, items, day, next_learning))
@@ -1252,7 +1278,9 @@ def summarize_day(day: str | None, cfg: dict, collect_first: bool = False) -> di
             if data is None:
                 error = "模型返回不是合法 JSON"
         except Exception as exc:  # noqa: BLE001
-            error = f"{type(exc).__name__}: {exc}"
+            friendly = friendly_model_error(exc)
+            error = friendly["error"]
+            error_kind = friendly["errorKind"]
             log(f"summarize {day} failed:\n{traceback.format_exc()}")
     else:
         data = {
@@ -1318,6 +1346,8 @@ def summarize_day(day: str | None, cfg: dict, collect_first: bool = False) -> di
         "fallback": bool(data.get("fallback")),
         "learning": {"next": next_learning, "candidates": candidates},
         "itemCount": len(items),
+        "error": error,
+        "errorKind": error_kind,
         "items": [
             {
                 "id": it.get("id"),
@@ -1328,7 +1358,6 @@ def summarize_day(day: str | None, cfg: dict, collect_first: bool = False) -> di
             }
             for it in items
         ],
-        "error": error,
     }
     DAILY_DIR.mkdir(parents=True, exist_ok=True)
     daily_json = DAILY_DIR / f"{day}.json"
@@ -1545,7 +1574,7 @@ def weekly_review(cfg: dict, days: int = 7, end_date: str | None = None) -> dict
                 error = "模型返回不是合法 JSON"
                 data = {}
         except Exception as exc:  # noqa: BLE001
-            error = f"{type(exc).__name__}: {exc}"
+            error = friendly_model_error(exc)["error"]
             log(f"weekly {days}d failed:\n{traceback.format_exc()}")
             data = {}
     else:
@@ -1631,12 +1660,22 @@ def ask_today(cfg: dict, question: str, day: str | None = None) -> dict:
     try:
         answer = llm_chat(cfg, messages, max_tokens=900)
         error = ""
+        error_kind = ""
     except Exception as exc:  # noqa: BLE001
         answer = ""
-        error = f"{type(exc).__name__}: {exc}"
+        friendly = friendly_model_error(exc)
+        error = friendly["error"]
+        error_kind = friendly["errorKind"]
         log(f"ask failed:\n{traceback.format_exc()}")
     if error or not answer:
-        return {"ok": False, "day": day, "question": question, "answer": "", "error": error or "模型没有返回内容"}
+        return {
+            "ok": False,
+            "day": day,
+            "question": question,
+            "answer": "",
+            "error": error or "模型没有返回内容",
+            "errorKind": error_kind,
+        }
     entry = {"at": iso(now_local(cfg)), "question": question, "answer": answer}
     REPLIES_DIR.mkdir(parents=True, exist_ok=True)
     path = REPLIES_DIR / f"{day}.json"
@@ -2132,7 +2171,7 @@ def think_item(cfg: dict, item_id: str, mode: str, text: str) -> dict:
         if not answer:
             error = "模型没有返回内容"
     except Exception as exc:  # noqa: BLE001
-        error = str(exc)[:400]
+        error = friendly_model_error(exc)["error"]
         log(f"think {item_id} {mode} failed:\n{traceback.format_exc()}")
     turn = {
         "id": uuid.uuid4().hex[:10],
@@ -2281,6 +2320,7 @@ def normalize_plan(data: dict, topic: str, goal: str, why: str) -> dict:
                 "tasks": [str(x)[:200] for x in tasks][:6],
                 "check": str(raw.get("check") or "").strip()[:300],
                 "videos": str(raw.get("videos") or raw.get("video") or "").strip()[:300],
+                "done": bool(raw.get("done")),
             }
         )
         if len(nodes) >= 12:
@@ -2293,6 +2333,7 @@ def normalize_plan(data: dict, topic: str, goal: str, why: str) -> dict:
                 "tasks": ["列出 3 个最想解决的问题", "看 1–2 个入门视频并记下要点"],
                 "check": "能用自己的话复述核心概念",
                 "videos": f"{topic} 入门 视频",
+                "done": False,
             }
         ]
     schedule = []
@@ -2371,9 +2412,11 @@ def generate_plan(cfg: dict, payload: dict) -> dict:
             raise RuntimeError("模型返回不是合法 JSON")
     except Exception as exc:  # noqa: BLE001
         log(f"plan generate failed:\n{traceback.format_exc()}")
+        friendly = friendly_model_error(exc)
         return {
             "ok": False,
-            "error": str(exc)[:400],
+            "error": friendly["error"],
+            "errorKind": friendly["errorKind"],
             "draft": None,
             "related": related_summaries(related),
         }
@@ -2446,9 +2489,31 @@ def update_plan(cfg: dict, payload: dict) -> dict:
         raise ValueError("找不到学习计划") from None
     if not isinstance(data, dict):
         raise ValueError("找不到学习计划")
+    if str(payload.get("action") or "").strip().lower() == "step":
+        nodes = data.get("nodes")
+        if not isinstance(nodes, list):
+            raise ValueError("这份计划没有可勾选的步骤")
+        try:
+            index = int(payload.get("index"))
+        except (TypeError, ValueError):
+            raise ValueError("缺少步骤序号") from None
+        if index < 0 or index >= len(nodes):
+            raise ValueError("步骤序号超出范围")
+        if not isinstance(nodes[index], dict):
+            raise ValueError("这个步骤内容不对")
+        nodes[index]["done"] = bool(payload.get("done"))
+        data["stepDone"] = sum(1 for n in nodes if isinstance(n, dict) and n.get("done"))
+        data["stepTotal"] = len(nodes)
+        data["updatedAt"] = iso(now_local(cfg))
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return data
     status = str(payload.get("status") or "").strip().lower()
     if status in {"saved", "active", "done"}:
         data["status"] = "saved" if status == "active" else status
+    data["stepDone"] = sum(
+        1 for n in data.get("nodes") or [] if isinstance(n, dict) and n.get("done")
+    )
+    data["stepTotal"] = len(data.get("nodes") or [])
     data["updatedAt"] = iso(now_local(cfg))
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return data
@@ -2521,11 +2586,20 @@ def learning_payload(cfg: dict) -> dict:
 
 # ------------------------------------------------------------------ app data
 def inbox_payload(
-    cfg: dict, q: str = "", source: str = "", limit=50, offset=0, include_legacy: bool = False
+    cfg: dict, q: str = "", source: str = "", limit=50, offset=0, include_legacy: bool = False, want: bool = False
 ) -> dict:
     items = load_inbox()
     legacy_total = sum(1 for item in items if is_superseded(item))
     visible = items if include_legacy else [item for item in items if not is_superseded(item)]
+    actions = read_actions()
+    action_items = actions.get("items") if isinstance(actions.get("items"), dict) else {}
+    wanted_ids = {
+        key[len("item:") :]
+        for key, entry in action_items.items()
+        if str(key).startswith("item:")
+        and isinstance(entry, dict)
+        and entry.get("status") == "want"
+    }
     all_sources: dict[str, int] = {}
     for item in visible:
         src = str(item.get("source") or "unknown")
@@ -2536,6 +2610,8 @@ def inbox_payload(
     for item in visible:
         src = str(item.get("source") or "unknown").lower()
         if source_filter and src != source_filter:
+            continue
+        if want and item.get("id") not in wanted_ids:
             continue
         if term:
             hay = (
@@ -2556,12 +2632,25 @@ def inbox_payload(
         offset = max(0, int(offset or 0))
     except (TypeError, ValueError):
         offset = 0
-    ordered = filtered[::-1]
+    tz = ZoneInfo(cfg.get("timezone", "Asia/Shanghai"))
+
+    def time_key(item: dict) -> tuple:
+        for field in ("createdAt", "capturedAt"):
+            parsed = parse_datetime(str(item.get(field) or ""), tz)
+            if parsed is not None:
+                return (parsed.timestamp(), str(item.get(field) or ""))
+        return (-1.0, "")
+
+    # 按记录时间从新到旧，而不是按写入顺序
+    ordered = sorted(filtered, key=time_key, reverse=True)
+    for item in ordered:
+        item["wanted"] = item.get("id") in wanted_ids
     page = ordered[offset : offset + limit]
     return {
         "items": page,
         "total": len(filtered),
         "totalAll": len(visible),
+        "totalWanted": len(wanted_ids),
         "storedTotal": len(items),
         "legacyTotal": legacy_total,
         "includeLegacy": bool(include_legacy),
@@ -2575,11 +2664,219 @@ def inbox_payload(
     }
 
 
+def _rewrite_inbox(mutator) -> bool:
+    """在进程锁内重写收件库；mutator(items) 返回是否有改动。"""
+    fh = _lock_file()
+    try:
+        items = load_inbox()
+        changed = mutator(items)
+        if not changed:
+            return False
+        with open(INBOX_PATH, "w", encoding="utf-8") as f:
+            for item in items:
+                f.write(json.dumps(item, ensure_ascii=False) + "\n")
+        return True
+    finally:
+        fh.close()
+
+
+def update_item_inbox(cfg: dict, item_id: str, payload: dict) -> dict:
+    item_id = str(item_id or "").strip()
+    if not item_id:
+        raise ValueError("缺少记录 ID")
+    result: dict = {}
+
+    def mutate(items) -> bool:
+        for item in items:
+            if item.get("id") != item_id:
+                continue
+            if "title" in payload:
+                title = str(payload.get("title") or "").strip()
+                if not title:
+                    raise ValueError("标题不能为空")
+                item["title"] = title[:200]
+            if "text" in payload:
+                text = str(payload.get("text") or "").strip()
+                limit = 20000 if item.get("kind") == "conversation" else 8000
+                item["text"] = text[:limit]
+            meta = item.get("meta")
+            if not isinstance(meta, dict):
+                meta = {}
+                item["meta"] = meta
+            meta["editedAt"] = iso(now_local(cfg))
+            result["item"] = item
+            return True
+        return False
+
+    if not _rewrite_inbox(mutate):
+        raise ValueError("这条记录已经不在收件库里")
+    return {"ok": True, "item": result.get("item")}
+
+
+def delete_item_inbox(cfg: dict, item_id: str) -> dict:
+    item_id = str(item_id or "").strip()
+    if not item_id:
+        raise ValueError("缺少记录 ID")
+
+    def mutate(items) -> bool:
+        kept = [item for item in items if item.get("id") != item_id]
+        if len(kept) == len(items):
+            return False
+        items[:] = kept
+        return True
+
+    if not _rewrite_inbox(mutate):
+        raise ValueError("这条记录已经不在收件库里")
+    actions = read_actions()
+    key = "item:" + item_id
+    if key in actions.get("items", {}):
+        del actions["items"][key]
+        write_actions(actions)
+    return {"ok": True, "id": item_id}
+
+
+def set_item_want(cfg: dict, item_id: str, want: bool) -> dict:
+    item = find_item(item_id)
+    if not item:
+        raise ValueError("这条记录已经不在收件库里")
+    actions = read_actions()
+    items = actions.setdefault("items", {})
+    key = "item:" + str(item_id)
+    if want:
+        entry = items.get(key)
+        entry = entry if isinstance(entry, dict) else {}
+        entry["status"] = "want"
+        entry["at"] = iso(now_local(cfg))
+        items[key] = entry
+    else:
+        items.pop(key, None)
+    write_actions(actions)
+    return {"ok": True, "id": str(item_id), "wanted": bool(want)}
+
+
+def _set_meta(items: list[dict], item_id: str, meta: dict) -> bool:
+    for it in items:
+        if it.get("id") == item_id:
+            it["meta"] = meta
+            return True
+    return False
+
+
+def summarize_item(cfg: dict, item_id: str, force: bool = False) -> dict:
+    """用已配置的模型总结一条记录，总结附在记录 meta.aiSummary 上，原文保留。"""
+    item = find_item(item_id)
+    if not item:
+        raise ValueError("这条记录已经不在收件库里")
+    meta = item.get("meta")
+    meta = meta if isinstance(meta, dict) else {}
+    existing = meta.get("aiSummary")
+    if isinstance(existing, dict) and existing.get("text") and not force:
+        return {"ok": True, "itemId": str(item_id), "summary": str(existing.get("text")), "cached": True}
+    text = str(item.get("text") or "").strip()
+    if len(text) < 40:
+        raise ValueError("这条记录内容太短，先补充正文再总结")
+    if str(item.get("kind") or "") == "conversation":
+        system = (
+            "你是用户每日大脑的记录总结助手。下面是一条完整对话，用【用户】/【助手】/【DeepSeek】/【Grok】标注双方。"
+            "请用中文总结这段对话：用户问了什么、助手答了什么、结论是什么、有什么值得记住或继续追问的点。"
+            "直接输出简洁的总结文字，不要 Markdown 标题，不要编造对话里没有的内容。"
+        )
+    else:
+        system = (
+            "你是用户每日大脑的记录总结助手。请用中文总结这条记录：讲了什么、关键结论、值得记住或继续追问的点。"
+            "直接输出简洁的总结文字，不要 Markdown 标题，不要编造原文没有的内容。"
+        )
+    user = f"标题：{item.get('title')}\n来源：{source_name(item.get('source'))}\n\n原文：\n{text[:12000]}"
+    try:
+        reply = llm_chat(
+            cfg, [{"role": "system", "content": system}, {"role": "user", "content": user}], max_tokens=800
+        )
+    except Exception as exc:  # noqa: BLE001
+        friendly = friendly_model_error(exc)
+        return {
+            "ok": False,
+            "itemId": str(item_id),
+            "error": friendly["error"],
+            "errorKind": friendly["errorKind"],
+            "summary": "",
+        }
+    if not reply:
+        return {"ok": False, "itemId": str(item_id), "error": "模型没有返回总结内容", "errorKind": "format", "summary": ""}
+    meta["aiSummary"] = {"text": reply, "at": iso(now_local(cfg))}
+    meta.pop("aiSummaryError", None)
+    if not _rewrite_inbox(lambda items: _set_meta(items, str(item_id), meta)):
+        return {
+            "ok": False,
+            "itemId": str(item_id),
+            "error": "保存总结时这条记录不见了",
+            "errorKind": "unknown",
+            "summary": reply,
+        }
+    return {"ok": True, "itemId": str(item_id), "summary": reply}
+
+
+def summarize_new_conversations(cfg: dict, cap: int = 3) -> dict:
+    """采集后给今天新收、还没有总结的完整对话附上模型总结；模型缺失或失败不影响采集。"""
+    model = cfg.get("model", {}) or {}
+    if not (str(model.get("baseUrl") or "").strip() or read_dsh_token()):
+        return {"ok": False, "skipped": "model-missing"}
+    today = now_local(cfg).strftime("%Y-%m-%d")
+    candidates = []
+    for item in load_inbox():
+        if item.get("kind") != "conversation" or is_superseded(item):
+            continue
+        meta = item.get("meta")
+        if not isinstance(meta, dict) or not meta.get("contentFetched"):
+            continue
+        summary = meta.get("aiSummary")
+        if isinstance(summary, dict) and summary.get("text"):
+            continue
+        if len(str(item.get("text") or "").strip()) < 120:
+            continue
+        if not str(item.get("createdAt") or "").startswith(today):
+            continue
+        candidates.append(item)
+    candidates.sort(key=lambda it: str(it.get("createdAt") or ""), reverse=True)
+    done = 0
+    failed = 0
+    summarized: list[str] = []
+    for item in candidates[: max(1, int(cap or 0))]:
+        try:
+            result = summarize_item(cfg, str(item.get("id")), force=False)
+        except Exception as exc:  # noqa: BLE001
+            log(f"auto summarize {item.get('id')} failed: {traceback.format_exc()}")
+            failed += 1
+            continue
+        if result.get("ok"):
+            done += 1
+            summarized.append(str(item.get("id")))
+        else:
+            failed += 1
+            meta = item.get("meta") or {}
+            meta["aiSummaryError"] = str(result.get("error") or "")[:200]
+            _rewrite_inbox(lambda items, iid=str(item.get("id")), m=meta: _set_meta(items, iid, m))
+    return {"ok": True, "summarized": done, "failed": failed, "ids": summarized}
+
+
 def today_payload(cfg: dict, day: str | None = None) -> dict:
     day = day or now_local(cfg).strftime("%Y-%m-%d")
     daily = read_daily(day)
     status = load_status()
     collected = status.get("collected") if isinstance(status.get("collected"), dict) else {}
+    source_info = {
+        str(s["id"]): s for s in build_sources_payload().get("sources", [])
+    }
+    enrich_keys = (
+        "nextRunAt",
+        "enabled",
+        "due",
+        "lastOk",
+        "lastAdded",
+        "lastError",
+        "scheduleTime",
+        "scheduleMode",
+        "intervalHours",
+    )
     sources = []
     failed = []
     for src, entry in collected.items():
@@ -2596,23 +2893,32 @@ def today_payload(cfg: dict, day: str | None = None) -> dict:
             "added": entry.get("added", 0),
             "fetched": entry.get("fetched", 0),
         }
+        info = source_info.get(src)
+        if info:
+            for key in enrich_keys:
+                row[key] = info.get(key)
         sources.append(row)
         if not ok:
             failed.append(row)
     for src, source_cfg in (cfg.get("sources") or {}).items():
         if isinstance(source_cfg, dict) and source_cfg.get("enabled", True):
             if not any(row["source"] == src for row in sources):
+                row = {
+                    "source": src,
+                    "label": source_name(src),
+                    "ok": True,
+                    "error": "",
+                    "at": "",
+                    "added": 0,
+                    "fetched": 0,
+                    "pending": True,
+                }
+                info = source_info.get(src)
+                if info:
+                    for key in enrich_keys:
+                        row[key] = info.get(key)
                 sources.append(
-                    {
-                        "source": src,
-                        "label": source_name(src),
-                        "ok": True,
-                        "error": "",
-                        "at": "",
-                        "added": 0,
-                        "fetched": 0,
-                        "pending": True,
-                    }
+                    row
                 )
     inbox = load_inbox()
     visible = [item for item in inbox if not is_superseded(item)]
@@ -2845,9 +3151,10 @@ class Handler(BaseHTTPRequestHandler):
                     "true",
                     "yes",
                 }
+                want = str((q.get("want") or ["0"])[0]).lower() in {"1", "true", "yes"}
                 self._json(
                     200,
-                    inbox_payload(cfg, term, source, limit, offset, include_legacy),
+                    inbox_payload(cfg, term, source, limit, offset, include_legacy, want),
                 )
             elif url.path == "/search":
                 term = (q.get("q") or [""])[0]
@@ -2916,7 +3223,17 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/collect":
                 only = body.get("only")
                 with run_guard():
-                    self._json(200, {"ok": True, "results": collect_all(cfg, force=True, only=only)})
+                    results = collect_all(cfg, force=True, only=only)
+                    summarized = None
+                    try:
+                        summarized = summarize_new_conversations(cfg, cap=3)
+                    except Exception as exc:  # noqa: BLE001
+                        log(f"auto summarize after collect failed: {traceback.format_exc()}")
+                        summarized = {"ok": False, "error": str(exc)}
+                    self._json(
+                        200,
+                        {"ok": True, "results": results, "summarized": summarized},
+                    )
             elif url.path == "/summarize":
                 day = body.get("date")
                 collect_first = bool(body.get("collect", True))
@@ -2944,6 +3261,38 @@ class Handler(BaseHTTPRequestHandler):
                     body,
                 )
                 self._json(200, {**result, "review": review_queue(cfg)})
+            elif url.path == "/item/summarize":
+                self._json(
+                    200,
+                    summarize_item(
+                        cfg,
+                        str(body.get("itemId") or ""),
+                        force=bool(body.get("force")),
+                    ),
+                )
+            elif url.path == "/item/update":
+                self._json(
+                    200,
+                    update_item_inbox(cfg, str(body.get("id") or ""), body),
+                )
+            elif url.path == "/item/delete":
+                self._json(200, delete_item_inbox(cfg, str(body.get("id") or "")))
+            elif url.path == "/item/want":
+                self._json(
+                    200,
+                    set_item_want(cfg, str(body.get("id") or ""), bool(body.get("want"))),
+                )
+            elif url.path == "/sources/save":
+                self._json(200, save_source_payload(body))
+            elif url.path == "/sources/delete":
+                self._json(200, delete_source_payload(body))
+            elif url.path == "/sources/summary-time":
+                self._json(
+                    200,
+                    save_summary_time(
+                        str(body.get("summaryTime") or "") if isinstance(body, dict) else ""
+                    ),
+                )
             elif url.path == "/think":
                 result = think_item(
                     cfg,
@@ -3016,6 +3365,10 @@ def run_daemon(port: int) -> None:
                 if cfg.get("enabled", True):
                     # 每个来源按照自己的调度到期；不再只在中午一起采集。
                     collect_all(cfg, now=now)
+                    try:
+                        summarize_new_conversations(cfg, cap=3)
+                    except Exception:  # noqa: BLE001
+                        log(f"daemon auto summarize failed:\n{traceback.format_exc()}")
                     now = now_local(cfg)
                     hour, minute = parse_hhmm(cfg.get("summaryTime"), "12:00")
                     due_at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)

@@ -304,6 +304,91 @@ class AppBackendTest(unittest.TestCase):
         self.assertIn("同时包含用户提问和助手回答", prompt[0]["content"])
         self.assertIn("已截断", prompt[1]["content"])
 
+    def test_temperature_zero_is_saved_not_replaced(self) -> None:
+        saved = self.dm.save_model_config({"temperature": 0})
+        self.assertEqual(saved["temperature"], 0)
+        public = self.dm.model_public_config(self.dm.load_config())
+        self.assertEqual(public["temperature"], 0)
+        # 写入 config.json 后仍保持 0
+        raw = json.loads(self.dm.CONFIG_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(raw["model"]["temperature"], 0)
+
+    def test_inbox_sorted_by_record_time_descending(self) -> None:
+        self._add_item(id="old-1", createdAt="2026-12-27T08:00:00+08:00")
+        self._add_item(id="new-1", createdAt="2026-12-28T10:00:00+08:00")
+        self._add_item(id="mid-1", createdAt="2026-12-28T09:00:00+08:00")
+        payload = self.dm.inbox_payload(self.cfg)
+        self.assertEqual([it["id"] for it in payload["items"]], ["new-1", "mid-1", "old-1"])
+
+    def test_item_update_delete_and_want(self) -> None:
+        item = self._add_item(id="crud-1", title="原标题", text="原文")
+        updated = self.dm.update_item_inbox(self.cfg, item["id"], {"title": "新标题", "text": "新正文"})
+        self.assertEqual(updated["item"]["title"], "新标题")
+        self.assertEqual(updated["item"]["text"], "新正文")
+        self.assertIn("editedAt", updated["item"]["meta"])
+
+        wanted = self.dm.set_item_want(self.cfg, item["id"], True)
+        self.assertTrue(wanted["wanted"])
+        payload = self.dm.inbox_payload(self.cfg)
+        self.assertTrue(next(it for it in payload["items"] if it["id"] == item["id"])["wanted"])
+        self.assertEqual(self.dm.inbox_payload(self.cfg, want=True)["total"], 1)
+        self.dm.set_item_want(self.cfg, item["id"], False)
+        self.assertEqual(self.dm.inbox_payload(self.cfg, want=True)["total"], 0)
+
+        self.dm.delete_item_inbox(self.cfg, item["id"])
+        self.assertNotIn(item["id"], [it["id"] for it in self.dm.load_inbox()])
+        with self.assertRaises(ValueError):
+            self.dm.delete_item_inbox(self.cfg, item["id"])
+
+    def test_plan_step_toggle_and_progress(self) -> None:
+        draft = self.dm.normalize_plan(
+            {"title": "p", "nodes": [{"title": "节点一"}, {"title": "节点二"}]}, "主题", "目标", ""
+        )
+        saved = self.dm.save_plan(self.cfg, {"plan": draft})
+        self.assertFalse(saved["nodes"][0]["done"])
+        stepped = self.dm.update_plan(self.cfg, {"id": saved["id"], "action": "step", "index": 0, "done": True})
+        self.assertTrue(stepped["nodes"][0]["done"])
+        self.assertEqual(stepped["stepDone"], 1)
+        self.assertEqual(stepped["stepTotal"], 2)
+        undone = self.dm.update_plan(self.cfg, {"id": saved["id"], "action": "step", "index": 0, "done": False})
+        self.assertEqual(undone["stepDone"], 0)
+        with self.assertRaises(ValueError):
+            self.dm.update_plan(self.cfg, {"id": saved["id"], "action": "step", "index": 9, "done": True})
+        self.dm.delete_plan(self.cfg, {"id": saved["id"]})
+
+    def test_friendly_model_errors_hide_raw_response(self) -> None:
+        with self.assertRaises(self.dm.ModelError) as ctx:
+            self.dm.llm_chat({"model": {}}, [{"role": "user", "content": "hi"}])
+        self.assertEqual(ctx.exception.kind, "model-missing")
+        self.assertIn("去设置里填写 API Key", ctx.exception.message)
+        friendly = self.dm.friendly_model_error(ctx.exception)
+        self.assertEqual(friendly["errorKind"], "model-missing")
+        self.assertNotIn('{"error"', friendly["error"])
+
+    def test_summarize_item_attaches_meta_and_caches(self) -> None:
+        item = self._add_item(
+            id="sum-1",
+            kind="conversation",
+            text="【用户】" + "问题" * 30 + "\n【助手】" + "回答" * 30,
+        )
+        with mock.patch.object(self.dm, "llm_chat", return_value="这是对话的总结"):
+            result = self.dm.summarize_item(self.cfg, item["id"])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["summary"], "这是对话的总结")
+        stored = self.dm.find_item(item["id"])
+        self.assertEqual(stored["meta"]["aiSummary"]["text"], "这是对话的总结")
+        # 原文保留，没有被总结覆盖
+        self.assertEqual(stored["text"], item["text"])
+        # 第二次调用命中缓存，不再调模型
+        with mock.patch.object(self.dm, "llm_chat", side_effect=AssertionError("不应再调用")):
+            cached = self.dm.summarize_item(self.cfg, item["id"])
+        self.assertTrue(cached.get("cached"))
+
+    def test_auto_summarize_skips_without_model(self) -> None:
+        with mock.patch.object(self.dm, "read_dsh_token", return_value=""):
+            result = self.dm.summarize_new_conversations({"model": {}}, cap=3)
+        self.assertEqual(result["skipped"], "model-missing")
+
 
 if __name__ == "__main__":
     unittest.main()

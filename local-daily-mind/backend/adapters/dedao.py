@@ -11,9 +11,13 @@ from datetime import datetime
 NAME = "dedao"
 META = {
     "title": "得到大脑",
-    "description": "通过官方 getnote CLI 读取得到大脑笔记。",
+    "description": "用得到官方的 getnote 命令行读取得到大脑的笔记列表和全文；不打开页面、不截屏。",
     "defaultName": "得到大脑",
     "defaultIntervalHours": 24,
+    "method": [
+        "调用官方 getnote CLI 读取笔记列表（官方接口，优先于读屏幕）",
+        "对列表里的新笔记读取详情全文",
+    ],
     "fields": [],
 }
 

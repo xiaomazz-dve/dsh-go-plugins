@@ -17,9 +17,14 @@ NAME = "dsh"
 SESSIONS_ROOT = Path("/root/.dsh/sessions")
 META = {
     "title": "DSH Go 对话",
-    "description": "读取 DSH Go 本地会话，按对话框收集用户和助手的完整对话，不需要截屏。",
+    "description": "直接读本机 /root/.dsh/sessions 的会话日志（本地文件），按对话框收集你和助手的完整对话；不打开任何页面。",
     "defaultName": "DSH Go",
     "defaultIntervalHours": 24,
+    "method": [
+        "读取 /root/.dsh/sessions 下今天的会话日志（zstd 压缩的本地文件）",
+        "按会话把每一轮用户消息和助手最后一段正式回答按先后顺序拼成一条对话",
+        "过滤系统注入提醒、隐藏推理和工具调用；正文超长时截掉中间并标注",
+    ],
     "fields": [],
 }
 CONVERSATION_MAX_CHARS = 16000
@@ -152,7 +157,9 @@ def _clip_middle(text: str, limit: int) -> str:
     return text[:head] + "\n……（中间内容已截断）……\n" + text[-tail:]
 
 
-def _conversation_block(messages: list[dict], limit: int = CONVERSATION_MAX_CHARS) -> str:
+def _conversation_block(
+    messages: list[dict], limit: int = CONVERSATION_MAX_CHARS
+) -> tuple[str, bool]:
     lines = []
     for message in messages:
         role = "用户" if message.get("role") == "user" else "助手"
@@ -160,7 +167,9 @@ def _conversation_block(messages: list[dict], limit: int = CONVERSATION_MAX_CHAR
         if not text:
             continue
         lines.append(f"【{role}】{text}")
-    return _clip_middle("\n".join(lines), limit)
+    full = "\n".join(lines)
+    clipped = _clip_middle(full, limit)
+    return clipped, len(clipped) < len(full)
 
 
 def _iso_from_ms(ms, tz) -> str:
@@ -209,7 +218,7 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
                 (m["text"] for m in messages if m["role"] == "user"), messages[0]["text"]
             )
             title = first_user.splitlines()[0].strip()[:80] or "DSH Go 对话"
-        body = _conversation_block(messages)
+        body, truncated = _conversation_block(messages)
         if not body:
             continue
         first_time = min(messages, key=lambda row: row.get("time") or 0)
@@ -233,6 +242,7 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
                     "firstAt": _iso_from_ms(first_time.get("time"), tz),
                     "lastAt": created,
                     "contentFetched": True,
+                    **({"truncated": True} if truncated else {}),
                 },
             }
         )

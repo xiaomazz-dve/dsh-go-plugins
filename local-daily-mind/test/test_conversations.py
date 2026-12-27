@@ -83,19 +83,21 @@ class DshConversationTest(unittest.TestCase):
             [(m["role"], m["text"]) for m in messages],
             [("user", "问题一"), ("assistant", "回答一"), ("user", "问题二"), ("assistant", "回答二")],
         )
-        block = dsh._conversation_block(messages)
+        block, truncated = dsh._conversation_block(messages)
         self.assertIn("【用户】问题一", block)
         self.assertIn("【助手】回答一", block)
         self.assertNotIn("中间进度", block)
         self.assertNotIn("注入内容", block)
+        self.assertFalse(truncated)
 
     def test_conversation_block_truncates_in_middle(self) -> None:
         messages = [{"role": "user", "text": "开头" + "x" * 40}, {"role": "assistant", "text": "结尾" + "y" * 500}]
-        block = dsh._conversation_block(messages, limit=300)
+        block, truncated = dsh._conversation_block(messages, limit=300)
         self.assertLessEqual(len(block), 350)
         self.assertIn("已截断", block)
         self.assertIn("开头", block)
         self.assertIn("【助手】", block)
+        self.assertTrue(truncated)
 
 
 class DeepSeekChatTest(unittest.TestCase):
@@ -114,10 +116,11 @@ class DeepSeekChatTest(unittest.TestCase):
             [("DeepSeek", "最新回答")],
             [("用户", "最后的问题"), ("DeepSeek", "最后回答")],
         ]
-        body = deepseek._merge_pages(chunks, 4000)
+        body, truncated = deepseek._merge_pages(chunks, 4000)
         self.assertIn("【用户】最后的问题", body)
         self.assertIn("【DeepSeek】最后回答", body)
         self.assertIn("最新回答", body)
+        self.assertFalse(truncated)
 
 
 class GrokChatTest(unittest.TestCase):
@@ -142,11 +145,13 @@ class GrokChatTest(unittest.TestCase):
             [("Grok", "最新回答")],
             [("用户", "最后的问题"), ("Grok", "最后回答")],
         ]
-        body = grok._merge_pages(chunks, 4000)
+        body, truncated = grok._merge_pages(chunks, 4000)
         self.assertIn("【用户】最后的问题", body)
         self.assertIn("【Grok】最后回答", body)
         self.assertIn("最新回答", body)
-        short = grok._merge_pages(chunks, 20)
+        self.assertFalse(truncated)
+        short, short_truncated = grok._merge_pages(chunks, 20)
+        self.assertTrue(short_truncated)
         self.assertIn("已截断", short)
 
 

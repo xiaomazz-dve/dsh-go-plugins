@@ -20,9 +20,16 @@ from datetime import datetime, timedelta
 NAME = "deepseek"
 META = {
     "title": "DeepSeek",
-    "description": "读取 DeepSeek App 虚拟屏历史对话的完整正文（用户提问 + 助手回答）；没有正文时退回标题。",
+    "description": "在隐藏虚拟屏打开 DeepSeek App 的历史侧边栏（今天/昨天分组），点开每条对话向上滑读完整正文（你靠右、助手靠左）；读不到正文时保留标题并写明原因。",
     "defaultName": "DeepSeek",
     "defaultIntervalHours": 24,
+    "method": [
+        "打开 DeepSeek App 的「历史对话」侧边栏（左上角按钮）",
+        "只读侧边栏「今天 / 昨天」两个分组里的对话标题",
+        "点开每条对话，从最新消息向上滑到开头，按左右位置区分用户和助手",
+        "正文默认最多 6000 字，超出时截掉中间并标注；读不到正文时保留标题并写明原因",
+        "不发送消息、不截屏，只在隐藏虚拟屏操作",
+    ],
     "fields": [
         {"key": "androidUser", "label": "Android 用户", "type": "number", "integer": True, "min": 0, "max": 999, "default": 0},
         {"key": "maxItems", "label": "最多采集条数", "type": "number", "integer": True, "min": 1, "max": 100, "default": 20},
@@ -246,7 +253,7 @@ def _chat_pieces(root: ET.Element, width: int) -> list[tuple[str, str]]:
     return [(role, text) for _top, role, text in rows]
 
 
-def _merge_pages(chunks: list[list[tuple[str, str]]], max_chars: int) -> str:
+def _merge_pages(chunks: list[list[tuple[str, str]]], max_chars: int) -> tuple[str, bool]:
     """chunks 按「最新页→最早页」排列；从最早页倒序拼回并按角色合并成消息。"""
     seen: set[tuple[str, str]] = set()
     messages: list[list[str]] = []
@@ -261,18 +268,20 @@ def _merge_pages(chunks: list[list[tuple[str, str]]], max_chars: int) -> str:
             else:
                 messages.append([role, text])
     if not messages:
-        return ""
+        return "", False
     body = "\n".join(f"【{role}】{text}" for role, text in messages)
+    truncated = False
     if len(body) > max_chars:
         head = int(max_chars * 0.4)
         tail = max_chars - head
         body = body[:head] + "\n……（中间内容已截断）……\n" + body[-tail:]
-    return body
+        truncated = True
+    return body, truncated
 
 
 def _read_open_chat(
     serial: str, display: str, max_chars: int, deadline: float | None = None
-) -> str:
+) -> tuple[str, str]:
     """对话页已打开时读取完整正文：从最新消息一直向上滑，到顶或不再变化就停。"""
     root = None
     for _ in range(6):
@@ -283,7 +292,7 @@ def _read_open_chat(
     else:
         root = None
     if root is None:
-        return ""
+        return "", "没能打开对话页"
     width = _screen_width(root)
     chunks: list[list[tuple[str, str]]] = []
     previous = None
@@ -305,7 +314,10 @@ def _read_open_chat(
             break
         previous = signature
         chunks.append(pieces)
-    return _merge_pages(chunks, max_chars)
+    if not chunks:
+        return "", "页面结构变了，没读到对话正文"
+    body, truncated = _merge_pages(chunks, max_chars)
+    return body, ("中间内容已截断" if truncated else "")
 
 
 def _sidebar_title_node(root: ET.Element | None, title: str) -> ET.Element | None:
@@ -324,23 +336,23 @@ def _read_one(
     title: str,
     max_chars: int,
     deadline: float | None = None,
-) -> tuple[str, bool]:
-    """从侧边栏点开一条对话读正文，读完返回侧边栏。返回（正文, 是否还能继续）。"""
+) -> tuple[str, bool, str]:
+    """从侧边栏点开一条对话读正文，读完返回侧边栏。返回（正文, 是否还能继续, 原因）。"""
     root = _dump(serial, display)
     node = _sidebar_title_node(root, title)
     if node is None:
         root = _open_sidebar(serial, display)
         node = _sidebar_title_node(root, title)
         if node is None:
-            return "", True
+            return "", True, "在历史列表里没找到这条对话"
     box = _bounds(node)
     x, y = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
     _vdisplay(serial, f"tap {x} {y}")
     time.sleep(0.5)
-    body = _read_open_chat(serial, display, max_chars, deadline)
+    body, reason = _read_open_chat(serial, display, max_chars, deadline)
     # 用页面左上角的「打开侧边栏」返回；返回键会退出应用。
     root = _open_sidebar(serial, display)
-    return body, root is not None
+    return body, root is not None, reason
 
 
 def collect(settings: dict, config: dict, since, until) -> list[dict]:
@@ -373,6 +385,7 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
     tz = since.tzinfo
     today = until.astimezone(tz).date()
     items: list[dict] = []
+    reasons: dict[str, str] = {}
     mapping = [
         ("今天", today, until.astimezone(tz).replace(microsecond=0)),
         ("昨天", today - timedelta(days=1), datetime(
@@ -386,11 +399,14 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
             title = title.strip()
             if not title or title in GROUP_LABELS:
                 continue
-            uid = _sid("deepseek", str(day), title)
+            # 同一对话跨「今天/昨天」分组也保持同一个 id，有新回复时更新原记录而不是新增
+            uid = _sid("deepseek", title)
             text = f"DeepSeek 对话（{label}）：{title}"
             meta = {"group": label, "date": str(day)}
             stored = fetched.get(uid)
             body = stored.get("body") if isinstance(stored, dict) else ""
+            stored_truncated = bool(stored.get("truncated")) if isinstance(stored, dict) else False
+            fetch_attempted = False
             need_refresh = True
             if isinstance(stored, dict) and stored.get("at"):
                 try:
@@ -405,28 +421,43 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
                     need_refresh = True
             if fetch_content and (not body or need_refresh) and int(failed.get(uid) or 0) < 2:
                 if time.monotonic() < deadline:
-                    new_body, can_continue = _read_one(serial, display, title, max_chars, deadline)
+                    fetch_attempted = True
+                    new_body, can_continue, reason = _read_one(serial, display, title, max_chars, deadline)
                     if new_body:
                         body = new_body
                         fetched[uid] = {
                             "at": datetime.now().astimezone().isoformat(timespec="seconds"),
                             "chars": len(body),
                             "body": body,
+                            "truncated": reason == "中间内容已截断",
                         }
                         failed.pop(uid, None)
+                        stored_truncated = reason == "中间内容已截断"
+                        if reason and reason != "中间内容已截断":
+                            reasons[uid] = reason
                     else:
                         failed[uid] = int(failed.get(uid) or 0) + 1
+                        if reason:
+                            reasons[uid] = reason
                     _save_state(state)
                     if not can_continue:
                         time.sleep(0.5)
                         if _ensure_app(serial, display, user):
                             _open_sidebar(serial, display)
                 else:
+                    reasons[uid] = "采集时间用尽，没来得及读这条对话的正文"
                     fetch_content = False
             if body:
                 text = f"{text}\n\n{body}"
                 meta["contentFetched"] = True
                 meta["messageCount"] = body.count("【用户】") + body.count("【DeepSeek】")
+                meta["lastAt"] = datetime.now().astimezone().isoformat(timespec="seconds")
+                if stored_truncated:
+                    meta["truncated"] = True
+            elif fetch_attempted:
+                # 读失败：保留标题，写明失败原因，不静默当成采集成功
+                meta["contentFetched"] = False
+                meta["contentError"] = reasons.get(uid) or "没读到对话正文"
             items.append(
                 {
                     "id": uid,

@@ -23,6 +23,7 @@ run "plugin manifests" node scripts/check-manifests.mjs
 run "local-prompt-coach (node)" node --test local-prompt-coach/test/*.test.js
 run "local-learn-space (node)" node --test local-learn-space/test/*.test.js
 run "local-daily-mind plugin (node)" node local-daily-mind/test/plugin.test.mjs
+run "local-daily-mind app logic (node)" node --test local-daily-mind/test/app_logic.test.mjs
 run "local-daily-mind backend + UI fixtures (python)" \
   python3 -m unittest discover -s local-daily-mind/test -p 'test_*.py' -v
 

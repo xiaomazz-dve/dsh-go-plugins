@@ -79,13 +79,15 @@ class DeepSeekSidebarTest(unittest.TestCase):
     def test_merge_pages_dedupes_overlap_and_orders_messages(self) -> None:
         newest = [("DeepSeek", "回答一"), ("用户", "第二个问题"), ("DeepSeek", "回答二")]
         oldest = [("用户", "第一个问题"), ("DeepSeek", "回答一")]
-        body = deepseek._merge_pages([newest, oldest], 3000)
+        body, truncated = deepseek._merge_pages([newest, oldest], 3000)
         self.assertEqual(
             body,
             "【用户】第一个问题\n【DeepSeek】回答一\n【用户】第二个问题\n【DeepSeek】回答二",
         )
-        truncated = deepseek._merge_pages([oldest], 10)
-        self.assertIn("已截断", truncated)
+        self.assertFalse(truncated)
+        clipped, clipped_flag = deepseek._merge_pages([oldest], 10)
+        self.assertIn("已截断", clipped)
+        self.assertTrue(clipped_flag)
 
 
 class GrokSidebarTest(unittest.TestCase):

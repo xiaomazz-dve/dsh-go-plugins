@@ -20,10 +20,17 @@ from pathlib import Path
 NAME = "grok"
 META = {
     "title": "Grok",
-    "description": "读取 Grok 最近对话的完整正文（用户提问 + 助手回答）；外部 App，需要闪电猫 VPN。",
+    "description": "在隐藏虚拟屏打开 Grok 的历史列表（侧边栏），点开最近对话读双方完整正文；正文变化才更新原记录。外部 App，需要闪电猫 VPN。",
     "defaultName": "Grok",
     "defaultIntervalHours": 24,
     "needsVpn": True,
+    "method": [
+        "自动打开闪电猫 VPN（可在来源设置里关掉自动开关）",
+        "打开 Grok 的「历史对话」侧边栏，侧边栏不显示日期，只按最近对话顺序读",
+        "点开对话后先点「滚动至底部」回到最新消息，再向上滑到开头读完整正文",
+        "按左右位置区分用户和助手；正文默认最多 6000 字，超出截中间并标注",
+        "读不到正文的新对话保留标题并写明原因；不发送消息、不截屏",
+    ],
     "fields": [
         {"key": "androidUser", "label": "Android 用户", "type": "number", "integer": True, "min": 0, "max": 999, "default": 0},
         {"key": "autoVpn", "label": "自动开关闪电猫", "type": "toggle", "default": True},
@@ -350,7 +357,7 @@ def _chat_pieces(root: ET.Element, width: int) -> list[tuple[str, str]]:
     return [(role, text) for _top, _left, role, text in rows]
 
 
-def _merge_pages(chunks: list[list[tuple[str, str]]], max_chars: int) -> str:
+def _merge_pages(chunks: list[list[tuple[str, str]]], max_chars: int) -> tuple[str, bool]:
     """chunks 按「最新页→最早页」排列；从最早页倒序拼回并按角色合并成消息。"""
     seen: set[tuple[str, str]] = set()
     messages: list[list[str]] = []
@@ -365,18 +372,20 @@ def _merge_pages(chunks: list[list[tuple[str, str]]], max_chars: int) -> str:
             else:
                 messages.append([role, text])
     if not messages:
-        return ""
+        return "", False
     body = "\n".join(f"【{role}】{text}" for role, text in messages)
+    truncated = False
     if len(body) > max_chars:
         head = int(max_chars * 0.4)
         tail = max_chars - head
         body = body[:head] + "\n……（中间内容已截断）……\n" + body[-tail:]
-    return body
+        truncated = True
+    return body, truncated
 
 
 def _read_open_chat(
     serial: str, display: str, max_chars: int, deadline: float | None = None
-) -> str:
+) -> tuple[str, str]:
     """对话页已打开时读取完整正文：从最新消息一直向上滑，到顶或不再变化就停。"""
     root = None
     for _ in range(8):
@@ -387,7 +396,7 @@ def _read_open_chat(
     else:
         root = None
     if root is None:
-        return ""
+        return "", "没能打开对话页"
     width = _screen_width(root)
     # 应用可能记住上次滚动位置：先点「滚动至底部」回到最新消息，再向上读完整对话。
     for _ in range(4):
@@ -426,7 +435,10 @@ def _read_open_chat(
             break
         previous = signature
         chunks.append(pieces)
-    return _merge_pages(chunks, max_chars)
+    if not chunks:
+        return "", "页面结构变了，没读到对话正文"
+    body, truncated = _merge_pages(chunks, max_chars)
+    return body, ("中间内容已截断" if truncated else "")
 
 
 def _open_chat(serial: str, display: str, title: str) -> bool:
@@ -454,15 +466,15 @@ def _read_one(
     max_chars: int,
     deadline: float | None = None,
     user: int = 0,
-) -> tuple[str, bool]:
-    """点开一条对话读完整正文，读完返回侧边栏。返回（正文, 是否还在侧边栏）。"""
+) -> tuple[str, bool, str]:
+    """点开一条对话读完整正文，读完返回侧边栏。返回（正文, 是否还在侧边栏, 原因）。"""
     if not _open_chat(serial, display, title):
-        return "", True
-    body = _read_open_chat(serial, display, max_chars, deadline)
+        return "", True, "在历史列表里没找到这条对话，或没点开对话页"
+    body, reason = _read_open_chat(serial, display, max_chars, deadline)
     root = _open_sidebar_grok(serial, display)
     if root is None and _ensure_app(serial, display, user):
         root = _open_sidebar_grok(serial, display)
-    return body, root is not None
+    return body, root is not None, reason
 
 
 def _collect_grok(settings: dict, config: dict, since, until) -> list[dict]:
@@ -539,8 +551,11 @@ def _collect_grok(settings: dict, config: dict, since, until) -> list[dict]:
             break
         is_fresh = title not in previous
         body = ""
+        read_reason = ""
+        fetch_attempted = False
         if fetch_content:
-            body, _can_continue = _read_one(serial, display, title, max_chars, deadline, user)
+            fetch_attempted = True
+            body, _can_continue, read_reason = _read_one(serial, display, title, max_chars, deadline, user)
             if body:
                 digest = hashlib.sha1(body.encode("utf-8")).hexdigest()
                 prev = snapshots.get(title)
@@ -576,6 +591,7 @@ def _collect_grok(settings: dict, config: dict, since, until) -> list[dict]:
                             "messageCount": body.count("【用户】") + body.count("【Grok】"),
                             "lastAt": created.isoformat(timespec="seconds"),
                             "group": "recent",
+                            **({"truncated": True} if read_reason == "中间内容已截断" else {}),
                         },
                     }
                 )
@@ -593,7 +609,10 @@ def _collect_grok(settings: dict, config: dict, since, until) -> list[dict]:
                         "url": "",
                         "tags": ["Grok"],
                         "createdAt": created.isoformat(timespec="seconds"),
-                        "meta": {},
+                        "meta": {
+                            "contentFetched": False,
+                            "contentError": read_reason or "没读到对话正文",
+                        },
                     }
                 )
                 processed.add(title)

@@ -2,6 +2,8 @@
 (function () {
   'use strict';
 
+  var Logic = window.DailyMindLogic || {};
+
   var SOURCE_NAMES = {
     dsh: 'DSH Go',
     dedao: '得到大脑',
@@ -20,7 +22,12 @@
     todayError: '',
     todayLoading: false,
     generating: false,
-    inbox: { q: '', source: '', items: [], total: 0, totalAll: 0, offset: 0, hasMore: false, sources: [], loaded: false, loading: false, error: '' },
+    sources: null,
+    sourcesLoading: false,
+    collecting: false,
+    collectResult: null,
+    ask: { question: '', loading: false, result: null, error: '', errorKind: '' },
+    inbox: { q: '', source: '', want: false, items: [], total: 0, totalAll: 0, totalWanted: 0, offset: 0, hasMore: false, sources: [], loaded: false, loading: false, error: '' },
     reports: null,
     reportType: 'daily',
     reportDate: todayStr(),
@@ -35,6 +42,7 @@
     sheet: null,
     detail: null,
     detailLoading: false,
+    summarizeLoading: false,
     thinkMode: 'followup',
     thinkText: '',
     thinkLoading: false,
@@ -130,9 +138,31 @@
       var err = new Error(msg);
       err.status = res.status;
       err.data = data;
+      err.kind = (data && data.errorKind) || '';
       throw err;
     }
     return data;
+  }
+
+  // 模型错误的中文展示；model-missing 时给出设置入口
+  function modelErrorPrimary(err) {
+    var kind = (err && err.kind) || '';
+    if (!kind && err && err.status === 401) kind = 'model-missing';
+    if (kind === 'model-missing') return '还没配置可用的模型，去设置里填写 API Key';
+    var msg = (err && err.message) || '';
+    if (msg.indexOf('{"error"') !== -1 || msg.indexOf('{ "error"') !== -1) {
+      return '模型服务出错，请到设置里检查接口地址、模型名和 API Key';
+    }
+    return msg || '生成失败，请稍后重试';
+  }
+
+  function modelNoticeHtml(err, extra) {
+    var kind = (err && err.kind) || (err && err.status === 401 ? 'model-missing' : '');
+    var primary = modelErrorPrimary(err);
+    var btn = kind === 'model-missing'
+      ? ' <button class="btn-link" data-act="open-settings">去设置</button>'
+      : '';
+    return '<div class="notice warn"><div class="grow">' + esc(primary) + btn + '</div></div>' + (extra || '');
   }
 
   // ------------------------------------------------------------ loading
@@ -146,6 +176,16 @@
       state.todayError = e.message;
     }
     state.todayLoading = false;
+    loadSources();
+    render();
+  }
+
+  async function loadSources() {
+    try {
+      state.sources = await api('/sources');
+    } catch (e) {
+      state.sources = null;
+    }
     render();
   }
 
@@ -158,6 +198,7 @@
       var params = new URLSearchParams({
         q: state.inbox.q || '',
         source: state.inbox.source || '',
+        want: state.inbox.want ? '1' : '0',
         limit: '40',
         offset: String(state.inbox.offset || 0)
       });
@@ -166,6 +207,7 @@
       state.inbox.items = reset ? data.items : state.inbox.items.concat(data.items);
       state.inbox.total = data.total;
       state.inbox.totalAll = data.totalAll;
+      state.inbox.totalWanted = data.totalWanted || 0;
       state.inbox.hasMore = data.hasMore;
       state.inbox.sources = data.sources || [];
       state.inbox.loaded = true;
@@ -275,6 +317,7 @@
     state.thinkText = '';
     state.thinkMode = 'followup';
     state.thinkLoading = false;
+    state.summarizeLoading = false;
     render();
   }
 
@@ -329,10 +372,10 @@
       var res = await api('/think', { method: 'POST', body: { itemId: item.id, mode: mode, text: text } });
       if (state.detail) state.detail.session = res.session;
       state.thinkText = '';
-      if (!res.ok) toast('模型没答上：' + (res.error || '未知错误'), true);
+      if (!res.ok) toast(modelErrorPrimary({ kind: (res && res.errorKind) || '', message: res.error || '未知错误' }), true);
       else toast('已保存这次思考');
     } catch (e) {
-      toast('深入思考失败：' + e.message, true);
+      toast(modelErrorPrimary(e), true);
     }
     state.thinkLoading = false;
     render();
@@ -351,6 +394,12 @@
     }
   }
 
+  function dismissWithConfirm(key, days) {
+    confirmAction('标记误识别', '这条会从回顾和待办里移走，不删除原始记录。', '标记误识别', async function () {
+      await doAction(key, 'dismiss', days);
+    });
+  }
+
   async function generateDaily() {
     if (state.generating) return;
     state.generating = true;
@@ -362,7 +411,7 @@
       await loadToday();
       return;
     } catch (e) {
-      toast('生成失败：' + e.message, true);
+      toast(modelErrorPrimary(e), true);
     }
     state.generating = false;
     render();
@@ -380,12 +429,241 @@
       await fetchReport(state.reportType, state.reportDate);
       return;
     } catch (e) {
-      toast('生成失败：' + e.message, true);
+      toast(modelErrorPrimary(e), true);
     }
     state.generating = false;
     render();
   }
 
+  async function askToday() {
+    if (state.ask.loading) return;
+    var q = (state.ask.question || '').trim();
+    if (!q) { toast('先写下想问的问题', true); return; }
+    state.ask.loading = true;
+    state.ask.result = null;
+    state.ask.error = '';
+    state.ask.errorKind = '';
+    render();
+    try {
+      var res = await api('/ask', { method: 'POST', body: { question: q, date: state.todayDate } });
+      if (res.ok) state.ask.result = res;
+      else { state.ask.error = res.error || '没有答上来'; state.ask.errorKind = res.errorKind || ''; }
+    } catch (e) {
+      state.ask.error = modelErrorPrimary(e);
+      state.ask.errorKind = e.kind || '';
+    }
+    state.ask.loading = false;
+    render();
+  }
+
+  // ------------------------------------------------------------ sources / collect
+  async function collectSource(id) {
+    if (state.collecting) return;
+    state.collecting = true;
+    state.collectResult = null;
+    render();
+    try {
+      var body = id ? { only: [id] } : {};
+      var res = await api('/collect', { method: 'POST', body: body });
+      var results = res.results || {};
+      var lines = Object.keys(results).map(function (key) {
+        var r = results[key] || {};
+        return (r.ok ? '✓ ' : '✗ ') + sourceLabel(key) + '：' +
+          (r.ok ? '读 ' + (r.fetched || 0) + ' 条，新增 ' + (r.added || 0) : '失败（' + (r.error || '未知错误') + '）');
+      });
+      state.collectResult = {
+        ok: lines.every(function (l) { return l.indexOf('✓') === 0; }),
+        lines: lines,
+        summarized: res.summarized || null
+      };
+      toast(lines.length ? (res.summarized && res.summarized.summarized ? '采集完成，并为 ' + res.summarized.summarized + ' 条对话生成了总结' : '采集完成') : '没有要采集的来源');
+    } catch (e) {
+      state.collectResult = { ok: false, lines: ['采集失败：' + e.message], summarized: null };
+      toast('采集失败：' + e.message, true);
+    }
+    state.collecting = false;
+    await loadToday();
+    await loadSources();
+  }
+
+  function sourceById(id) {
+    return ((state.sources && state.sources.sources) || []).filter(function (s) { return s.id === id; })[0] || null;
+  }
+
+  async function saveSourceRow(id) {
+    var src = sourceById(id);
+    if (!src) return;
+    var nameEl = document.getElementById('srcname-' + id);
+    var modeEl = document.getElementById('srcmode-' + id);
+    var timeEl = document.getElementById('srctime-' + id);
+    var daysEl = document.getElementById('srcdays-' + id);
+    var hoursEl = document.getElementById('srchours-' + id);
+    var enabledEl = document.getElementById('srcen-' + id);
+    var payload = {
+      id: id,
+      name: nameEl ? nameEl.value.trim() : src.name,
+      enabled: !enabledEl || enabledEl.checked,
+      scheduleMode: modeEl ? modeEl.value : src.scheduleMode,
+      scheduleTime: timeEl ? timeEl.value : (src.scheduleTime || '12:00'),
+      scheduleDays: daysEl ? Number(daysEl.value) || 1 : (src.scheduleDays || 1),
+      intervalHours: hoursEl ? Number(hoursEl.value) || 24 : (src.intervalHours || 24),
+      fields: {}
+    };
+    var meta = src.meta || {};
+    (meta.fields || []).forEach(function (f) {
+      var el = document.getElementById('srcf-' + id + '-' + f.key);
+      if (!el) return;
+      payload.fields[f.key] = f.type === 'toggle' ? !!el.checked : el.value;
+    });
+    try {
+      await api('/sources/save', { method: 'POST', body: payload });
+      toast('采集源已保存');
+      await loadSources();
+    } catch (e) {
+      toast('保存失败：' + e.message, true);
+    }
+  }
+
+  function deleteSourceAsk(id) {
+    var src = sourceById(id);
+    if (!src) return;
+    confirmAction('删除采集源', '删除「' + (src.name || src.id) + '」？已采集的记录不会删除。', '删除', async function () {
+      try {
+        await api('/sources/delete', { method: 'POST', body: { id: id } });
+        toast('已删除采集源');
+        await loadSources();
+        await loadToday();
+      } catch (e) {
+        toast('删除失败：' + e.message, true);
+      }
+    });
+  }
+
+  async function saveNewSource(type) {
+    var meta = sourceMetaOf(type);
+    if (!meta) return;
+    var nameEl = document.getElementById('ns-name');
+    var modeEl = document.getElementById('ns-mode');
+    var timeEl = document.getElementById('ns-time');
+    var daysEl = document.getElementById('ns-days');
+    var hoursEl = document.getElementById('ns-hours');
+    var payload = {
+      type: type,
+      name: nameEl ? nameEl.value.trim() : '',
+      enabled: true,
+      scheduleMode: modeEl ? modeEl.value : 'daily',
+      scheduleTime: timeEl ? timeEl.value : '12:00',
+      scheduleDays: daysEl ? Number(daysEl.value) || 1 : 1,
+      intervalHours: hoursEl ? Number(hoursEl.value) || 24 : 24,
+      fields: {}
+    };
+    (meta.fields || []).forEach(function (f) {
+      var el = document.getElementById('nsf-' + f.key);
+      if (!el) return;
+      payload.fields[f.key] = f.type === 'toggle' ? !!el.checked : el.value;
+    });
+    try {
+      var res = await api('/sources/save', { method: 'POST', body: payload });
+      toast('已添加采集源');
+      state.sheet = null;
+      await loadSources();
+    } catch (e) {
+      toast('保存失败：' + e.message, true);
+    }
+  }
+
+  function sourceMetaOf(type) {
+    var catalog = (state.sources && state.sources.catalog) || [];
+    for (var i = 0; i < catalog.length; i++) {
+      if (catalog[i].type === type) return catalog[i];
+    }
+    return null;
+  }
+
+  // ------------------------------------------------------------ item manage
+  async function summarizeItem(itemId, force) {
+    if (state.summarizeLoading) return;
+    state.summarizeLoading = true;
+    render();
+    try {
+      var res = await api('/item/summarize', { method: 'POST', body: { itemId: itemId, force: !!force } });
+      if (res.ok) {
+        toast('总结已附到这条记录');
+        if (state.detail && state.detail.item && state.detail.item.id === itemId) {
+          if (!state.detail.item.meta) state.detail.item.meta = {};
+          state.detail.item.meta.aiSummary = { text: res.summary, at: new Date().toISOString() };
+          delete state.detail.item.meta.aiSummaryError;
+        }
+      } else {
+        toast(modelErrorPrimary({ kind: res.errorKind || '', message: res.error || '总结失败' }), true);
+      }
+    } catch (e) {
+      toast(modelErrorPrimary(e), true);
+    }
+    state.summarizeLoading = false;
+    render();
+  }
+
+  function openEditItem(id) {
+    var item = null;
+    if (state.detail && state.detail.item && state.detail.item.id === id) item = state.detail.item;
+    else item = (state.inbox.items || []).filter(function (x) { return x.id === id; })[0] || null;
+    if (!item) { toast('这条记录已经不见了', true); return; }
+    state.sheet = { type: 'item-edit', id: id, item: item };
+    render();
+  }
+
+  async function saveItemEdit() {
+    var titleEl = document.getElementById('edit-title');
+    var textEl = document.getElementById('edit-text');
+    var id = state.sheet && state.sheet.id;
+    if (!id) return;
+    var title = titleEl ? titleEl.value.trim() : '';
+    if (!title) { toast('标题不能为空', true); return; }
+    try {
+      await api('/item/update', { method: 'POST', body: { id: id, title: title, text: textEl ? textEl.value : '' } });
+      toast('已保存修改');
+      state.sheet = null;
+      if (state.detail && state.detail.item && state.detail.item.id === id) {
+        state.detail.item.title = title;
+        state.detail.item.text = textEl ? textEl.value : '';
+      }
+      render();
+      if (state.tab === 'inbox') await loadInbox(true);
+      else if (state.tab === 'today') await loadToday();
+    } catch (e) {
+      toast('保存失败：' + e.message, true);
+    }
+  }
+
+  function deleteItemAsk(id, title) {
+    confirmAction('删除记录', '删除「' + (title || '这条记录') + '」？原始记录会从收件库移除，无法撤销。', '删除', async function () {
+      try {
+        await api('/item/delete', { method: 'POST', body: { id: id } });
+        toast('已删除');
+        state.sheet = null;
+        render();
+        if (state.tab === 'inbox') await loadInbox(true);
+        else await refreshCurrent();
+      } catch (e) {
+        toast('删除失败：' + e.message, true);
+      }
+    });
+  }
+
+  async function toggleWant(id, want) {
+    try {
+      var res = await api('/item/want', { method: 'POST', body: { id: id, want: want } });
+      toast(want ? '已标成想学' : '已取消想学');
+      (state.inbox.items || []).forEach(function (x) { if (x.id === id) x.wanted = res.wanted; });
+      if (state.detail && state.detail.item && state.detail.item.id === id) state.detail.item.wanted = res.wanted;
+      render();
+    } catch (e) {
+      toast('操作失败：' + e.message, true);
+    }
+  }
+
+  // ------------------------------------------------------------ topics / plans
   async function submitManualAdd() {
     var textEl = document.getElementById('add-text');
     var titleEl = document.getElementById('add-title');
@@ -393,7 +671,7 @@
     var text = textEl ? textEl.value.trim() : '';
     var title = titleEl ? titleEl.value.trim() : '';
     var url = urlEl ? urlEl.value.trim() : '';
-    if (!text && !url) { toast('写点什么再存', true); return; }
+    if (!text && !url && !title) { toast('写点什么再存', true); return; }
     try {
       await api('/ingest', { method: 'POST', body: { source: 'manual', kind: 'note', title: title, text: text, url: url } });
       toast('已存进收件箱');
@@ -443,17 +721,18 @@
   }
 
   async function generatePlan(spec) {
-    state.sheet = { type: 'plan', loading: true, draft: null, related: [], topic: spec, error: '' };
+    state.sheet = { type: 'plan', loading: true, draft: null, related: [], topic: spec, error: '', errorKind: '' };
     render();
     try {
       var res = await api('/plan/generate', { method: 'POST', body: { topic: spec.title, goal: spec.goal || '', why: spec.why || '', topicId: spec.topicId || '', origin: spec.origin || [] } });
       state.sheet.loading = false;
       state.sheet.related = res.related || [];
       if (res.ok) state.sheet.draft = res.draft;
-      else state.sheet.error = res.error || '模型没有生成计划';
+      else { state.sheet.error = res.error || '模型没有生成计划'; state.sheet.errorKind = res.errorKind || ''; }
     } catch (e) {
       state.sheet.loading = false;
-      state.sheet.error = e.message;
+      state.sheet.error = modelErrorPrimary(e);
+      state.sheet.errorKind = e.kind || '';
     }
     render();
   }
@@ -499,6 +778,17 @@
     }
   }
 
+  async function updatePlanStep(id, idx, done) {
+    try {
+      var res = await api('/plan/update', { method: 'POST', body: { id: id, action: 'step', index: Number(idx), done: done } });
+      if (state.sheet && state.sheet.view && state.sheet.draft) state.sheet.draft = res;
+      toast(done ? '已勾选这一步' : '已取消勾选');
+      await loadAction();
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
   async function saveSettings(withTest) {
     var baseEl = document.getElementById('set-base');
     var nameEl = document.getElementById('set-name');
@@ -508,12 +798,13 @@
     var tempEl = document.getElementById('set-temp');
     var thinkingEl = document.getElementById('set-thinking');
     var clearEl = document.getElementById('set-clear');
+    var tempVal = tempEl ? Logic.parseTemperature(tempEl.value) : NaN;
     var payload = {
       baseUrl: baseEl ? baseEl.value.trim() : '',
       name: nameEl ? nameEl.value.trim() : '',
       auth: authEl ? authEl.value : 'auto',
-      maxTokens: Number(maxEl ? maxEl.value : 2000) || 2000,
-      temperature: Number(tempEl ? tempEl.value : 0.3) || 0.3,
+      maxTokens: maxEl && Number(maxEl.value) > 0 ? Number(maxEl.value) : 2000,
+      temperature: isNaN(tempVal) ? 0.3 : tempVal,
       disableThinking: !!(thinkingEl && thinkingEl.checked)
     };
     if (keyEl && keyEl.value.trim()) payload.apiKey = keyEl.value.trim();
@@ -527,10 +818,10 @@
         try {
           var result = await api('/model/test', { method: 'POST', body: {} });
           state.modelTest = result;
-          toast(result.ok ? '连接正常' : '连接失败：' + (result.error || ''), !result.ok);
+          toast(result.ok ? '连接正常' : '连接失败：' + (result.errorKind ? modelErrorPrimary({ kind: result.errorKind, message: result.error }) : (result.error || '')), !result.ok);
         } catch (e) {
           state.modelTest = { ok: false, error: e.message };
-          toast('测试失败：' + e.message, true);
+          toast('测试失败：' + modelErrorPrimary(e), true);
         }
         render();
       } else {
@@ -552,31 +843,6 @@
 
   function saveLocalShares(list) {
     try { localStorage.setItem('dm_pending_shares', JSON.stringify(list.slice(-100))); } catch (e) { /* ignore */ }
-  }
-
-  async function ingestShare(share) {
-    var text = String(share && share.text || '').trim();
-    if (!text) return false;
-    var subject = String(share.subject || '').trim();
-    var urlMatch = text.match(/https?:\/\/[^\s]+/);
-    var title = subject || text.split(/\n/)[0].slice(0, 60);
-    var item = {
-      source: 'share',
-      kind: urlMatch && text.length < 300 ? 'link' : 'note',
-      title: title,
-      text: text,
-      url: urlMatch ? urlMatch[0] : ''
-    };
-    try {
-      await api('/ingest', { method: 'POST', body: item });
-      toast('已从分享存进收件箱');
-      return true;
-    } catch (e) {
-      var queue = getLocalShares();
-      queue.push(Object.assign({}, item, { at: new Date().toISOString() }));
-      saveLocalShares(queue);
-      return false;
-    }
   }
 
   async function flushLocalShares() {
@@ -605,9 +871,19 @@
       var shares = [];
       try { shares = JSON.parse(raw); } catch (e) { shares = []; }
       if (Array.isArray(shares)) {
+        var rest = [];
         for (var i = 0; i < shares.length; i++) {
-          var ok = await ingestShare(shares[i]);
-          changed = changed || ok;
+          var item = Logic.buildShareItem ? Logic.buildShareItem(shares[i]) : null;
+          if (!item) continue;
+          try {
+            await api('/ingest', { method: 'POST', body: item });
+            changed = true;
+          } catch (e) {
+            rest.push(shares[i]); // 保存成功前不清掉原生队列
+          }
+        }
+        if (typeof bridge.commitShares === 'function') {
+          try { bridge.commitShares(JSON.stringify(rest)); } catch (e) { /* ignore */ }
         }
       }
     }
@@ -626,6 +902,7 @@
     var view = document.getElementById('view');
     var sheetRoot = document.getElementById('sheet-root');
     if (!view || !sheetRoot) return;
+    var snap = Logic.snapshotInputs ? Logic.snapshotInputs(document) : [];
     var active = document.activeElement;
     var activeId = active && active.id ? active.id : '';
     var selStart = active && typeof active.selectionStart === 'number' ? active.selectionStart : null;
@@ -647,6 +924,9 @@
     sheetRoot.innerHTML = state.sheet ? sheetHtml() : '';
     state._renderedSheetKey = sheetKey;
     state._renderedTab = state.tab;
+
+    // 回到前台或数据刷新时，保留还没保存的输入（记一条/主题/模型设置等）
+    if (Logic.restoreInputs) Logic.restoreInputs(document, snap);
 
     var newSheet = document.querySelector('.sheet');
     if (newSheet && sheetKey && sheetKey === prevSheetKey) newSheet.scrollTop = oldSheetScroll;
@@ -675,6 +955,7 @@
       sheet.error || '',
       state.thinkLoading ? 'think' : '',
       state.thinkMode || '',
+      state.summarizeLoading ? 'sum' : '',
       test ? (test.loading ? 'tloading' : test.ok ? 'tok' : 'terr') : ''
     ].join('|');
   }
@@ -692,6 +973,7 @@
     return '';
   }
 
+  // ------------------------------------------------------------ 今日
   function todayHtml() {
     var t = state.today;
     if (!t) {
@@ -701,7 +983,7 @@
       return '<div class="card empty"><span class="loading"></span> <span class="muted small">正在读取今天的记录…</span></div>';
     }
     var daily = t.daily;
-    var html = '<div class="page-title"><h2>今日</h2><span class="date">' + esc(fmtDateCN(t.date)) + ' · 共 ' + (t.counts.today || 0) + ' 条新记录</span></div>';
+    var html = '<div class="page-meta">' + esc(fmtDateCN(t.date)) + ' · 共 ' + (t.counts.today || 0) + ' 条新记录' + (t.summaryTime ? ' · 每天 ' + esc(t.summaryTime) + ' 自动总结' : '') + '</div>';
     if (t.failedSources && t.failedSources.length) {
       html += '<div class="notice warn"><span>⚠️</span><div class="grow">来源采集失败：' + t.failedSources.map(function (s) {
         return '<b>' + esc(s.label || sourceLabel(s.source)) + '</b>' + (s.error ? '（' + esc(s.error) + '）' : '');
@@ -709,10 +991,14 @@
     }
     if (state.todayError) html += '<div class="notice danger"><div class="grow">刷新失败：' + esc(state.todayError) + '</div></div>';
 
+    html += collectCardHtml();
+
     html += '<div class="card hero">';
     if (daily) {
       html += '<div class="card-head"><div><h3 class="card-title">今天的总结</h3><p class="card-sub">' + esc(fmtDateTime(daily.generatedAt)) + ' · ' + (daily.itemCount || 0) + ' 条记录</p></div><button class="btn-link" data-act="gen-today" ' + (state.generating ? 'disabled' : '') + '>' + (state.generating ? '生成中…' : '重新生成') + '</button></div>';
-      if (daily.error) html += '<div class="notice warn"><div class="grow">模型生成失败：' + esc(daily.error) + '。下面已按来源列出原始记录。</div></div>';
+      if (daily.error) {
+        html += modelNoticeHtml({ kind: daily.errorKind || '', message: daily.error }) + '<div class="muted tiny">模型失败时下面按来源列出原始记录。</div>';
+      }
       html += '<p class="summary-text">' + esc(daily.summary || '（暂无总结）') + '</p>';
       if (daily.highlights && daily.highlights.length) {
         html += '<ul class="highlight-list">' + daily.highlights.slice(0, 3).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>';
@@ -730,6 +1016,8 @@
     }
     html += '</div>';
 
+    html += askCardHtml();
+
     html += '<div class="card"><div class="card-head"><div><h3 class="card-title">回顾</h3><p class="card-sub">最近 7 天里值得回看的，最多 3 条</p></div></div>';
     if (!t.review || !t.review.length) {
       html += '<p class="muted small mb-0">今天没有需要回顾的条目。</p>';
@@ -737,13 +1025,53 @@
       html += t.review.map(reviewHtml).join('');
     }
     html += '</div>';
+    return html;
+  }
 
-    html += '<div class="card"><details><summary>采集状态（' + (t.sources || []).length + ' 个来源）</summary><div class="status-grid">';
-    (t.sources || []).forEach(function (s) {
-      var when = s.ok ? (s.at ? '上次 ' + fmtDateTime(s.at) : (s.pending ? '尚未采集' : '正常')) : '失败';
-      html += '<div class="status-row"><span class="dot ' + (s.ok ? '' : 'bad') + '"></span><div class="grow">' + esc(s.label || sourceLabel(s.source)) + '<span class="muted tiny"> · ' + esc(when) + (s.added ? ' · 新增 ' + s.added : '') + '</span>' + (!s.ok && s.error ? '<div class="err">' + esc(s.error) + '</div>' : '') + '</div></div>';
-    });
-    html += '</div><div class="mt-8"><button class="btn small" data-act="refresh-today">刷新</button></div></details></div>';
+  function collectCardHtml() {
+    var rows = [];
+    if (state.sources && state.sources.sources) {
+      rows = state.sources.sources.slice();
+    } else if (state.today && state.today.sources) {
+      rows = state.today.sources.slice();
+    }
+    var html = '<div class="card"><div class="card-head"><div><h3 class="card-title">采集</h3><p class="card-sub">手动采集各来源，或查看上次结果与下次时间</p></div>' +
+      '<button class="btn small" data-act="open-sources">管理来源</button></div>';
+    if (!rows.length) {
+      html += '<p class="muted small mb-0">还没有配置采集源。点「管理来源」添加。</p>';
+    } else {
+      html += '<div class="source-list">' + rows.map(function (s) {
+        var last = '';
+        if (s.lastOk === true) last = '上次 ✓ 读 ' + (s.lastFetched || 0) + ' 条 · 新增 ' + (s.lastAdded || 0) + (s.lastAt ? ' · ' + fmtTime(s.lastAt) : '');
+        else if (s.lastOk === false) last = '上次 ✗ ' + esc(s.lastError || '失败');
+        else last = '还没有采集过';
+        var next = s.nextRunAt ? '下次 ' + fmtDateTime(s.nextRunAt) : '';
+        return '<div class="source-row"><div class="grow"><div class="source-name">' + esc(s.name || s.id) +
+          (s.enabled === false ? ' <span class="badge warn">已停用</span>' : '') +
+          (s.due ? ' <span class="badge accent">待采集</span>' : '') + '</div>' +
+          '<div class="muted tiny">' + esc(last) + (next ? '<br>' + esc(next) : '') + '</div></div>' +
+          '<button class="btn small" data-act="collect-one" data-id="' + esc(s.id) + '" ' + (state.collecting ? 'disabled' : '') + '>立即采集</button></div>';
+      }).join('') + '</div>';
+    }
+    if (state.collectResult && state.collectResult.lines && state.collectResult.lines.length) {
+      html += '<div class="notice ' + (state.collectResult.ok ? 'good' : 'danger') + '" style="margin-top:8px"><div class="grow">' +
+        state.collectResult.lines.map(function (l) { return esc(l); }).join('<br>') + '</div></div>';
+    }
+    html += '<div class="row mt-8" style="gap:8px"><button class="btn primary grow" data-act="collect-all" ' + (state.collecting ? 'disabled' : '') + '>' + (state.collecting ? '采集中…' : '全部立即采集') + '</button></div></div>';
+    return html;
+  }
+
+  function askCardHtml() {
+    var a = state.ask;
+    var html = '<div class="card"><div class="card-head"><div><h3 class="card-title">问今天</h3><p class="card-sub">基于今天的日报和记录回答，只引用已有的内容</p></div></div>';
+    html += '<div class="row" style="gap:8px"><input id="ask-question" type="text" placeholder="例如：今天我主要在学什么？" value="' + esc(a.question) + '">' +
+      '<button class="btn primary" data-act="ask-submit" ' + (a.loading ? 'disabled' : '') + '>' + (a.loading ? '…' : '问') + '</button></div>';
+    if (a.error) {
+      html += '<div style="margin-top:8px">' + modelNoticeHtml({ kind: a.errorKind, message: a.error }) + '</div>';
+    } else if (a.result) {
+      html += '<div class="ask-answer"><div class="q">' + esc(a.result.question || '') + '</div><div class="a">' + esc(a.result.answer || '') + '</div></div>';
+    }
+    html += '</div>';
     return html;
   }
 
@@ -753,6 +1081,7 @@
     var pinned = !!row.pinned;
     var originId = e.origins && e.origins[0] && e.origins[0].id;
     var status = st.status || 'open';
+    var undoable = status !== 'open' && !!st.prev;
     return '<div class="review-row">' +
       '<div class="row top"><div class="grow"><div class="review-title">' + (pinned ? '📌 ' : '') + esc(e.title || '') + '</div>' +
       '<div class="row wrap gap-6 mt-4"><span class="badge accent">' + esc(e.sectionTitle || '记录') + '</span>' + (row.reason ? '<span class="badge">' + esc(row.reason) + '</span>' : '') + (status === 'snoozed' ? '<span class="badge warn">已推迟</span>' : '') + '</div>' +
@@ -760,10 +1089,12 @@
       (originId ? '<button class="btn small ghost" data-act="open-item" data-id="' + esc(originId) + '">原文</button>' : '') + '</div>' +
       '<div class="review-actions">' +
       '<button class="btn small soft" data-act="action" data-key="' + esc(e.key) + '" data-op="done">完成</button>' +
+      '<details class="more-menu"><summary class="btn small">更多</summary><div class="more-pop">' +
       '<button class="btn small" data-act="action" data-key="' + esc(e.key) + '" data-op="snooze" data-days="3">推迟3天</button>' +
       '<button class="btn small" data-act="action" data-key="' + esc(e.key) + '" data-op="' + (pinned ? 'unpin' : 'pin') + '">' + (pinned ? '取消置顶' : '置顶') + '</button>' +
-      '<button class="btn small ghost" data-act="action" data-key="' + esc(e.key) + '" data-op="dismiss">误识别</button>' +
-      '<button class="btn small ghost" data-act="action" data-key="' + esc(e.key) + '" data-op="undo">撤销</button>' +
+      '<button class="btn small ghost" data-act="dismiss-confirm" data-key="' + esc(e.key) + '">误识别</button>' +
+      (undoable ? '<button class="btn small ghost" data-act="action" data-key="' + esc(e.key) + '" data-op="undo">撤销</button>' : '') +
+      '</div></details>' +
       '</div></div>';
   }
 
@@ -805,51 +1136,83 @@
     return out;
   }
 
+  // ------------------------------------------------------------ 收件箱
   function inboxHtml() {
     var ib = state.inbox;
-    var html = '<div class="page-title"><h2>收件箱</h2><span class="date">' + (ib.totalAll || 0) + ' 条 · 当前 ' + (ib.total || 0) + ' 条</span></div>';
+    var html = '<div class="page-meta">' + (ib.totalAll || 0) + ' 条 · 当前 ' + (ib.total || 0) + ' 条' + (ib.legacyTotal ? ' · ' + ib.legacyTotal + ' 条旧提问已并入对话' : '') + '</div>';
     html += '<div class="search-box"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg><input id="inbox-search" type="search" placeholder="搜索原文、标题或标签" value="' + esc(ib.q) + '" autocomplete="off">' + (ib.q ? '<button class="btn-link" data-act="search-clear">清空</button>' : '') + '</div>';
-    html += '<div class="chips"><button class="chip ' + (!ib.source ? 'active' : '') + '" data-act="inbox-source" data-source="">全部 <span class="count">' + (ib.totalAll || 0) + '</span></button>' +
+    html += '<div class="chip-scroll-wrap"><div class="chips chip-scroll" id="chip-scroll">' +
+      '<button class="chip ' + (!ib.source && !ib.want ? 'active' : '') + '" data-act="inbox-source" data-source="">全部 <span class="count">' + (ib.totalAll || 0) + '</span></button>' +
+      '<button class="chip ' + (ib.want ? 'active' : '') + '" data-act="inbox-want">想学 <span class="count">' + (ib.totalWanted || 0) + '</span></button>' +
       (ib.sources || []).map(function (s) {
-        return '<button class="chip ' + (ib.source === s.id ? 'active' : '') + '" data-act="inbox-source" data-source="' + esc(s.id) + '">' + esc(s.label || sourceLabel(s.id)) + ' <span class="count">' + s.count + '</span></button>';
-      }).join('') + '</div>';
-    if (ib.legacyTotal) {
-      html += '<div class="muted tiny" style="margin:2px 2px 8px">已有 ' + ib.legacyTotal + ' 条旧版仅提问记录并入对应对话，不再重复显示。</div>';
-    }
+        return '<button class="chip ' + (ib.source === s.id && !ib.want ? 'active' : '') + '" data-act="inbox-source" data-source="' + esc(s.id) + '">' + esc(s.label || sourceLabel(s.id)) + ' <span class="count">' + s.count + '</span></button>';
+      }).join('') + '</div><div class="chip-fade" id="chip-fade"></div></div>';
     if (ib.error) html += '<div class="notice danger"><div class="grow">' + esc(ib.error) + ' <button class="btn-link" data-act="load-more">重试</button></div></div>';
     if (!ib.loaded && ib.loading) {
       html += '<div class="card empty"><span class="loading"></span> <span class="muted small">正在读收件箱…</span></div>';
     } else if (!ib.items.length) {
-      html += '<div class="card empty"><div class="empty-icon">📭</div><div class="empty-title">' + (ib.q || ib.source ? '没有符合条件的记录' : '收件箱还是空的') + '</div><div class="empty-text">点右上角的 ＋ 手动记一条，或从其他应用把内容分享进来。</div></div>';
+      html += '<div class="card empty"><div class="empty-icon">📭</div><div class="empty-title">' + (ib.q || ib.source || ib.want ? '没有符合条件的记录' : '收件箱还是空的') + '</div><div class="empty-text">点右上角的 ＋ 手动记一条，或从其他应用把内容分享进来。</div></div>';
     } else {
-      html += ib.items.map(itemCardHtml).join('');
+      html += groupByDayHtml(ib.items);
       if (ib.hasMore) html += '<div style="text-align:center;margin:8px 0 4px"><button class="btn" data-act="load-more" ' + (ib.loading ? 'disabled' : '') + '>' + (ib.loading ? '<span class="loading"></span>' : '加载更多') + '</button></div>';
       else html += '<div class="muted tiny" style="text-align:center;padding:8px 0">已经到底了 · 共 ' + ib.total + ' 条</div>';
     }
     return html;
   }
 
-  function itemCardHtml(item) {
-    var snippet = String(item.text || '').replace(/\s+/g, ' ').slice(0, 180);
-    var kind = item.kind === 'conversation' ? '<span class="badge accent">对话</span>' : item.kind === 'video' ? '<span class="badge">视频</span>' : item.kind === 'question' ? '<span class="badge">提问</span>' : item.kind === 'link' ? '<span class="badge">链接</span>' : '';
-    return '<div class="item-card" data-act="open-item" data-id="' + esc(item.id) + '" role="button">' +
-      '<div class="item-meta"><span class="badge" data-source="' + esc(item.source) + '">' + esc(sourceLabel(item.source)) + '</span>' + kind + '<span class="time">' + esc(fmtTime(item.createdAt || item.capturedAt)) + '</span></div>' +
-      '<div class="item-title">' + esc(item.title || '未命名记录') + '</div>' +
-      '<p class="item-snippet">' + esc(snippet) + '</p></div>';
+  function groupByDayHtml(items) {
+    var html = '';
+    var current = '';
+    items.forEach(function (item) {
+      var day = (Logic.dayKey ? Logic.dayKey(item.createdAt || item.capturedAt) : '') || '更早';
+      if (day !== current) {
+        current = day;
+        var label = /^\d{4}-\d{2}-\d{2}$/.test(day) ? fmtDateCN(day) : '更早';
+        html += '<div class="day-group">' + esc(label) + '</div>';
+      }
+      html += itemCardHtml(item);
+    });
+    return html;
   }
 
+  function itemCardHtml(item) {
+    var meta = item.meta || {};
+    var snippet = item.kind === 'conversation' && Logic.conversationSnippet
+      ? Logic.conversationSnippet(item)
+      : String(item.text || '').replace(/\s+/g, ' ').slice(0, 180);
+    var kind = item.kind === 'conversation' ? '<span class="badge accent">对话' + (meta.messageCount ? ' · ' + meta.messageCount + ' 条消息' : '') + '</span>' : item.kind === 'video' ? '<span class="badge">视频</span>' : item.kind === 'question' ? '<span class="badge">提问</span>' : item.kind === 'link' ? '<span class="badge">链接</span>' : '';
+    var warn = meta.truncated ? '<span class="badge warn">中间内容已截断</span>' : '';
+    if (meta.contentError && !meta.contentFetched) warn += '<span class="badge danger">只存了标题：' + esc(meta.contentError) + '</span>';
+    var summary = meta.aiSummary && meta.aiSummary.text ? '<div class="item-ai-summary">' + esc(String(meta.aiSummary.text).slice(0, 120)) + '</div>' : '';
+    var wantBtn = '<button class="btn tiny ' + (item.wanted ? 'soft' : 'ghost') + '" data-act="item-want" data-id="' + esc(item.id) + '" data-want="' + (item.wanted ? '0' : '1') + '">' + (item.wanted ? '★ 想学' : '☆ 想学') + '</button>';
+    return '<div class="item-card" data-id="' + esc(item.id) + '">' +
+      '<div class="item-main" data-act="open-item" data-id="' + esc(item.id) + '" role="button">' +
+      '<div class="item-meta"><span class="badge" data-source="' + esc(item.source) + '">' + esc(sourceLabel(item.source)) + '</span>' + kind + warn + '<span class="time">' + esc(fmtTime(item.createdAt || item.capturedAt)) + '</span></div>' +
+      '<div class="item-title">' + esc(item.title || '未命名记录') + '</div>' +
+      '<p class="item-snippet">' + esc(snippet) + '</p>' + summary + '</div>' +
+      '<div class="item-actions">' + wantBtn +
+      '<button class="btn tiny ghost" data-act="item-edit" data-id="' + esc(item.id) + '">编辑</button>' +
+      '<button class="btn tiny ghost danger-text" data-act="item-delete" data-id="' + esc(item.id) + '" data-title="' + esc(item.title || '') + '">删除</button></div></div>';
+  }
+
+  // ------------------------------------------------------------ 报告
   function reportsHtml() {
     var labels = { daily: '日报', weekly: '周报', monthly: '月报' };
     var type = state.reportType;
     var rows = (state.reports && state.reports[type]) || [];
-    var html = '<div class="page-title"><h2>报告</h2><span class="date">日报 · 周报 · 月报</span></div>';
+    var html = '<div class="page-meta">日报 · 周报 · 月报</div>';
     html += '<div class="segmented">' + ['daily', 'weekly', 'monthly'].map(function (t) {
       return '<button class="' + (type === t ? 'active' : '') + '" data-act="report-type" data-type="' + t + '">' + labels[t] + '</button>';
     }).join('') + '</div>';
-    html += '<div class="date-controls"><input id="report-date" type="date" value="' + esc(state.reportDate) + '"><button class="btn small" data-act="report-view">查看</button><button class="btn small primary" data-act="report-gen" ' + (state.generating ? 'disabled' : '') + '>' + (state.generating ? '生成中…' : '生成') + '</button></div>';
+    html += '<div class="date-controls">' +
+      '<button class="btn small" data-act="report-prev" aria-label="前一天">◀</button>' +
+      '<button class="date-picker-btn" data-act="report-pick">' + esc(fmtDateCN(state.reportDate)) + '</button>' +
+      '<input id="report-date" type="date" value="' + esc(state.reportDate) + '" tabindex="-1" aria-hidden="true">' +
+      '<button class="btn small" data-act="report-next" aria-label="后一天">▶</button>' +
+      '<button class="btn small primary" data-act="report-gen" ' + (state.generating ? 'disabled' : '') + '>' + (state.generating ? '生成中…' : '生成') + '</button></div>';
     if (rows.length) {
       html += '<div class="chips">' + rows.map(function (r) {
-        return '<button class="chip ' + (r.date === state.reportDate ? 'active' : '') + '" data-act="report-chip" data-date="' + esc(r.date) + '">' + esc(r.date) + (r.error ? ' ⚠' : '') + '</button>';
+        return '<button class="chip ' + (r.date === state.reportDate ? 'active' : '') + '" data-act="report-chip" data-date="' + esc(r.date) + '">' + esc(fmtDateCN(r.date)) + (r.error ? ' ⚠' : '') + '</button>';
       }).join('') + '</div>';
     } else {
       html += '<p class="muted tiny" style="margin:0 2px 8px">还没有' + labels[type] + '文件，点“生成”会按所选日期生成一份。</p>';
@@ -868,8 +1231,8 @@
   function reportHtml(report, type) {
     var label = type === 'daily' ? '日报' : type === 'monthly' ? '月报' : '周报';
     var html = '<div class="card">';
-    html += '<div class="card-head"><div><h3 class="card-title">' + esc(label) + ' · ' + esc(report.date || state.reportDate) + '</h3><p class="card-sub">' + (report.generatedAt ? esc(fmtDateTime(report.generatedAt)) + ' 生成' : '') + (report.itemCount != null ? ' · ' + report.itemCount + ' 条记录' : '') + '</p></div></div>';
-    if (report.error) html += '<div class="notice warn"><div class="grow">模型生成失败：' + esc(report.error) + '。下面保留原始记录或按来源汇总。</div></div>';
+    html += '<div class="card-head"><div><h3 class="card-title">' + esc(label) + ' · ' + esc(fmtDateCN(report.date || state.reportDate)) + '</h3><p class="card-sub">' + (report.generatedAt ? esc(fmtDateTime(report.generatedAt)) + ' 生成' : '') + (report.itemCount != null ? ' · ' + report.itemCount + ' 条记录' : '') + '</p></div></div>';
+    if (report.error) html += modelNoticeHtml({ kind: report.errorKind || '', message: report.error }) + '<div class="muted tiny">模型失败时下面保留原始记录或按来源汇总。</div>';
     html += '<p class="summary-text">' + esc(report.summary || '（暂无总结）') + '</p>';
     if (type === 'daily') {
       if (report.highlights && report.highlights.length) {
@@ -901,6 +1264,7 @@
     return html;
   }
 
+  // ------------------------------------------------------------ 行动
   function actionHtml() {
     if (!state.actionData || !state.learning) {
       if (state.actionError) {
@@ -910,7 +1274,7 @@
     }
     var todos = state.actionData.todos || [];
     var learning = state.learning;
-    var html = '<div class="page-title"><h2>行动</h2><span class="date">待办 · 想学的主题 · 学习计划</span></div>';
+    var html = '<div class="page-meta">待办 · 想学的主题 · 学习计划</div>';
     if (state.actionError) html += '<div class="notice danger"><div class="grow">' + esc(state.actionError) + '</div></div>';
     var openTodos = todos.filter(function (t) { var st = (t.state && t.state.status) || 'open'; return st !== 'done' && st !== 'dismissed'; });
     var closedTodos = todos.filter(function (t) { var st = (t.state && t.state.status) || 'open'; return st === 'done' || st === 'dismissed'; });
@@ -957,16 +1321,24 @@
     var status = st.status || 'open';
     var done = status === 'done';
     var pinned = !!st.pinned;
+    var open = status !== 'done' && status !== 'dismissed';
+    var undoable = !open && !!st.prev;
     var statusText = status === 'done' ? '已完成' : status === 'dismissed' ? '已标记误识别' : status === 'snoozed' ? '已推迟' : (pinned ? '已置顶' : '');
+    var more = '';
+    if (open) {
+      more = '<button class="btn small" data-act="action" data-key="' + esc(t.key) + '" data-op="snooze" data-days="3">推迟3天</button>' +
+        '<button class="btn small" data-act="action" data-key="' + esc(t.key) + '" data-op="' + (pinned ? 'unpin' : 'pin') + '">' + (pinned ? '取消置顶' : '置顶') + '</button>' +
+        '<button class="btn small ghost" data-act="dismiss-confirm" data-key="' + esc(t.key) + '">误识别</button>' +
+        (st.prev ? '<button class="btn small ghost" data-act="action" data-key="' + esc(t.key) + '" data-op="undo">撤销上一步</button>' : '');
+    } else if (undoable) {
+      more = '<button class="btn small ghost" data-act="action" data-key="' + esc(t.key) + '" data-op="undo">撤销</button>';
+    }
     return '<div class="todo-row">' +
       '<button class="check-btn ' + (done ? 'done' : '') + '" data-act="action" data-key="' + esc(t.key) + '" data-op="' + (done ? 'undo' : 'done') + '" aria-label="' + (done ? '撤销完成' : '完成') + '">✓</button>' +
       '<div class="grow"><div class="todo-title ' + (done ? 'done' : '') + '">' + (pinned ? '📌 ' : '') + esc(t.title || '') + '</div>' +
       '<div class="row wrap gap-6 mt-4">' + (statusText ? '<span class="badge ' + (status === 'done' ? 'good' : status === 'dismissed' ? 'danger' : 'warn') + '">' + esc(statusText) + '</span>' : '') + '<span class="muted tiny">' + esc(t.day || '') + ' 起</span></div>' +
-      '<div class="todo-actions">' +
-      (status !== 'done' && status !== 'dismissed' ? '<button class="btn small" data-act="action" data-key="' + esc(t.key) + '" data-op="snooze" data-days="3">推迟3天</button>' : '') +
-      (status !== 'done' && status !== 'dismissed' ? '<button class="btn small" data-act="action" data-key="' + esc(t.key) + '" data-op="' + (pinned ? 'unpin' : 'pin') + '">' + (pinned ? '取消置顶' : '置顶') + '</button>' : '') +
-      (status === 'done' || status === 'dismissed' ? '<button class="btn small ghost" data-act="action" data-key="' + esc(t.key) + '" data-op="undo">撤销</button>' : '<button class="btn small ghost" data-act="action" data-key="' + esc(t.key) + '" data-op="undo">撤销上一步</button>') +
-      '</div></div></div>';
+      (more ? '<details class="more-menu inline-more"><summary class="btn small">更多</summary><div class="more-pop">' + more + '</div></details>' : '') +
+      '</div></div>';
   }
 
   function topicHtml(t) {
@@ -995,17 +1367,25 @@
       '</div></div>';
   }
 
+  function planProgress(p) {
+    var nodes = Array.isArray(p.nodes) ? p.nodes : [];
+    var done = 0;
+    nodes.forEach(function (n) { if (n && n.done) done++; });
+    return done + '/' + nodes.length;
+  }
+
   function planCardHtml(p) {
     var nodes = Array.isArray(p.nodes) ? p.nodes.length : 0;
     return '<div class="plan-list-item"><div class="row between top"><div class="grow"><div class="topic-title">' + esc(p.topic || '未命名计划') + '</div>' +
       (p.goal ? '<div class="small muted">' + esc(p.goal) + '</div>' : '') + '</div>' +
       '<span class="badge ' + (p.status === 'done' ? 'good' : 'accent') + '">' + (p.status === 'done' ? '已完成' : '已保存') + '</span></div>' +
-      '<div class="plan-meta mt-8"><span class="badge">' + nodes + ' 个节点</span><span class="badge">' + esc(String(p.updatedAt || p.createdAt || '').slice(0, 10)) + '</span></div>' +
+      '<div class="plan-meta mt-8"><span class="badge">' + nodes + ' 个节点 · 已勾 ' + planProgress(p) + '</span><span class="badge">' + esc(String(p.updatedAt || p.createdAt || '').slice(0, 10)) + '</span></div>' +
       '<div class="todo-actions"><button class="btn small soft" data-act="plan-view" data-id="' + esc(p.id) + '">查看</button>' +
       (p.status === 'done' ? '<button class="btn small" data-act="plan-reopen" data-id="' + esc(p.id) + '">重新打开</button>' : '<button class="btn small" data-act="plan-done" data-id="' + esc(p.id) + '">标记完成</button>') +
       '<button class="btn small ghost" data-act="plan-delete" data-id="' + esc(p.id) + '">删除</button></div></div>';
   }
 
+  // ------------------------------------------------------------ sheets
   function sheetHeader(title, extra) {
     return '<div class="sheet-head"><h2>' + esc(title) + '</h2><button class="sheet-close" data-act="close-sheet" aria-label="关闭">✕</button></div>' + (extra || '');
   }
@@ -1016,8 +1396,11 @@
     if (s.type === 'add') body = addSheetHtml();
     else if (s.type === 'settings') body = settingsSheetHtml();
     else if (s.type === 'item') body = itemSheetHtml();
+    else if (s.type === 'item-edit') body = itemEditSheetHtml();
     else if (s.type === 'plan') body = planSheetHtml();
     else if (s.type === 'topic-add') body = topicAddSheetHtml();
+    else if (s.type === 'sources') body = sourcesSheetHtml();
+    else if (s.type === 'source-add') body = sourceAddSheetHtml();
     else if (s.type === 'confirm') body = confirmSheetHtml();
     return '<div class="sheet-backdrop" data-act="sheet-backdrop"><div class="sheet" role="dialog" aria-modal="true"><div class="sheet-handle"></div>' + body + '</div></div>';
   }
@@ -1048,23 +1431,36 @@
       testHtml = '<div class="notice ' + (test.loading ? 'info' : test.ok ? 'good' : 'danger') + '"><div class="grow">' +
         (test.loading ? '正在测试连接…' : test.ok ? '连接正常：' + esc(test.reply || '') : '连接失败：' + esc(test.error || '')) + '</div></div>';
     }
+    var tempDisplay = (m.temperature === null || m.temperature === undefined || m.temperature === '') ? 0.3 : m.temperature;
     return sheetHeader('模型设置') +
       '<div class="notice ' + (m.dshAvailable ? 'good' : 'warn') + '"><div class="grow">' +
       (m.dshAvailable ? '检测到本机 DSH 已登录，' + (m.effectiveAuth === 'dsh-account' ? '当前优先复用 DSH 账号。' : '可在下面选择复用。') : '没有检测到可用的 DSH 登录；生成总结、报告、计划或深入思考前需要填写 API Key。') + '</div></div>' +
+      '<button class="btn block mt-8" data-act="pin-shortcut">＋ 添加到主屏幕</button>' +
       '<div class="field"><label>接口地址</label><input id="set-base" type="text" value="' + esc(m.baseUrl || '') + '" placeholder="https://api.deepseek.com/v1" inputmode="url"></div>' +
       '<div class="field"><label>模型名</label><input id="set-name" type="text" value="' + esc(m.name || '') + '" placeholder="deepseek-chat"></div>' +
-      '<div class="field"><label>API Key</label><input id="set-key" type="password" placeholder="' + (m.hasApiKey ? '已保存 ' + esc(m.apiKeyHint) + '，留空不改' : '填写 API Key') + '" autocomplete="off"><div class="hint">Key 只保存在手机本地数据目录，不写进代码仓库，接口也不会返回明文。</div></div>' +
+      '<div class="field"><label>API Key</label><input id="set-key" type="password" placeholder="' + (m.hasApiKey ? '已保存 ' + esc(m.apiKeyHint) + '，留空不改' : '填写 API Key') + '" autocomplete="off"><div class="hint">Key 只保存在手机本机：/sdcard/Download/DSH-Go/DailyMind/.secrets.json（文件权限 600），不写进代码仓库，接口也不会返回明文。</div></div>' +
       '<div class="switch-row"><span class="small">清除已保存的 API Key</span><input id="set-clear" type="checkbox"></div>' +
       '<div class="field"><label>认证方式</label><select id="set-auth">' + authOptions.map(function (pair) {
         return '<option value="' + pair[0] + '" ' + (m.auth === pair[0] ? 'selected' : '') + '>' + pair[1] + '</option>';
       }).join('') + '</select><div class="hint">当前实际使用：' + esc(authLabel(m.effectiveAuth)) + '</div></div>' +
+      '<details class="adv"><summary>高级</summary>' +
       '<div class="field"><label>max_tokens</label><input id="set-maxtokens" type="number" min="64" max="16000" value="' + (Number(m.maxTokens) || 2000) + '"></div>' +
-      '<div class="field"><label>temperature</label><input id="set-temp" type="number" min="0" max="2" step="0.1" value="' + (Number(m.temperature) || 0.3) + '"></div>' +
+      '<div class="field"><label>temperature</label><input id="set-temp" type="number" min="0" max="2" step="0.1" value="' + tempDisplay + '"><div class="hint">填 0 可以保存。</div></div>' +
       '<div class="switch-row"><span class="small">关闭思考模式（disableThinking）</span><input id="set-thinking" type="checkbox" ' + (m.disableThinking ? 'checked' : '') + '></div>' +
+      '</details>' +
+      '<div class="notice info" style="margin-top:10px"><div class="grow">数据默认保存在共享目录 /sdcard/Download/DSH-Go/DailyMind，其他能读这个目录的应用也可能看到你的记录。</div></div>' +
       testHtml +
       '<div class="row" style="gap:8px"><button class="btn primary grow" data-act="settings-save">保存</button><button class="btn grow" data-act="settings-test">保存并测试</button></div>' +
-      '<button class="btn ghost block mt-8" data-act="close-sheet">完成</button>' +
-      '<button class="btn block mt-8" data-act="pin-shortcut">添加到主屏幕</button>';
+      '<button class="btn ghost block mt-8" data-act="close-sheet">完成</button>';
+  }
+
+  function conversationTurnsHtml(text) {
+    var turns = Logic.parseConversation ? Logic.parseConversation(text) : [];
+    if (!turns.length) return '';
+    return '<div class="conv">' + turns.map(function (t) {
+      var isMe = t.role === 'me';
+      return '<div class="conv-turn ' + (isMe ? 'me' : 'assistant') + '"><div class="conv-role">' + esc(isMe ? '我' : '助手') + '</div><div class="conv-text">' + esc(t.text) + '</div></div>';
+    }).join('') + '</div>';
   }
 
   function itemSheetHtml() {
@@ -1077,10 +1473,29 @@
     var turns = session.turns || [];
     var mode = state.thinkMode || 'followup';
     var modes = [['followup', '追问'], ['context', '补充背景'], ['organize', '整理成问题']];
+    var meta = item.meta || {};
     var html = sheetHeader(item.title || '记录',
-      '<div class="row wrap gap-6" style="margin-bottom:10px"><span class="badge" data-source="' + esc(item.source) + '">' + esc(sourceLabel(item.source)) + '</span><span class="badge">' + esc(fmtDateTime(item.createdAt)) + '</span></div>');
-    html += '<div class="card"><div class="pre break" style="font-size:14px;line-height:1.7">' + esc(item.text || '（这条记录没有正文）') + '</div>' +
+      '<div class="row wrap gap-6" style="margin-bottom:10px"><span class="badge" data-source="' + esc(item.source) + '">' + esc(sourceLabel(item.source)) + '</span>' +
+      (item.kind === 'conversation' ? '<span class="badge accent">对话</span>' : '') +
+      (meta.truncated ? '<span class="badge warn">中间内容已截断</span>' : '') +
+      '<span class="badge">' + esc(fmtDateTime(item.createdAt)) + '</span>' +
+      (item.wanted ? '<span class="badge accent">想学</span>' : '') + '</div>');
+    if (meta.contentError && !meta.contentFetched) {
+      html += '<div class="notice warn"><div class="grow">这次只存到了标题：' + esc(meta.contentError) + '</div></div>';
+    }
+    html += '<div class="card">' + (item.kind === 'conversation' ? (conversationTurnsHtml(item.text) || '<div class="pre break">' + esc(item.text || '（这条记录没有正文）') + '</div>') : '<div class="pre break" style="font-size:14px;line-height:1.7">' + esc(item.text || '（这条记录没有正文）') + '</div>') +
       (item.url ? '<div class="mt-8"><a href="' + esc(item.url) + '" target="_blank" rel="noopener" class="break small">' + esc(item.url) + '</a></div>' : '') + '</div>';
+
+    html += '<div class="card"><div class="card-head"><div><h3 class="card-title">这条记录的总结</h3><p class="card-sub">把全文发给已配置的模型，总结附在这条记录上，原文保留</p></div>' +
+      '<button class="btn small soft" data-act="item-summarize" data-id="' + esc(item.id) + '" ' + (state.summarizeLoading ? 'disabled' : '') + '>' + (state.summarizeLoading ? '总结中…' : (meta.aiSummary ? '重新总结' : '总结这条记录')) + '</button></div>';
+    if (meta.aiSummary && meta.aiSummary.text) {
+      html += '<div class="ai-summary">' + esc(meta.aiSummary.text) + '<div class="tiny muted mt-4">' + esc(fmtDateTime(meta.aiSummary.at)) + ' 生成</div></div>';
+    }
+    if (meta.aiSummaryError) {
+      html += '<div class="notice warn"><div class="grow">上次总结没成功：' + esc(meta.aiSummaryError) + '</div></div>';
+    }
+    html += '</div>';
+
     html += '<div class="card"><div class="card-head"><div><h3 class="card-title">深入思考</h3><p class="card-sub">这一步会把这条记录和相关思考发给已配置的模型</p></div></div>';
     html += '<div class="tabs-mini">' + modes.map(function (pair) {
       return '<button class="' + (mode === pair[0] ? 'active' : '') + '" data-act="think-mode" data-mode="' + pair[0] + '">' + pair[1] + '</button>';
@@ -1091,6 +1506,107 @@
     if (turns.length) {
       html += '<div class="section-label"><h3 style="font-size:13px">之前的思考（' + turns.length + '）</h3></div><div class="card">' + turns.slice().reverse().map(turnHtml).join('') + '</div>';
     }
+    html += '<div class="row mt-8" style="gap:8px">' +
+      '<button class="btn small grow" data-act="item-want-sheet" data-id="' + esc(item.id) + '" data-want="' + (item.wanted ? '0' : '1') + '">' + (item.wanted ? '★ 取消想学' : '☆ 标成想学') + '</button>' +
+      '<button class="btn small grow" data-act="item-edit" data-id="' + esc(item.id) + '">编辑</button>' +
+      '<button class="btn small ghost danger-text grow" data-act="item-delete" data-id="' + esc(item.id) + '" data-title="' + esc(item.title || '') + '">删除</button></div>';
+    return html;
+  }
+
+  function itemEditSheetHtml() {
+    var item = state.sheet.item || {};
+    return sheetHeader('编辑记录') +
+      '<div class="field"><label>标题</label><input id="edit-title" type="text" value="' + esc(item.title || '') + '"></div>' +
+      '<div class="field"><label>正文</label><textarea id="edit-text" style="min-height:160px">' + esc(item.text || '') + '</textarea></div>' +
+      '<button class="btn primary block" data-act="item-edit-save">保存修改</button>';
+  }
+
+  function sourcesSheetHtml() {
+    var s = state.sources;
+    if (!s) return sheetHeader('采集源') + '<div class="empty"><span class="loading"></span> <span class="muted small">正在读取采集源…</span></div>';
+    var html = sheetHeader('采集源', '<div class="muted tiny" style="margin-bottom:8px">和 DSH Go 插件共用同一份配置，两边改的是同一份。</div>');
+    var sources = s.sources || [];
+    if (!sources.length) html += '<div class="empty"><div class="empty-title">还没有采集源</div><div class="empty-text">点下面的按钮添加一个。</div></div>';
+    sources.forEach(function (src) {
+      html += sourceRowHtml(src);
+    });
+    html += '<details class="adv"><summary>每日总结时间（' + esc(s.summaryTime || '12:00') + '）</summary>' +
+      '<div class="row" style="gap:8px"><input id="summ-time" type="time" value="' + esc(s.summaryTime || '12:00') + '"><button class="btn small" data-act="summ-time-save">保存</button></div></details>';
+    html += '<button class="btn primary block mt-8" data-act="source-add-open">＋ 添加采集源</button>';
+    html += '<button class="btn ghost block mt-8" data-act="close-sheet">完成</button>';
+    return html;
+  }
+
+  function sourceRowHtml(src) {
+    var meta = src.meta || {};
+    var html = '<div class="source-edit-card"><div class="row between top"><div class="grow"><div class="source-name">' + esc(src.name || src.id) + '</div>' +
+      '<div class="tiny muted">' + esc(meta.title || src.type) + '</div></div>' +
+      '<div class="row" style="gap:6px"><button class="btn tiny" data-act="collect-one" data-id="' + esc(src.id) + '" ' + (state.collecting ? 'disabled' : '') + '>立即采集</button>' +
+      '<button class="btn tiny ghost danger-text" data-act="source-delete" data-id="' + esc(src.id) + '">删除</button></div></div>';
+    var last = '';
+    if (src.lastOk === true) last = '上次 ✓ 读 ' + (src.lastFetched || 0) + ' 条 · 新增 ' + (src.lastAdded || 0) + (src.lastAt ? ' · ' + fmtDateTime(src.lastAt) : '');
+    else if (src.lastOk === false) last = '上次 ✗ ' + esc(src.lastError || '失败');
+    else last = '还没有采集过';
+    html += '<div class="tiny muted">' + esc(last) + (src.nextRunAt ? ' · 下次 ' + fmtDateTime(src.nextRunAt) : '') + '</div>';
+    if (meta.description) html += '<div class="small muted mt-4">' + esc(meta.description) + '</div>';
+    if (meta.method && meta.method.length) {
+      html += '<details class="adv tiny"><summary>实际怎么采集</summary><ol class="method-list">' + meta.method.map(function (m) { return '<li>' + esc(m) + '</li>'; }).join('') + '</ol></details>';
+    }
+    html += '<div class="src-form">' +
+      '<div class="switch-row"><span class="small">启用</span><input id="srcen-' + esc(src.id) + '" type="checkbox" ' + (src.enabled === false ? '' : 'checked') + '></div>' +
+      '<div class="field"><label>名称</label><input id="srcname-' + esc(src.id) + '" type="text" value="' + esc(src.name || '') + '"></div>' +
+      '<div class="field"><label>采集时间</label><input id="srctime-' + esc(src.id) + '" type="time" value="' + esc(src.scheduleTime || '12:00') + '"></div>' +
+      '<div class="field"><label>调度方式</label><select id="srcmode-' + esc(src.id) + '">' +
+      [['interval', '每隔 N 小时'], ['daily', '每天一次'], ['days', '每隔 N 天']].map(function (pair) {
+        return '<option value="' + pair[0] + '" ' + (src.scheduleMode === pair[0] ? 'selected' : '') + '>' + pair[1] + '</option>';
+      }).join('') + '</select></div>' +
+      '<div class="row" style="gap:8px"><div class="field grow"><label>间隔小时</label><input id="srchours-' + esc(src.id) + '" type="number" min="1" max="8760" value="' + esc(src.intervalHours || 24) + '"></div>' +
+      '<div class="field grow"><label>间隔天数</label><input id="srcdays-' + esc(src.id) + '" type="number" min="1" max="365" value="' + esc(src.scheduleDays || 1) + '"></div></div>';
+    (meta.fields || []).forEach(function (f) {
+      var val = (src.fields && src.fields[f.key] !== undefined) ? src.fields[f.key] : f.default;
+      if (f.type === 'toggle') {
+        html += '<div class="switch-row"><span class="small">' + esc(f.label || f.key) + '</span><input id="srcf-' + esc(src.id) + '-' + esc(f.key) + '" type="checkbox" ' + (val ? 'checked' : '') + '></div>';
+      } else {
+        html += '<div class="field"><label>' + esc(f.label || f.key) + '</label><input id="srcf-' + esc(src.id) + '-' + esc(f.key) + '" type="number" value="' + esc(val) + '"></div>';
+      }
+    });
+    html += '<button class="btn small primary" data-act="source-save" data-id="' + esc(src.id) + '">保存这个来源</button></div></div>';
+    return html;
+  }
+
+  function sourceAddSheetHtml() {
+    var s = state.sheet;
+    var catalog = (state.sources && state.sources.catalog) || [];
+    if (!s.typeInfo) {
+      var html = sheetHeader('添加采集源', '<div class="muted tiny" style="margin-bottom:8px">以后加新软件时：本机文件或官方接口优先，没有才读隐藏屏，再不行用系统分享或手动记录。</div>');
+      html += catalog.map(function (c) {
+        return '<button class="source-pick" data-act="source-type" data-type="' + esc(c.type) + '">' +
+          '<div class="source-name">' + esc(c.title) + '</div>' +
+          '<div class="small muted">' + esc(c.description) + '</div></button>';
+      }).join('');
+      html += '<button class="btn ghost block mt-8" data-act="close-sheet">取消</button>';
+      return html;
+    }
+    var meta = s.typeInfo;
+    var html = sheetHeader('添加 ' + esc(meta.title));
+    html += '<div class="small muted" style="margin-bottom:8px">' + esc(meta.description) + '</div>';
+    html += '<div class="field"><label>名称</label><input id="ns-name" type="text" value="' + esc(meta.defaultName || meta.title) + '"></div>' +
+      '<div class="field"><label>采集时间</label><input id="ns-time" type="time" value="12:00"></div>' +
+      '<div class="field"><label>调度方式</label><select id="ns-mode">' +
+      [['interval', '每隔 N 小时'], ['daily', '每天一次'], ['days', '每隔 N 天']].map(function (pair) {
+        return '<option value="' + pair[0] + '" ' + (pair[0] === 'daily' ? 'selected' : '') + '>' + pair[1] + '</option>';
+      }).join('') + '</select></div>' +
+      '<div class="row" style="gap:8px"><div class="field grow"><label>间隔小时</label><input id="ns-hours" type="number" min="1" max="8760" value="24"></div>' +
+      '<div class="field grow"><label>间隔天数</label><input id="ns-days" type="number" min="1" max="365" value="1"></div></div>';
+    (meta.fields || []).forEach(function (f) {
+      if (f.type === 'toggle') {
+        html += '<div class="switch-row"><span class="small">' + esc(f.label || f.key) + '</span><input id="nsf-' + esc(f.key) + '" type="checkbox" ' + (f.default ? 'checked' : '') + '></div>';
+      } else {
+        html += '<div class="field"><label>' + esc(f.label || f.key) + '</label><input id="nsf-' + esc(f.key) + '" type="number" value="' + esc(f.default) + '"></div>';
+      }
+    });
+    html += '<button class="btn primary block" data-act="source-add-save" data-type="' + esc(meta.type) + '">添加</button>';
+    html += '<button class="btn ghost block mt-8" data-act="source-add-back">返回选择</button>';
     return html;
   }
 
@@ -1123,21 +1639,31 @@
     if (s.loading) return sheetHeader('制定学习计划') + '<div class="empty"><span class="loading"></span> <span class="muted small">正在根据主题和相关记录生成计划草稿…</span></div>';
     var draft = s.draft;
     if (!draft) {
-      return sheetHeader('制定学习计划') + '<div class="notice danger"><div class="grow">没生成出来：' + esc(s.error || '模型没有返回计划') + '</div></div>' + relatedHtml(s.related) + '<button class="btn ghost block" data-act="close-sheet">关闭</button>';
+      return sheetHeader('制定学习计划') + modelNoticeHtml({ kind: s.errorKind || '', message: s.error || '模型没有返回计划' }) + relatedHtml(s.related) + '<button class="btn ghost block" data-act="close-sheet">关闭</button>';
     }
     var view = !!s.view;
     var nodes = draft.nodes || [];
+    var doneCount = nodes.filter(function (n) { return n && n.done; }).length;
     var html = sheetHeader(view ? '学习计划' : '学习计划草稿',
       '<div class="row wrap gap-6" style="margin-bottom:10px"><span class="badge accent">' + (view ? (draft.status === 'done' ? '已完成' : '已保存') : '尚未保存') + '</span><span class="badge">' + nodes.length + ' 个节点</span>' +
+      (view ? '<span class="badge">已勾 ' + doneCount + '/' + nodes.length + '</span>' : '') +
       (draft.updatedAt ? '<span class="badge">' + esc(String(draft.updatedAt).slice(0, 10)) + '</span>' : '') + '</div>');
     html += '<div class="card"><div class="topic-title" style="font-size:16px">' + esc(draft.topic || '') + '</div>' +
       (draft.goal ? '<div class="small" style="margin-top:6px">目标：' + esc(draft.goal) + '</div>' : '') +
       (draft.summary ? '<div class="small muted" style="margin-top:4px">' + esc(draft.summary) + '</div>' : '') +
       (draft.why ? '<div class="small muted" style="margin-top:4px">起因：' + esc(draft.why) + '</div>' : '') + '</div>';
+    if (view && nodes.length) {
+      html += '<div class="card"><div class="plan-progress"><div class="bar"><div class="fill" style="width:' + (nodes.length ? Math.round(doneCount / nodes.length * 100) : 0) + '%"></div></div><div class="tiny muted">已完成 ' + doneCount + '/' + nodes.length + ' 个节点</div></div></div>';
+    }
     if (nodes.length) {
       html += '<div class="section-label"><h3 style="font-size:13px">学习节点</h3></div>';
       html += nodes.map(function (n, i) {
-        return '<div class="node-card"><h4>' + (i + 1) + '. ' + esc(n.title || '') + '</h4>' +
+        var done = !!(n && n.done);
+        var checkbox = view
+          ? '<button class="check-btn ' + (done ? 'done' : '') + '" data-act="plan-step" data-id="' + esc(draft.id) + '" data-idx="' + i + '" data-done="' + (done ? '0' : '1') + '" aria-label="' + (done ? '取消勾选' : '勾选完成') + '">✓</button>'
+          : '';
+        return '<div class="node-card ' + (done ? 'node-done' : '') + '">' +
+          '<div class="row top" style="gap:8px">' + checkbox + '<div class="grow"><h4>' + (i + 1) + '. ' + esc(n.title || '') + '</h4></div></div>' +
           (n.goal ? '<p class="node-goal">' + esc(n.goal) + '</p>' : '') +
           (Array.isArray(n.tasks) && n.tasks.length ? '<ul class="node-tasks">' + n.tasks.map(function (task) { return '<li>' + esc(task) + '</li>'; }).join('') + '</ul>' : '') +
           '<div class="node-foot">' + (n.check ? '✓ 学会的标准：' + esc(n.check) : '') + (n.videos ? '<span>视频建议：' + esc(n.videos) + '</span>' : '') + '</div></div>';
@@ -1175,10 +1701,29 @@
     fetchReport(type, state.reportDate);
   }
 
+  function moveReportDay(delta) {
+    var d = new Date(state.reportDate + 'T00:00:00');
+    if (isNaN(d.getTime())) d = new Date();
+    d.setDate(d.getDate() + delta);
+    var p = function (n) { return String(n).padStart(2, '0'); };
+    fetchReport(state.reportType, d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()));
+  }
+
   function onSearchInput(value) {
     state.inbox.q = value;
     clearTimeout(searchTimer);
     searchTimer = setTimeout(function () { loadInbox(true); }, 320);
+  }
+
+  function updateChipFade() {
+    var wrap = document.querySelector('.chip-scroll-wrap');
+    var el = document.getElementById('chip-scroll');
+    var fade = document.getElementById('chip-fade');
+    if (!wrap || !el || !fade) return;
+    var canScroll = el.scrollWidth > el.clientWidth + 2;
+    wrap.classList.toggle('has-more', canScroll);
+    var atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 4;
+    fade.style.opacity = canScroll && !atEnd ? '1' : '0';
   }
 
   document.addEventListener('click', function (e) {
@@ -1193,8 +1738,10 @@
     if (act === 'refresh-today') { loadToday(); return; }
     if (act === 'gen-today') { generateDaily(); return; }
     if (act === 'action') { doAction(el.dataset.key, el.dataset.op, el.dataset.days); return; }
+    if (act === 'dismiss-confirm') { dismissWithConfirm(el.dataset.key, el.dataset.days); return; }
     if (act === 'open-item') { openItem(el.dataset.id); return; }
-    if (act === 'inbox-source') { state.inbox.source = el.dataset.source || ''; loadInbox(true); return; }
+    if (act === 'inbox-source') { state.inbox.source = el.dataset.source || ''; state.inbox.want = false; loadInbox(true); return; }
+    if (act === 'inbox-want') { state.inbox.want = true; state.inbox.source = ''; loadInbox(true); return; }
     if (act === 'search-clear') { state.inbox.q = ''; loadInbox(true); return; }
     if (act === 'load-more') { loadInbox(false); return; }
     if (act === 'report-type') { setReportType(el.dataset.type); return; }
@@ -1203,19 +1750,48 @@
       fetchReport(state.reportType, dateEl ? dateEl.value : state.reportDate);
       return;
     }
+    if (act === 'report-prev') { moveReportDay(-1); return; }
+    if (act === 'report-next') { moveReportDay(1); return; }
+    if (act === 'report-pick') {
+      var pick = document.getElementById('report-date');
+      if (pick) {
+        try { pick.showPicker(); } catch (err) { pick.focus(); }
+      }
+      return;
+    }
     if (act === 'report-chip') { fetchReport(state.reportType, el.dataset.date); return; }
     if (act === 'report-gen' || act === 'gen-report-inline') { generateReport(); return; }
     if (act === 'add-save') { submitManualAdd(); return; }
-    if (act === 'settings-save') { saveSettings(false); return; }
-    if (act === 'settings-test') { saveSettings(true); return; }
-    if (act === 'settings-clear-key') {
-      confirmAction('清除 API Key', '清除后，如果 DSH 登录也不可用，生成会失败。', '清除', async function () {
-        await api('/model', { method: 'POST', body: { clearApiKey: true } });
-        toast('已清除 API Key');
-        await loadModel();
-      });
+    if (act === 'ask-submit') { askToday(); return; }
+    if (act === 'collect-one') { collectSource(el.dataset.id); return; }
+    if (act === 'collect-all') { collectSource(null); return; }
+    if (act === 'open-sources') { openSheet({ type: 'sources' }); loadSources(); return; }
+    if (act === 'source-save') { saveSourceRow(el.dataset.id); return; }
+    if (act === 'source-delete') { deleteSourceAsk(el.dataset.id); return; }
+    if (act === 'source-add-open') { state.sheet = { type: 'source-add' }; render(); return; }
+    if (act === 'source-type') {
+      var meta = sourceMetaOf(el.dataset.type);
+      if (meta) { state.sheet = { type: 'source-add', typeInfo: meta }; render(); }
       return;
     }
+    if (act === 'source-add-save') { saveNewSource(el.dataset.type); return; }
+    if (act === 'source-add-back') { state.sheet = { type: 'source-add' }; render(); return; }
+    if (act === 'summ-time-save') {
+      var stEl = document.getElementById('summ-time');
+      if (!stEl || !stEl.value) return;
+      api('/sources/summary-time', { method: 'POST', body: { summaryTime: stEl.value } })
+        .then(function () { toast('每日总结时间已保存'); return loadSources(); })
+        .catch(function (err) { toast('保存失败：' + err.message, true); });
+      return;
+    }
+    if (act === 'item-summarize') { summarizeItem(el.dataset.id, true); return; }
+    if (act === 'item-edit') { openEditItem(el.dataset.id); return; }
+    if (act === 'item-edit-save') { saveItemEdit(); return; }
+    if (act === 'item-delete') { deleteItemAsk(el.dataset.id, el.dataset.title); return; }
+    if (act === 'item-want') { toggleWant(el.dataset.id, el.dataset.want === '1'); return; }
+    if (act === 'item-want-sheet') { toggleWant(el.dataset.id, el.dataset.want === '1'); return; }
+    if (act === 'settings-save') { saveSettings(false); return; }
+    if (act === 'settings-test') { saveSettings(true); return; }
     if (act === 'pin-shortcut') {
       if (window.DailyMindAndroid && typeof window.DailyMindAndroid.pinShortcut === 'function') {
         window.DailyMindAndroid.pinShortcut();
@@ -1250,6 +1826,7 @@
     if (act === 'plan-save-draft') { savePlanDraft(); return; }
     if (act === 'plan-done') { updatePlanStatus(el.dataset.id, 'done'); return; }
     if (act === 'plan-reopen') { updatePlanStatus(el.dataset.id, 'saved'); return; }
+    if (act === 'plan-step') { updatePlanStep(el.dataset.id, Number(el.dataset.idx), el.dataset.done === '1'); return; }
     if (act === 'plan-delete') {
       var pid = el.dataset.id;
       confirmAction('删除学习计划', '删除这份学习计划？此操作不可撤销。', '删除', async function () {
@@ -1265,16 +1842,33 @@
     if (act === 'refresh-action') { loadAction(); return; }
   });
 
+  document.addEventListener('change', function (e) {
+    var id = e.target && e.target.id;
+    if (id === 'report-date') {
+      fetchReport(state.reportType, e.target.value);
+    } else if (id === 'ask-question') {
+      state.ask.question = e.target.value;
+    }
+  });
+
   document.addEventListener('input', function (e) {
     var id = e.target && e.target.id;
     if (id === 'inbox-search') onSearchInput(e.target.value);
     else if (id === 'think-text') state.thinkText = e.target.value;
+    else if (id === 'ask-question') state.ask.question = e.target.value;
   });
+
+  var chipScrollEl = null;
+  document.addEventListener('scroll', function (e) {
+    var el = e.target;
+    if (el && el.id === 'chip-scroll') updateChipFade();
+  }, true);
 
   // ------------------------------------------------------------ lifecycle
   window.handleBack = function () {
-    if (state.sheet) { closeSheet(); return true; }
-    if (state.tab !== 'today') { switchTab('today'); return true; }
+    var result = Logic.backAction ? Logic.backAction({ sheetOpen: !!state.sheet, tab: state.tab }) : 'exit';
+    if (result === 'close-sheet') { closeSheet(); return true; }
+    if (result === 'switch-today') { switchTab('today'); return true; }
     return false;
   };
 
@@ -1286,11 +1880,24 @@
     refreshCurrent();
   });
 
-  async function init() {
-    render();
-    await loadToday();
-    await consumeNativeShares();
+  function onViewRendered() {
+    updateChipFade();
   }
+
+  var origRender = null;
+  function init() {
+    render();
+    onViewRendered();
+    loadToday();
+    consumeNativeShares();
+  }
+
+  // 每次 render 后更新渐隐提示
+  var _realRender = render;
+  render = function () {
+    _realRender();
+    updateChipFade();
+  };
 
   init();
 })();
