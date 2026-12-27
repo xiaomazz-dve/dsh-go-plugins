@@ -18,7 +18,7 @@ BACKEND = Path(__file__).resolve().parents[1] / "backend"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 sys.path.insert(0, str(BACKEND))
 
-from adapters import deepseek, douyin, grok  # noqa: E402
+from adapters import deepseek, grok  # noqa: E402
 
 
 def load_fixture(name: str) -> ET.Element:
@@ -110,37 +110,11 @@ class GrokSidebarTest(unittest.TestCase):
         self.assertEqual(grok._history_titles(root), ["话题 A"])
 
 
-class DouyinFavoritesTest(unittest.TestCase):
-    def test_favorite_items(self) -> None:
-        items = douyin._favorite_items(load_fixture("douyin_favorites.xml"))
-        self.assertEqual(len(items), 5)
-        self.assertEqual(len(items), len(set(items)))
-        self.assertEqual(items, sorted(items, key=lambda p: (p[1], p[0])))
-
-    def test_video_detail_fields(self) -> None:
-        info = douyin._extract_video(load_fixture("douyin_video.xml"))
-        self.assertEqual(info["author"], "测试作者")
-        self.assertEqual(info["published"], "2024-01-01")
-        self.assertIn("离线回归测试", info["caption"])
-
-    def test_clone_resolver(self) -> None:
-        root = load_fixture("douyin_resolver.xml")
-        self.assertTrue(douyin._is_resolver(root))
-        self.assertIsNotNone(douyin._find_text_node(root, "Ⅱ·抖音"))
-
-
 class VirtualDisplayTargetTest(unittest.TestCase):
     """点击/滑动/返回键不能按包名定位，主屏同款 App 在前台时会误操作主屏。"""
 
-    def test_tap_node_does_not_pass_package(self) -> None:
-        node = ET.fromstring('<node bounds="[0,0][100,100]" />')
-        calls = []
-        with mock.patch.object(douyin, "_vdisplay", side_effect=lambda s, c: calls.append(c) or "ok"):
-            douyin._tap_node("127.0.0.1:5555", node, "com.ss.android.ugc.aweme")
-        self.assertEqual(calls, ["tap 50 50"])
-
     def test_adapters_do_not_resolve_actions_by_package(self) -> None:
-        for name in ("deepseek.py", "grok.py", "douyin.py"):
+        for name in ("deepseek.py", "grok.py"):
             source = (BACKEND / "adapters" / name).read_text(encoding="utf-8")
             for line in source.splitlines():
                 if "_vdisplay(" not in line:

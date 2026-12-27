@@ -23,13 +23,13 @@ dsh plugin --profile web add "$DSH_HOME/dsh-go/plugins/local-prompt-coach"
 
 [**怎么用 / 界面截图 / 架构 / 复盘**](local-daily-mind/README.md) · [后台源码](local-daily-mind/backend) · [配置示例](local-daily-mind/backend/config.example.json)
 
-把散落在 **DSH Go、得到大脑、DeepSeek、Grok、抖音** 里的每日记录，收进一个本地收件库，按每个软件自己的时间采集，并在每日总结时刻生成分类日报。DSH Go 原生面板可以看今日大脑、收件箱、采集源和添加/编辑软件。
+把散落在 **DSH Go、得到大脑、DeepSeek、Grok** 里的每日记录，收进一个本地收件库，按每个软件自己的时间采集，并在每日总结时刻生成分类日报。DSH Go 原生面板可以看今日大脑、收件箱、采集源和添加/编辑软件。
 
 <p align="center">
   <img src="local-daily-mind/docs/screenshot-today.jpg" width="300" alt="每日大脑的今日大脑面板">
   <img src="local-daily-mind/docs/screenshot-add-source.jpg" width="300" alt="每日大脑的添加/编辑软件面板">
 </p>
-<p align="center"><sub>左：今日大脑；右：添加/编辑软件。截图来自作者的真实使用记录，图中的「抖音2」是应用分身来源的本地名称。</sub></p>
+<p align="center"><sub>左：今日大脑；右：添加/编辑软件。截图来自作者的真实使用记录。</sub></p>
 
 **怎么用（3 步）**
 
@@ -41,7 +41,7 @@ dsh plugin --profile web add "$DSH_HOME/dsh-go/plugins/local-prompt-coach"
 
 - **原生插件**：胶囊「存为灵感」、长按消息「存入灵感库」、状态条「今日大脑：N 条」，以及四个原生面板；可在采集源里直接添加软件、改采集时间或删除；
 - **Python 后台**：多来源采集、`inbox.jsonl` 去重入库、模型总结与降级、HTTP 接口和按来源独立的调度；
-- **来源适配器**：DSH 会话、得到大脑 `getnote` CLI、DeepSeek / Grok 侧边栏、抖音收藏，其中 Android 来源复用 `local-wechat-ai/android` 的 `vdisplay`、`vd.jar` 与 `wxui.jar`。
+- **来源适配器**：DSH 会话、得到大脑 `getnote` CLI、DeepSeek / Grok 侧边栏，其中 Android 来源复用 `local-wechat-ai/android` 的 `vdisplay`、`vd.jar` 与 `wxui.jar`。
 
 与只有 UI 的小插件不同，它有独立后台、来源状态、失败降级和可重跑的数据管道，适合用来观察一个个人 AI 工具如何从“能用”走到“可维护”。
 
@@ -49,7 +49,7 @@ dsh plugin --profile web add "$DSH_HOME/dsh-go/plugins/local-prompt-coach"
 
 | 插件 | 作用 | 说明 |
 | --- | --- | --- |
-| [local-daily-mind](local-daily-mind) | **每日大脑**：收集想法、AI 提问、得到大脑笔记、Grok 和抖音收藏，按来源自己的时间采集并生成每日总结；面板有今日大脑、收件箱、采集源、添加/编辑软件。 | [项目说明](local-daily-mind/README.md) |
+| [local-daily-mind](local-daily-mind) | **每日大脑**：收集想法、AI 提问、得到大脑笔记、DeepSeek 和 Grok 对话，按来源自己的时间采集并生成每日总结；面板有今日大脑、收件箱、采集源、添加/编辑软件。 | [项目说明](local-daily-mind/README.md) |
 | [local-accelerator](local-accelerator) | 「闪电猫自动加速」：联网前自动打开并开启闪电猫加速器，结束后自动关闭。 | [用法与注意事项](local-accelerator/README.md) |
 | [local-background-screen](local-background-screen) | 「虚拟屏优先」：手机操控默认在后台虚拟屏执行，主屏保持不动。 | [用法与注意事项](local-background-screen/README.md) |
 | [local-prompt-coach](local-prompt-coach) | 「提示词教练」：点一下「教练」，每次只指出一个最值得改的提示词习惯。 | [用法与注意事项](local-prompt-coach/README.md) |
@@ -82,7 +82,7 @@ make test
 
 - 仓库内没有遥测代码，插件不会主动上报使用数据。
 - 需要 HTTP 接口的插件默认只监听回环地址：每日大脑 `127.0.0.1:8790`，微信AI回复 `127.0.0.1:8765`。
-- 采集类功能是只读的：每日大脑读取 DSH 会话、得到大脑笔记，以及 DeepSeek / Grok 的对话标题、抖音收藏的作者/文案/时间；不点赞、不关注、不修改收藏。微信AI回复只会在总开关打开、联系人在白名单内且不在安静时段等前提下发送，发送前还会检查主微信账号。
+- 采集类功能是只读的：每日大脑读取 DSH 会话、得到大脑笔记，以及 DeepSeek / Grok 的对话标题；不发送消息、不点赞、不关注、不修改任何内容。微信AI回复只会在总开关打开、联系人在白名单内且不在安静时段等前提下发送，发送前还会检查主微信账号。
 - 需要模型时，相关文本会发送到你配置的模型服务（例如每日大脑生成总结、微信AI回复生成内容）。配置、密钥、`config.json` 和运行数据都留在本机，不提交到仓库。
 - 更细的边界见各插件 README；不要在公开 Issue 里贴出密钥、聊天记录或个人采集内容。
 

@@ -1,6 +1,6 @@
 # 每日大脑（DailyMind）
 
-**每天自动把散落在 DSH Go、得到大脑、DeepSeek、Grok、抖音里的提问、想法、笔记和收藏，收进一个本地收件库，再整理成一份「今日大脑」日报。**
+**每天自动把散落在 DSH Go、得到大脑、DeepSeek、Grok 里的提问、想法、笔记和收藏，收进一个本地收件库，再整理成一份「今日大脑」日报。**
 
 <p align="center">
   <img src="docs/screenshot-today.jpg" width="330" alt="今日大脑面板：今日记录、每日总结、亮点和待办">
@@ -8,11 +8,11 @@
 </p>
 <p align="center"><sub>左：今日大脑，打开就能看到今天的记录和总结；右：添加/编辑软件，先选软件，再填名称和采集时间。</sub></p>
 
-> 截图来自作者的真实使用记录；示例中的「抖音2」是给应用分身起的本地来源名称。核心链路已跑通，仍在持续迭代。没有官方个人历史 API 的来源使用 Android UI 自动化，稳定性会受 App 版本影响。
+> 截图来自作者的真实使用记录。核心链路已跑通，仍在持续迭代。没有官方个人历史 API 的来源使用 Android UI 自动化，稳定性会受 App 版本影响。
 
 ## 30 秒看懂
 
-一天里的“想法、问题、收藏”分散在多个 App：在 DSH Go 里问 AI、在得到大脑里记笔记、在 DeepSeek / Grok 里聊过的话题、在抖音收藏的视频。每日大脑做三件事：
+一天里的“想法、问题、收藏”分散在多个 App：在 DSH Go 里问 AI、在得到大脑里记笔记、在 DeepSeek / Grok 里聊过的话题。每日大脑做三件事：
 
 1. **收进来**：按来源适配器读取记录，统一成同一种 item；
 2. **存得住**：写入本地 `inbox.jsonl`，按 id 去重，重复采集不会新增；
@@ -24,7 +24,7 @@
 
 - **不用逐个翻 App**：打开「今日大脑」就能看到今天的记录条数、一句话总结、亮点、待办和分类条目。
 - **把想法先存起来**：在输入框写一句想法，点胶囊「存为灵感」；或长按助手回复，点「存入灵感库」。
-- **按需添加采集软件**：在「采集源」里点「＋ 添加软件」，可选 DSH Go 对话、得到大脑、DeepSeek、Grok、抖音；同一个软件也能建多个实例。
+- **按需添加采集软件**：在「采集源」里点「＋ 添加软件」，可选 DSH Go 对话、得到大脑、DeepSeek、Grok；同一个软件也能建多个实例。
 - **每个软件独立设置**：单独启用、设置采集间隔或固定时刻、删除；删除只移除采集配置，不改变来源 App，也不删除已经收进收件库的内容。
 - **随时重跑总结**：在「今日大脑」里点「立即总结」；模型不可用时降级为原始摘要。
 - **顺手回顾**：点开日报里的待办、学习候选、「以后再看」等条目，可以「完成 / 推迟 3 天 / 推迟一周 / 置顶今日焦点 / 误识别 / 撤销」；状态保存在本地 `actions.json`，不调模型。面板顶部「今日回顾」每天最多挑 3 条该回看的（置顶优先、推迟到期的、放得最久的），没有就不显示。
@@ -74,7 +74,7 @@
 | --- | --- | --- |
 | DSH Go 原生插件 | [`lib/index.js`](lib/index.js) | 胶囊、长按保存、状态条，以及今日大脑/收件箱/采集源/添加编辑软件四个面板 |
 | Python 后台 | [`backend/daily_mind.py`](backend/daily_mind.py) | 采集、收件库、日报生成、HTTP 接口、定时任务 |
-| 来源适配器 | [`backend/adapters/`](backend/adapters) | DSH Go、得到大脑、DeepSeek、Grok、抖音 |
+| 来源适配器 | [`backend/adapters/`](backend/adapters) | DSH Go、得到大脑、DeepSeek、Grok |
 | 运行脚本 | [`backend/ensure_daemon.sh`](backend/ensure_daemon.sh) 等 | 启动/停止后台服务 |
 | 配置示例 | [`backend/config.example.json`](backend/config.example.json) | 来源开关、模型认证、分类和总结时间 |
 
@@ -90,7 +90,6 @@ flowchart LR
         A2[得到大脑 getnote CLI]
         A3[DeepSeek App]
         A4[Grok App]
-        A5[抖音收藏]
     end
 
     subgraph Backend[Python 后台 daily_mind.py]
@@ -105,7 +104,6 @@ flowchart LR
     A2 --> C
     A3 -->|隐藏虚拟屏 + 无障碍结构树| C
     A4 -->|隐藏虚拟屏 + 无障碍结构树| C
-    A5 -->|隐藏虚拟屏 + 无障碍结构树| C
     C --> I
     I --> S
     S --> F[(daily/YYYY-MM-DD.md/json)]
@@ -125,9 +123,7 @@ flowchart LR
 | `dedao` | 调用得到大脑官方 `getnote` CLI | 笔记标题、正文、标签、链接 | 只读 |
 | `deepseek` | 自带 `vdisplay`、`vd.jar`、`wxui.jar` 读无障碍结构树 | 历史侧边栏「今天 / 昨天」的对话标题；默认点开新对话读取最近一轮问答正文，可在来源设置里关闭 | 只读；用页面「打开侧边栏」按钮返回，不发送消息 |
 | `grok` | 同上，需要闪电猫 VPN | 侧边栏新对话标题（首次只建立基线） | 自动开关闪电猫；只读 |
-| `douyin` | 同上 | 抖音收藏视频的作者、文案、发布时间（主号或应用分身） | 只打开收藏视频，不点赞、不关注、不改收藏 |
-
-DeepSeek / Grok / 抖音适配器使用的 Android 辅助工具来自仓库里的 [`local-wechat-ai/android`](../local-wechat-ai/android)，需要先按该插件的说明部署到手机（`/data/local/tmp/vdisplay`、`/data/local/tmp/vd.jar`、`/data/local/tmp/wxui.jar`），并确保 ADB 连接可用。
+DeepSeek / Grok 适配器使用的 Android 辅助工具来自仓库里的 [`local-wechat-ai/android`](../local-wechat-ai/android)，需要先按该插件的说明部署到手机（`/data/local/tmp/vdisplay`、`/data/local/tmp/vd.jar`、`/data/local/tmp/wxui.jar`），并确保 ADB 连接可用。
 
 ## 关键设计
 
@@ -148,7 +144,7 @@ DeepSeek / Grok / 抖音适配器使用的 Android 辅助工具来自仓库里�
 
 - `dsh` 来源：`zstandard`；
 - `dedao`：可执行的 `getnote` CLI；
-- `deepseek` / `grok` / `douyin`：Android ADB + 手机端 `vdisplay` / `vd.jar` / `wxui.jar`；
+- `deepseek` / `grok`：Android ADB + 手机端 `vdisplay` / `vd.jar` / `wxui.jar`；
 - 总结模型：OpenAI 兼容的 `/chat/completions` 接口。
 
 ```bash
@@ -224,11 +220,10 @@ DAILY_MIND_ENSURE=/path/to/backend/ensure_daemon.sh
 来源开关、采集周期和 Android 参数在 `sources` 中配置：
 
 - `dsh` / `dedao` 默认启用；
-- `deepseek`、`grok`、`douyin` 需要隐藏虚拟屏和 ADB，示例中默认关闭；
+- `deepseek`、`grok` 需要隐藏虚拟屏和 ADB，示例中默认关闭；
 - 每个来源可以设置 `scheduleMode`（`interval` / `daily` / `days`）、`intervalHours`、`scheduleTime`、`scheduleDays`；没有 `scheduleMode` 时按旧习惯兼容；
 - `sources` 的键是实例 id，值里的 `type` 是适配器类型，可以给同一个软件建多个实例；
 - Grok 的 `autoVpn` 默认开启，采集前会自动打开并连接闪电猫，采集完关闭本次自己打开的连接；
-- 抖音读取应用分身时，把 `sources.douyin.androidUser` 设为分身用户号（例如 `999`），并在 `account` 里写自己的本地备注；这些值只放在本地配置里。
 
 ## HTTP 接口
 
@@ -279,14 +274,14 @@ npm test
 
 - **插件测试**：假宿主 + 临时数据目录，检查保存、去重、四个面板、添加软件入口和申请模板，以及回顾队列/条目操作/收件箱搜索与原文详情/提问表单；
 - **后台测试**：init → ingest → 重复 ingest → status，以及来源新增、调度保存和删除；
-- **UI 结构树回归**：`test/fixtures/` 里是脱敏后的真实录制结构树，覆盖 DeepSeek 侧边栏分组和对话正文角色识别、Grok 历史标题、抖音收藏列表、视频详情和分身选择框解析。
+- **UI 结构树回归**：`test/fixtures/` 里是脱敏后的真实录制结构树，覆盖 DeepSeek 侧边栏分组和对话正文角色识别、Grok 历史标题。
 
 后台代码也需要能在 DSH Go 的本机环境中运行；真实采集依赖手机上的 App、ADB 和虚拟屏，不作为离线测试的覆盖范围。
 
 ## 已知限制
 
-- **没有官方个人历史 API**：DeepSeek、Grok、抖音只能通过 UI 自动化读取；受 App 更新、系统字体和页面结构影响，需要维护选择器。
-- **只读的边界**：DeepSeek 默认点开新对话读取最近一轮问答正文（每条限字数、每轮有时间预算，失败或超时降级为只存标题，可在来源设置里关闭）；Grok 仍只读取对话标题；抖音（主号或应用分身）只读取收藏视频的作者/文案/时间，不点赞、不关注、不修改收藏。
+- **没有官方个人历史 API**：DeepSeek、Grok 只能通过 UI 自动化读取；受 App 更新、系统字体和页面结构影响，需要维护选择器。
+- **只读的边界**：DeepSeek 默认点开新对话读取最近一轮问答正文（每条限字数、每轮有时间预算，失败或超时降级为只存标题，可在来源设置里关闭）；Grok 仍只读取对话标题。
 - **首次基线**：Grok 首次运行只记录已有标题作为基线，不把历史全部算进当天。
 - **模型质量**：总结依赖模型遵守 JSON 格式；失败时保底返回按来源列出的原始摘要。
 - **单机自用**：HTTP 接口只绑定回环地址，没有面向公网的多用户认证和并发控制；数据保护依赖设备本身。

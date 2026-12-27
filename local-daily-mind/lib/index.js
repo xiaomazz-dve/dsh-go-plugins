@@ -136,7 +136,6 @@ const SOURCE_NAMES = {
   dedao: '得到大脑',
   deepseek: 'DeepSeek',
   grok: 'Grok',
-  douyin: '抖音',
   manual: '手动',
 }
 const detailSelections = new Map()

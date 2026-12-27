@@ -24,7 +24,7 @@ python3 daily_mind.py daemon
 - `config.example.json`：脱敏配置示例，实际使用的 `config.json` 不提交；
 - `requirements.txt`：`PyYAML` 和 `zstandard`。
 
-运行环境要求 Python 3.10+；DeepSeek / Grok / 抖音来源需要 Android ADB 和 `vdisplay`、`vd.jar`、`wxui.jar`。
+运行环境要求 Python 3.10+；DeepSeek / Grok 来源需要 Android ADB 和 `vdisplay`、`vd.jar`、`wxui.jar`。
 
 日报 `daily/YYYY-MM-DD.json` 带 `learning` 字段：`next` 是学习空间每门课的下一个未完成节点（读取 `plan.md` 的「学习顺序」复选框），`candidates` 是模型从当天记录里挑出的学习候选（最多 3 个，宁缺毋滥，没有就为空）。Markdown 日报对应「今日学习」和「学习候选（视频优先）」两节。
 

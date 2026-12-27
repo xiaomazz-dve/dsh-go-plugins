@@ -26,7 +26,7 @@ make test        # 没有 make 时直接运行 sh scripts/test.sh
 
 1. 每个插件目录保持自包含：`package.json`、`cordis.patch.yml`、`lib/`、`test/`、`README.md`。
 2. 入口、依赖或数据目录变化时，同时更新该插件的 README。
-3. 改 UI 自动化选择器（DeepSeek / Grok / 抖音等）时，尽量用录制的界面结构树更新 `local-daily-mind/test/fixtures/` 并补断言。夹具必须脱敏：只保留节点结构、坐标和 UI 标签，不带个人标题、账号、正文或截图。
+3. 改 UI 自动化选择器（DeepSeek / Grok 等）时，尽量用录制的界面结构树更新 `local-daily-mind/test/fixtures/` 并补断言。夹具必须脱敏：只保留节点结构、坐标和 UI 标签，不带个人标题、账号、正文或截图。
 4. 不提交本地状态：`config.json`、`settings.json`、`.env`、日志、`*.bak*`、个人数据和模型密钥都不要进仓库。
 
 ## 代码风格

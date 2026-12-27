@@ -59,7 +59,7 @@ DEFAULT_CONFIG = {
     "categories": [
         {"key": "ideas", "title": "灵感想法", "hint": "自己冒出来的想法、点子、想做的事"},
         {"key": "questions", "title": "提问待查", "hint": "在其他 AI 上问过、值得留下结论的问题"},
-        {"key": "videos", "title": "视频收获", "hint": "抖音等短视频里学到的 AI 知识或观点"},
+        {"key": "videos", "title": "视频收获", "hint": "短视频里学到的 AI 知识或观点"},
         {"key": "actions", "title": "看完想做", "hint": "看完之后明确想动手尝试的事"},
         {"key": "later", "title": "以后再看", "hint": "暂时用不上、以后可能回看的资料"},
     ],
@@ -68,7 +68,6 @@ DEFAULT_CONFIG = {
         "dedao": {"enabled": True, "intervalHours": 24},
         "deepseek": {"enabled": False, "intervalHours": 24},
         "grok": {"enabled": False, "intervalHours": 72},
-        "douyin": {"enabled": False, "intervalHours": 24},
     },
     "maxItemsPerSummary": 80,
     "maxCharsPerItem": 1500,
@@ -475,7 +474,7 @@ def coerce_field_value(field: dict, value) -> object:
 def adapter_catalog() -> list[dict]:
     root = Path(__file__).resolve().parent / "adapters"
     catalog = []
-    preference = ["dsh", "dedao", "deepseek", "grok", "douyin"]
+    preference = ["dsh", "dedao", "deepseek", "grok"]
     for path in sorted(root.glob("*.py")):
         name = path.stem
         if name.startswith("_"):
