@@ -32,6 +32,8 @@ BASE_DIR = Path(os.environ.get("DAILY_MIND_DIR", "/sdcard/Download/DSH-Go/DailyM
 CONFIG_PATH = BASE_DIR / "config.json"
 INBOX_PATH = BASE_DIR / "inbox.jsonl"
 DAILY_DIR = BASE_DIR / "daily"
+WEEKLY_DIR = BASE_DIR / "weekly"
+REPLIES_DIR = BASE_DIR / "replies"
 STATUS_PATH = BASE_DIR / "status.json"
 LOG_PATH = BASE_DIR / "run.log"
 PID_PATH = BASE_DIR / "daemon.pid"
@@ -845,7 +847,108 @@ def select_items(cfg: dict, start: datetime, end: datetime) -> list[dict]:
     return selected
 
 
-def build_prompt(cfg: dict, items: list[dict], day: str) -> list[dict]:
+# ------------------------------------------------------------ learning space
+def _learning_space_root(cfg: dict) -> Path:
+    env = os.environ.get("DSH_LEARN_SPACE_ROOT")
+    if env:
+        return Path(env)
+    configured = str(cfg.get("learningSpaceRoot") or "").strip()
+    if configured:
+        return Path(configured)
+    home = Path(os.environ.get("DSH_HOME") or (Path.home() / ".dsh"))
+    profile = os.environ.get("DSH_PROFILE") or "web"
+    try:
+        text = (home / "profiles" / profile / "cordis.patch.yml").read_text(encoding="utf-8")
+        lines = text.splitlines()
+        starts = [i for i, line in enumerate(lines) if re.match(r"^-\s", line)]
+        starts.append(len(lines))
+        for a, b in zip(starts, starts[1:]):
+            block = "\n".join(lines[a:b])
+            if not re.search(r"(?m)^\s*(?:-\s*)?id:\s*['\"]?learning-space['\"]?\s*$", block):
+                continue
+            match = re.search(r"(?m)^\s*root:\s*(.+?)\s*(?:#.*)?$", block)
+            if match:
+                return Path(match.group(1).strip().strip("'\""))
+    except OSError:
+        pass
+    return Path("/sdcard/Download/DSH-Go/learning-space")
+
+
+def _read_plan_summary(plan: Path) -> dict | None:
+    try:
+        text = plan.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    goal = ""
+    front = re.match(r"^---\r?\n(.*?)\r?\n---", text, re.S)
+    if front:
+        gm = re.search(r"(?m)^goal:\s*(.+?)\s*$", front.group(1))
+        if gm:
+            goal = gm.group(1).strip().strip("'\"")
+    rows = []
+    for match in re.finditer(r"(?m)^- \[([ x~!])\] (.+?)\s*$", text):
+        mark, label = match.group(1), match.group(2).strip()
+        if not label:
+            continue
+        state = {"x": "done", "~": "doing", "!": "warn"}.get(mark, "todo")
+        rows.append({"label": label, "state": state})
+    if not rows:
+        return None
+    done = sum(1 for row in rows if row["state"] == "done")
+    nxt = next((row for row in rows if row["state"] != "done"), None)
+    return {
+        "topic": plan.parent.name,
+        "goal": goal,
+        "done": done,
+        "total": len(rows),
+        "next": nxt["label"] if nxt else "",
+        "nextState": nxt["state"] if nxt else "",
+    }
+
+
+def learning_next(cfg: dict) -> list[dict]:
+    """读取学习空间每门课的下一个未完成节点（只看学习顺序的复选框）。"""
+    root = _learning_space_root(cfg)
+    curriculum = root / "curriculum"
+    try:
+        topics = sorted((p for p in curriculum.iterdir() if p.is_dir()), key=lambda p: p.name)
+    except OSError:
+        return []
+    out = []
+    for topic_dir in topics:
+        info = _read_plan_summary(topic_dir / "plan.md")
+        if info:
+            out.append(info)
+    return out
+
+
+def normalize_learning_candidates(data: dict) -> list[dict]:
+    raw = data.get("learning") if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        title = str(entry.get("title") or "").strip()[:80]
+        if not title or title in seen:
+            continue
+        seen.add(title)
+        out.append(
+            {
+                "title": title,
+                "goal": str(entry.get("goal") or "").strip()[:240],
+                "why": str(entry.get("why") or "").strip()[:240],
+                "origin": entry.get("origin") if isinstance(entry.get("origin"), list) else [],
+            }
+        )
+        if len(out) >= 3:
+            break
+    return out
+
+
+def build_prompt(cfg: dict, items: list[dict], day: str, learning: list[dict] | None = None) -> list[dict]:
     limit = int(cfg.get("maxCharsPerItem") or 1500)
     lines = []
     for i, item in enumerate(items, 1):
@@ -859,18 +962,40 @@ def build_prompt(cfg: dict, items: list[dict], day: str) -> list[dict]:
         )
     cats = cfg.get("categories") or []
     cat_text = "\n".join(f"- {c['key']}（{c['title']}）：{c.get('hint', '')}" for c in cats)
+    learning_lines = []
+    for entry in learning or []:
+        if not isinstance(entry, dict):
+            continue
+        topic = str(entry.get("topic") or "")
+        if not topic:
+            continue
+        if entry.get("next"):
+            state = f"下一节点：{entry['next']}（{entry.get('nextState') or 'todo'}）"
+        else:
+            state = "已完成"
+        line = f"- {topic}：{entry.get('done', 0)}/{entry.get('total', 0)}，{state}"
+        if entry.get("goal"):
+            line += f"，目标：{entry['goal']}"
+        learning_lines.append(line)
+    learning_text = "\n".join(learning_lines) or "（还没有课程）"
     system = (
         "你是用户的每日 AI 记录整理助手。把今天的记录归类、提炼成简短日报。"
         "只输出一个 JSON 对象，不要 Markdown 代码块。"
         "不要编造原文没有的内容；没有内容的分类不要输出。"
         "每个条目的 summary 用一两句中文讲清楚要点，item 编号用 origin 字段标注。"
+        "learning 里的学习候选必须来自记录中的真实线索，不得编造；没有合适的就输出空数组。"
     )
     user = (
         f"日期：{day}\n\n分类：\n{cat_text}\n\n"
+        f"学习空间现有课程：\n{learning_text}\n\n"
+        "另外从今天的记录里挑出真正值得开始或继续学习的主题，最多 3 个，宁缺毋滥："
+        "只在用户明确想学、反复出现或标了待查/想深入时推荐，随手一问或闲聊不要推荐；"
+        "已有课程能覆盖的不要重复推荐；优先推荐适合看视频学的实操主题。没有合适的就输出空数组。\n\n"
         "请输出如下 JSON：\n"
         '{"summary":"两三句话的今日总览","sections":{"<分类key>":['
         '{"title":"条目名","summary":"要点","origin":[1,2],"action":"可选的下一步"}]},'
-        '"todos":["值得马上做的事"],"highlights":["今天最重要的1-3条收获"]}\n\n'
+        '"todos":["值得马上做的事"],"highlights":["今天最重要的1-3条收获"],'
+        '"learning":[{"title":"想学的主题","goal":"一两句可检查的学习目标","why":"为什么值得学（依据哪几条记录）","origin":[1,2]}]}\n\n'
         "记录：\n" + "\n\n".join(lines)
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
@@ -920,11 +1045,12 @@ def summarize_day(day: str | None, cfg: dict, collect_first: bool = False) -> di
     if collect_first:
         collect_all(cfg, force=True)
     items = select_items(cfg, start, end)
+    next_learning = learning_next(cfg)
     data = None
     error = ""
     if items:
         try:
-            reply = llm_chat(cfg, build_prompt(cfg, items, day))
+            reply = llm_chat(cfg, build_prompt(cfg, items, day, next_learning))
             data = parse_json_reply(reply)
             if data is None:
                 error = "模型返回不是合法 JSON"
@@ -954,6 +1080,7 @@ def summarize_day(day: str | None, cfg: dict, collect_first: bool = False) -> di
             )
         if rows:
             sections.append({"key": key, "title": cat.get("title", key), "items": rows})
+    candidates = normalize_learning_candidates(data)
     daily = {
         "date": day,
         "window": {"from": iso(start), "to": iso(end)},
@@ -962,6 +1089,7 @@ def summarize_day(day: str | None, cfg: dict, collect_first: bool = False) -> di
         "highlights": [str(x) for x in (data.get("highlights") or [])][:5],
         "todos": [str(x) for x in (data.get("todos") or [])][:10],
         "sections": sections,
+        "learning": {"next": next_learning, "candidates": candidates},
         "itemCount": len(items),
         "items": [
             {
@@ -1002,6 +1130,31 @@ def render_markdown(daily: dict) -> str:
         out.append("## 今日亮点")
         out += [f"- {x}" for x in daily["highlights"]]
         out.append("")
+    learning = daily.get("learning") if isinstance(daily.get("learning"), dict) else {}
+    next_rows = [n for n in (learning.get("next") or []) if isinstance(n, dict)]
+    if next_rows:
+        out.append("## 今日学习")
+        for row in next_rows:
+            if row.get("next"):
+                out.append(
+                    f"- {row.get('topic')}：{row.get('next')}（已确认 {row.get('done', 0)}/{row.get('total', 0)}）"
+                )
+            else:
+                out.append(f"- {row.get('topic')}：已完成（{row.get('done', 0)}/{row.get('total', 0)}）")
+        out.append("")
+    candidates = learning.get("candidates") or []
+    if candidates:
+        out.append("## 学习候选（视频优先）")
+        for cand in candidates:
+            if not isinstance(cand, dict):
+                continue
+            line = f"- **{cand.get('title', '')}**"
+            if cand.get("goal"):
+                line += f"：{cand['goal']}"
+            if cand.get("why"):
+                line += f"（{cand['why']}）"
+            out.append(line)
+        out.append("")
     for section in daily.get("sections") or []:
         out.append(f"## {section['title']}")
         for item in section.get("items") or []:
@@ -1026,6 +1179,221 @@ def read_daily(day: str | None = None) -> dict | None:
         return json.loads((DAILY_DIR / f"{day}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+# ------------------------------------------------------------ weekly & ask
+def select_items_between(cfg: dict, start: datetime, end: datetime, limit: int) -> list[dict]:
+    tz = start.tzinfo
+    selected = []
+    for item in load_inbox():
+        created = parse_datetime(item.get("createdAt", ""), tz)
+        if created and start <= created < end:
+            selected.append(item)
+    selected.sort(key=lambda it: it.get("createdAt", ""))
+    if limit > 0 and len(selected) > limit:
+        selected = selected[-limit:]
+    return selected
+
+
+def build_weekly_prompt(cfg: dict, items: list[dict], start: datetime, end: datetime, days: int) -> list[dict]:
+    limit = 500 if days <= 7 else 400
+    lines = []
+    for i, item in enumerate(items, 1):
+        text = str(item.get("text") or "").strip().replace("\n", " ")
+        if len(text) > limit:
+            text = text[:limit] + "…"
+        lines.append(
+            f"[{i}] 来源:{item.get('source')} 类型:{item.get('kind')} 时间:{item.get('createdAt')}\n"
+            f"标题:{item.get('title')}\n内容:{text}"
+        )
+    system = (
+        "你是用户的每周/每月回顾助手。只根据给出的记录做归纳，不要编造原文没有的内容。"
+        "只输出一个 JSON 对象，不要 Markdown 代码块。用中文，简洁具体。"
+    )
+    user = (
+        f"时间范围：{iso(start)} → {iso(end)}（{days} 天），共 {len(items)} 条记录。\n"
+        "请做一次回顾：概括这段时间的主题，找出反复出现的问题或兴趣，这段时间的进展或完成，以及值得继续的下一步。\n"
+        "请输出如下 JSON：\n"
+        '{"summary":"三四句话的总览","themes":[{"theme":"主题","summary":"要点","origin":[1,2]}],'
+        '"patterns":["反复出现的问题或兴趣"],"progress":["这段时间的进展或完成"],"next":["下一步建议"]}\n\n'
+        "记录：\n" + "\n\n".join(lines)
+    )
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+def normalize_weekly(data: dict, items: list[dict], start: datetime, end: datetime, days: int, error: str = "") -> dict:
+    themes = []
+    raw_themes = data.get("themes") if isinstance(data, dict) else None
+    if isinstance(raw_themes, list):
+        for entry in raw_themes:
+            if not isinstance(entry, dict):
+                continue
+            theme = str(entry.get("theme") or "").strip()[:80]
+            if not theme:
+                continue
+            themes.append(
+                {
+                    "theme": theme,
+                    "summary": str(entry.get("summary") or "").strip()[:300],
+                    "origin": entry.get("origin") if isinstance(entry.get("origin"), list) else [],
+                }
+            )
+            if len(themes) >= 8:
+                break
+    return {
+        "days": days,
+        "window": {"from": iso(start), "to": iso(end)},
+        "generatedAt": "",
+        "summary": str(data.get("summary") or "") if isinstance(data, dict) else "",
+        "themes": themes,
+        "patterns": [str(x)[:200] for x in (data.get("patterns") or [])][:8] if isinstance(data, dict) else [],
+        "progress": [str(x)[:200] for x in (data.get("progress") or [])][:8] if isinstance(data, dict) else [],
+        "next": [str(x)[:200] for x in (data.get("next") or [])][:8] if isinstance(data, dict) else [],
+        "itemCount": len(items),
+        "error": error,
+    }
+
+
+def render_weekly_markdown(report: dict) -> str:
+    label = "月报" if int(report.get("days") or 7) >= 30 else "周报"
+    out = [f"# 每日大脑 · {label}（{report.get('days', 7)} 天）", ""]
+    win = report.get("window") or {}
+    if win:
+        out += [f"统计范围：{win.get('from', '')} → {win.get('to', '')}", ""]
+    out += [report.get("summary") or "（暂无总结）", ""]
+    if report.get("patterns"):
+        out.append("## 反复出现")
+        out += [f"- {x}" for x in report["patterns"]]
+        out.append("")
+    if report.get("progress"):
+        out.append("## 这段时间的进展")
+        out += [f"- {x}" for x in report["progress"]]
+        out.append("")
+    if report.get("themes"):
+        out.append("## 主题")
+        for theme in report["themes"]:
+            line = f"- **{theme.get('theme', '')}**"
+            if theme.get("summary"):
+                line += f"：{theme['summary']}"
+            out.append(line)
+        out.append("")
+    if report.get("next"):
+        out.append("## 下一步")
+        out += [f"- [ ] {x}" for x in report["next"]]
+        out.append("")
+    if report.get("error"):
+        out += [f"> 注意：{report['error']}", ""]
+    out += [f"共 {report.get('itemCount', 0)} 条记录。"]
+    return "\n".join(out) + "\n"
+
+
+def weekly_review(cfg: dict, days: int = 7) -> dict:
+    days = max(1, min(90, int(days or 7)))
+    end = now_local(cfg)
+    start = end - timedelta(days=days)
+    limit = 80 if days <= 7 else 120
+    items = select_items_between(cfg, start, end, limit)
+    error = ""
+    if items:
+        try:
+            reply = llm_chat(cfg, build_weekly_prompt(cfg, items, start, end, days), max_tokens=1600)
+            data = parse_json_reply(reply)
+            if data is None:
+                error = "模型返回不是合法 JSON"
+                data = {}
+        except Exception as exc:  # noqa: BLE001
+            error = f"{type(exc).__name__}: {exc}"
+            log(f"weekly {days}d failed:\n{traceback.format_exc()}")
+            data = {}
+    else:
+        data = {"summary": f"这 {days} 天没有收集到记录。"}
+    report = normalize_weekly(data, items, start, end, days, error)
+    report["generatedAt"] = iso(now_local(cfg))
+    if not report["summary"] and items:
+        report["summary"] = f"这 {days} 天共 {len(items)} 条记录，模型没有给出总览。"
+    if error:
+        # 失败时保底按来源列出条目标题
+        counts: dict[str, int] = {}
+        for item in items:
+            counts[str(item.get("source") or "未知")] = counts.get(str(item.get("source") or "未知"), 0) + 1
+        report["patterns"] = [f"{k}：{v} 条" for k, v in counts.items()]
+    WEEKLY_DIR.mkdir(parents=True, exist_ok=True)
+    day = now_local(cfg).strftime("%Y-%m-%d")
+    base = WEEKLY_DIR / f"{day}-{days}d"
+    try:
+        base.with_suffix(".json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        base.with_suffix(".md").write_text(render_weekly_markdown(report), encoding="utf-8")
+    except OSError:
+        pass
+    log(f"weekly: days={days} items={len(items)} error={error}")
+    return report
+
+
+def _daily_context_lines(daily: dict, items_by_id: dict[str, dict]) -> list[str]:
+    lines = []
+    for it in (daily.get("items") or [])[:30]:
+        raw = items_by_id.get(str(it.get("id")))
+        text = str(raw.get("text") or "").replace("\n", " ")[:600] if raw else ""
+        lines.append(f"- [{it.get('source')}] {it.get('title')}：{text}")
+    return lines
+
+
+def ask_today(cfg: dict, question: str, day: str | None = None) -> dict:
+    question = str(question or "").strip()
+    if not question:
+        raise ValueError("问题不能为空")
+    day = day or now_local(cfg).strftime("%Y-%m-%d")
+    daily = read_daily(day)
+    items_by_id = {str(it.get("id")): it for it in load_inbox()}
+    context_lines = _daily_context_lines(daily or {}, items_by_id)
+    if not context_lines:
+        tz = ZoneInfo(cfg.get("timezone", "Asia/Shanghai"))
+        end = now_local(cfg)
+        recent = select_items_between(cfg, end - timedelta(days=1), end, 30)
+        for it in recent:
+            text = str(it.get("text") or "").replace("\n", " ")[:600]
+            context_lines.append(f"- [{it.get('source')}] {it.get('title')}：{text}")
+    if not context_lines and not daily:
+        return {"ok": False, "day": day, "question": question, "answer": "", "error": "今天还没有记录，先采集或总结再问。"}
+    if daily:
+        summary_context = json.dumps(
+            {key: daily.get(key) for key in ("summary", "highlights", "todos", "sections", "learning")},
+            ensure_ascii=False,
+        )[:6000]
+        header = f"日期：{day}\n\n日报：\n{summary_context}\n\n记录：\n"
+    else:
+        header = f"日期：{day}\n\n今天还没有生成日报，下面是收件库里的记录：\n"
+    messages = [
+        {
+            "role": "system",
+            "content": "你是用户每日大脑的问答助手。只依据给出的今天的记录和日报回答，不要编造；找不到依据就直说没有看到。回答用中文，简洁，必要时列出依据条目标题。",
+        },
+        {"role": "user", "content": header + "\n".join(context_lines) + f"\n\n问题：{question}"},
+    ]
+    try:
+        answer = llm_chat(cfg, messages, max_tokens=900)
+        error = ""
+    except Exception as exc:  # noqa: BLE001
+        answer = ""
+        error = f"{type(exc).__name__}: {exc}"
+        log(f"ask failed:\n{traceback.format_exc()}")
+    if error or not answer:
+        return {"ok": False, "day": day, "question": question, "answer": "", "error": error or "模型没有返回内容"}
+    entry = {"at": iso(now_local(cfg)), "question": question, "answer": answer}
+    REPLIES_DIR.mkdir(parents=True, exist_ok=True)
+    path = REPLIES_DIR / f"{day}.json"
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(entries, list):
+            entries = []
+    except (OSError, ValueError):
+        entries = []
+    entries.append(entry)
+    try:
+        path.write_text(json.dumps(entries[-50:], ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+    return {"ok": True, "day": day, "question": question, "answer": answer, "at": entry["at"], "error": ""}
 
 
 # -------------------------------------------------------------------- server
@@ -1115,6 +1483,16 @@ class Handler(BaseHTTPRequestHandler):
                 with run_guard():
                     data = summarize_day(day, cfg, collect_first=collect_first)
                 self._json(200, {"ok": True, "daily": data})
+            elif url.path == "/weekly":
+                days = int(body.get("days", 7)) if isinstance(body, dict) else 7
+                with run_guard():
+                    report = weekly_review(cfg, days)
+                self._json(200, {"ok": True, "report": report})
+            elif url.path == "/ask":
+                question = str(body.get("question") or "") if isinstance(body, dict) else ""
+                day = body.get("date") if isinstance(body, dict) else None
+                result = ask_today(cfg, question, day)
+                self._json(200, result)
             else:
                 self._json(404, {"error": "没有这个接口"})
         except Exception as exc:  # noqa: BLE001
@@ -1198,6 +1576,10 @@ def main() -> int:
     p_sum.add_argument("--date")
     p_sum.add_argument("--no-collect", action="store_true")
     p_sum.add_argument("--force", action="store_true")
+    p_week = sub.add_parser("weekly", help="生成周报/月报（按最近 N 天聚合）")
+    p_week.add_argument("--days", type=int, default=7)
+    p_ask = sub.add_parser("ask", help="基于今天的日报回答问题（从标准输入读 JSON）")
+    p_ask.add_argument("--date")
     p_srv = sub.add_parser("serve", help="只启动 HTTP 服务")
     p_srv.add_argument("--port", type=int, default=8790)
     p_dae = sub.add_parser("daemon", help="后台服务 + 每日 12 点定时")
@@ -1223,6 +1605,19 @@ def main() -> int:
         with run_guard():
             data = summarize_day(args.date, cfg, collect_first=not args.no_collect)
             print(json.dumps(data, ensure_ascii=False, indent=2))
+    elif args.command == "weekly":
+        with run_guard():
+            report = weekly_review(cfg, args.days)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    elif args.command == "ask":
+        try:
+            payload = json.loads(sys.stdin.read() or "{}")
+            question = payload.get("question") if isinstance(payload, dict) else ""
+            result = ask_today(cfg, str(question or ""), args.date)
+            print(json.dumps(result, ensure_ascii=False))
+        except Exception as exc:  # noqa: BLE001
+            print(str(exc), file=sys.stderr)
+            return 1
     elif args.command == "serve":
         run_server(args.port)
     elif args.command == "daemon":

@@ -126,9 +126,336 @@ function readStatus() {
   }
 }
 
+// ------------------------------------------------------- actions / review
+const ACTIONS_PATH = path.join(BASE_DIR, 'actions.json')
+const REVIEW_DAYS = 7
+const REVIEW_LIMIT = 3
+const REVIEW_SECTION_KEYS = new Set(['actions', 'later'])
+const SOURCE_NAMES = {
+  dsh: 'DSH Go',
+  dedao: '得到大脑',
+  deepseek: 'DeepSeek',
+  grok: 'Grok',
+  douyin: '抖音',
+  manual: '手动',
+}
+const detailSelections = new Map()
+
+function sourceName(id) {
+  return SOURCE_NAMES[id] || String(id || '未知来源')
+}
+
+function sha1short(value, len = 16) {
+  return crypto.createHash('sha1').update(String(value ?? '')).digest('hex').slice(0, len)
+}
+
+function readActions() {
+  try {
+    const data = JSON.parse(fs.readFileSync(ACTIONS_PATH, 'utf8'))
+    if (data && typeof data === 'object' && data.items && typeof data.items === 'object') return data
+  } catch {
+    // 还没有状态文件
+  }
+  return { version: 1, items: {} }
+}
+
+function writeActions(data) {
+  try {
+    fs.mkdirSync(BASE_DIR, { recursive: true })
+    const tmp = `${ACTIONS_PATH}.tmp`
+    fs.writeFileSync(tmp, `${JSON.stringify(data, null, 1)}\n`, 'utf8')
+    fs.renameSync(tmp, ACTIONS_PATH)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function stateLabel(state) {
+  if (!state || !state.status || state.status === 'open') {
+    return state?.pinned ? '已置顶' : '未处理'
+  }
+  if (state.status === 'done') return '已完成'
+  if (state.status === 'dismissed') return '已标记误识别'
+  if (state.status === 'snoozed') {
+    const when = Date.parse(state.snoozeUntil || '')
+    if (Number.isFinite(when)) {
+      const label = new Intl.DateTimeFormat('zh-CN', {
+        timeZone: TZ,
+        month: '2-digit',
+        day: '2-digit',
+      }).format(new Date(when))
+      return `已推迟到 ${label}`
+    }
+    return '已推迟'
+  }
+  return String(state.status)
+}
+
+function resolveOrigins(daily, origin) {
+  if (!Array.isArray(origin)) return []
+  const items = Array.isArray(daily?.items) ? daily.items : []
+  const out = []
+  for (const n of origin) {
+    const it = items[Number(n) - 1]
+    if (!it) continue
+    out.push({
+      id: String(it.id || ''),
+      title: String(it.title || ''),
+      source: String(it.source || ''),
+      url: String(it.url || ''),
+      createdAt: String(it.createdAt || ''),
+    })
+  }
+  return out
+}
+
+function sectionEntryKey(daily, section, item) {
+  const origins = resolveOrigins(daily, item.origin)
+  const ids = [...new Set(origins.map((o) => o.id).filter(Boolean))].sort().join(',')
+  const basis = ids || `${section.key}|${String(item.title || '').trim()}`
+  return `sec:${section.key}:${sha1short(basis)}`
+}
+
+function entriesFromDaily(daily) {
+  const day = String(daily?.date || '')
+  const out = []
+  for (const section of Array.isArray(daily?.sections) ? daily.sections : []) {
+    for (const item of Array.isArray(section.items) ? section.items : []) {
+      if (!item || typeof item !== 'object') continue
+      out.push({
+        key: sectionEntryKey(daily, section, item),
+        kind: 'section',
+        sectionKey: String(section.key || ''),
+        sectionTitle: String(section.title || ''),
+        day,
+        title: String(item.title || ''),
+        summary: String(item.summary || ''),
+        action: String(item.action || ''),
+        origins: resolveOrigins(daily, item.origin),
+      })
+    }
+  }
+  for (const todo of Array.isArray(daily?.todos) ? daily.todos : []) {
+    const text = String(todo || '').trim()
+    if (!text) continue
+    out.push({
+      key: `todo:${sha1short(text)}`,
+      kind: 'todo',
+      sectionKey: 'todos',
+      sectionTitle: '待办',
+      day,
+      title: text,
+      summary: '',
+      action: '',
+      origins: [],
+    })
+  }
+  const learning = daily?.learning && typeof daily.learning === 'object' ? daily.learning : {}
+  for (const cand of Array.isArray(learning.candidates) ? learning.candidates : []) {
+    if (!cand || !cand.title) continue
+    out.push({
+      key: `cand:${sha1short(String(cand.title).trim())}`,
+      kind: 'candidate',
+      sectionKey: 'learning',
+      sectionTitle: '学习候选',
+      day,
+      title: String(cand.title),
+      summary: String(cand.goal || ''),
+      action: String(cand.why || ''),
+      origins: resolveOrigins(daily, cand.origin),
+    })
+  }
+  return out
+}
+
+function recentReportDays(days = REVIEW_DAYS) {
+  let names = []
+  try {
+    names = fs.readdirSync(DAILY_DIR)
+  } catch {
+    return []
+  }
+  const out = []
+  for (const name of names) {
+    const m = /^(\d{4}-\d{2}-\d{2})\.json$/.exec(name)
+    if (m && m[1] <= today()) out.push(m[1])
+  }
+  out.sort()
+  return out.slice(-days)
+}
+
+function entryIndex(days = REVIEW_DAYS) {
+  const inbox = new Map(readInbox().map((it) => [String(it.id), it]))
+  const byKey = new Map()
+  for (const day of recentReportDays(days)) {
+    const daily = readDaily(day)
+    if (!daily) continue
+    for (const entry of entriesFromDaily(daily)) {
+      const existing = byKey.get(entry.key)
+      if (!existing) {
+        byKey.set(entry.key, { ...entry, firstDay: entry.day, latestDay: entry.day })
+      } else {
+        if (entry.day < existing.firstDay) existing.firstDay = entry.day
+        if (entry.day >= existing.latestDay) {
+          existing.latestDay = entry.day
+          existing.title = entry.title
+          existing.summary = entry.summary
+          existing.action = entry.action
+          existing.origins = entry.origins
+          existing.kind = entry.kind
+          existing.sectionKey = entry.sectionKey
+          existing.sectionTitle = entry.sectionTitle
+        }
+      }
+    }
+  }
+  for (const entry of byKey.values()) entry.inbox = inbox
+  return { byKey, inbox }
+}
+
+function isReviewable(entry) {
+  if (!entry) return false
+  if (entry.kind === 'todo' || entry.kind === 'candidate') return true
+  return entry.kind === 'section' && REVIEW_SECTION_KEYS.has(entry.sectionKey)
+}
+
+function ageInDays(day) {
+  const start = Date.parse(`${day}T00:00:00+08:00`)
+  const now = Date.parse(`${today()}T00:00:00+08:00`)
+  if (!Number.isFinite(start) || !Number.isFinite(now)) return 0
+  return Math.max(0, Math.round((now - start) / 86400000))
+}
+
+function reviewQueue() {
+  const { byKey } = entryIndex()
+  const states = readActions().items || {}
+  const now = Date.now()
+  const rows = []
+  for (const entry of byKey.values()) {
+    if (!isReviewable(entry)) continue
+    const state = states[entry.key] || {}
+    if (state.status === 'done' || state.status === 'dismissed') continue
+    const pinned = Boolean(state.pinned)
+    let reason = ''
+    if (state.status === 'snoozed') {
+      const when = Date.parse(state.snoozeUntil || '')
+      if (Number.isFinite(when) && when > now) continue
+      reason = '推迟到期'
+    } else if (!pinned) {
+      const age = ageInDays(entry.firstDay)
+      reason = age > 0 ? `已放 ${age} 天` : '今天新增'
+    }
+    if (pinned) reason = '置顶'
+    rows.push({ entry, state, reason, pinned })
+  }
+  rows.sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+    const aDue = a.state.status === 'snoozed' ? 1 : 0
+    const bDue = b.state.status === 'snoozed' ? 1 : 0
+    if (aDue !== bDue) return bDue - aDue
+    if (a.entry.firstDay !== b.entry.firstDay) return a.entry.firstDay < b.entry.firstDay ? -1 : 1
+    return a.entry.key < b.entry.key ? -1 : a.entry.key > b.entry.key ? 1 : 0
+  })
+  return rows.slice(0, REVIEW_LIMIT)
+}
+
+function findEntry(key) {
+  if (!key) return null
+  const { byKey, inbox } = entryIndex()
+  const found = byKey.get(key)
+  if (found) return { ...found, inbox }
+  const state = (readActions().items || {})[key]
+  if (!state) return null
+  return {
+    key,
+    kind: state.kind || 'section',
+    sectionKey: state.sectionKey || '',
+    sectionTitle: state.kind === 'todo' ? '待办' : state.kind === 'candidate' ? '学习候选' : '记录',
+    day: state.day || '',
+    latestDay: state.day || '',
+    title: state.title || '已归档条目',
+    summary: state.summary || '',
+    action: '',
+    origins: [],
+    inbox,
+  }
+}
+
+function detailKeyOf(scope) {
+  return scope?.sessionId || '__global__'
+}
+
+function getDetailKey(scope) {
+  return detailSelections.get(detailKeyOf(scope)) || ''
+}
+
+function setDetailKey(scope, key) {
+  if (key) detailSelections.set(detailKeyOf(scope), key)
+  else detailSelections.delete(detailKeyOf(scope))
+}
+
+function itemLabelOf(entry) {
+  if (!entry) return '记录'
+  if (entry.kind === 'todo') return '待办'
+  if (entry.kind === 'candidate') return '学习候选'
+  return entry.sectionTitle || '记录'
+}
+
+function formatWeeklyReport(report) {
+  if (!report || typeof report !== 'object') return ''
+  const label = Number(report.days) >= 30 ? '月报' : '周报'
+  const from = String(report.window?.from || '').slice(0, 10)
+  const to = String(report.window?.to || '').slice(0, 10)
+  const parts = [`${label}（${from} → ${to}，${report.itemCount ?? 0} 条）`]
+  if (report.summary) parts.push(report.summary)
+  if (Array.isArray(report.patterns) && report.patterns.length) parts.push(`反复出现：${report.patterns.join('；')}`)
+  if (Array.isArray(report.progress) && report.progress.length) parts.push(`进展：${report.progress.join('；')}`)
+  if (Array.isArray(report.themes) && report.themes.length) {
+    parts.push(`主题：${report.themes.map((t) => `${t.theme}${t.summary ? `（${t.summary}）` : ''}`).join('；')}`)
+  }
+  if (Array.isArray(report.next) && report.next.length) parts.push(`下一步：${report.next.join('；')}`)
+  if (report.error) parts.push(`注意：${report.error}`)
+  return parts.join('\n').slice(0, 2600)
+}
+
+function latestWeeklyText(days) {
+  try {
+    const dir = path.join(BASE_DIR, 'weekly')
+    const pattern = new RegExp(`^\\d{4}-\\d{2}-\\d{2}-${days}d\\.json$`)
+    const files = fs.readdirSync(dir).filter((name) => pattern.test(name)).sort()
+    if (!files.length) return ''
+    const report = JSON.parse(fs.readFileSync(path.join(dir, files[files.length - 1]), 'utf8'))
+    return formatWeeklyReport(report)
+  } catch {
+    return ''
+  }
+}
+
+function todayAskText(day) {
+  try {
+    const entries = JSON.parse(fs.readFileSync(path.join(BASE_DIR, 'replies', `${day}.json`), 'utf8'))
+    if (!Array.isArray(entries) || !entries.length) return ''
+    const last = entries[entries.length - 1]
+    if (!last || !last.answer) return ''
+    return `问：${last.question}\n答：${String(last.answer).slice(0, 1600)}`
+  } catch {
+    return ''
+  }
+}
+
 function dailyData() {
   const day = today()
   const daily = readDaily(day)
+  const states = readActions().items || {}
+  const queue = reviewQueue()
+  const reviewRows = queue.map(({ entry, reason, pinned }) => ({
+    title: `${pinned ? '📌 ' : ''}${entry.sectionTitle ? `【${entry.sectionTitle}】` : ''}${entry.title}`,
+    subtitle: [reason, entry.summary || entry.action].filter(Boolean).join(' · ').slice(0, 140),
+    icon: pinned ? 'pin' : entry.kind === 'candidate' ? 'video' : 'todo',
+    action: { id: 'open_detail', args: { key: entry.key } },
+  }))
+  const reviewNote = reviewRows.length ? '今天顺手回顾这几条（最多 3 条）：' : '今天没有需要回顾的。'
   if (!daily) {
     return {
       itemCount: '—',
@@ -136,6 +463,19 @@ function dailyData() {
       rowsNote: '',
       rows: [],
       updatedAt: '',
+      reviewNote,
+      reviewRows,
+      todoNote: '今日待办',
+      todoRows: [],
+      rowsHeading: '今日记录',
+      learningNote: '今日学习',
+      learningRows: [],
+      candidateNote: '可学的主题（先生成今日总结后显示）',
+      candidateRows: [],
+      askQuestion: '',
+      askAnswer: todayAskText(day) || '在下面的输入框问今天的记录，回答会显示在这里并保存。',
+      weeklyText: latestWeeklyText(7),
+      monthlyText: latestWeeklyText(30),
     }
   }
   const rows = []
@@ -144,6 +484,7 @@ function dailyData() {
       rows.push({
         title: `【${section.title}】${item.title}`,
         subtitle: item.action ? `${item.summary} · 下一步：${item.action}` : item.summary,
+        action: { id: 'open_detail', args: { key: sectionEntryKey(daily, section, item) } },
       })
       if (rows.length >= 40) break
     }
@@ -151,37 +492,116 @@ function dailyData() {
   }
   const extra = []
   if (daily.highlights?.length) extra.push(`亮点：${daily.highlights.join('；')}`)
-  if (daily.todos?.length) extra.push(`待办：${daily.todos.join('；')}`)
-  return {
-    itemCount: `${daily.itemCount ?? 0} 条`,
-    summary: daily.summary || '（模型没有给出总结）',
-    rowsNote: extra.join('\n') || (daily.error ? `注意：${daily.error}` : ''),
-    rows,
-    updatedAt: `生成于 ${formatTime(daily.generatedAt)}`,
+  if (daily.error) extra.push(`注意：${daily.error}`)
+  const todoRows = []
+  for (const todo of (Array.isArray(daily.todos) ? daily.todos : []).slice(0, 10)) {
+    const text = String(todo || '').trim()
+    if (!text) continue
+    const key = `todo:${sha1short(text)}`
+    todoRows.push({
+      title: text,
+      subtitle: stateLabel(states[key]),
+      icon: 'todo',
+      action: { id: 'open_detail', args: { key } },
+    })
   }
-}
-
-function inboxData() {
-  const items = readInbox()
-  const rows = []
-  const sourceNames = {
-    dsh: 'DSH Go',
-    dedao: '得到大脑',
-    deepseek: 'DeepSeek',
-    grok: 'Grok',
-    douyin: '抖音',
-    manual: '手动',
+  const learning = daily.learning && typeof daily.learning === 'object' ? daily.learning : {}
+  const nextRows = Array.isArray(learning.next) ? learning.next : []
+  const learningRows = []
+  for (const row of nextRows.slice(0, 6)) {
+    if (!row || !row.topic) continue
+    if (row.next) {
+      learningRows.push({
+        title: `《${row.topic}》${row.next}`,
+        subtitle: `已确认 ${row.done ?? 0}/${row.total ?? 0} · 视频优先，点一下继续学`,
+        icon: 'school',
+        action: { id: 'study_next', args: { topic: String(row.topic), node: String(row.next) } },
+      })
+    } else {
+      learningRows.push({
+        title: `《${row.topic}》已学完`,
+        subtitle: `已确认 ${row.done ?? 0}/${row.total ?? 0}`,
+        icon: 'check',
+        tone: 'good',
+      })
+    }
   }
-  for (const item of items.slice(-40).reverse()) {
-    const source = sourceNames[item.source] || item.source
-    rows.push({
-      title: item.title || '未命名记录',
-      subtitle: `${source} · ${formatTime(item.createdAt)}`,
+  if (!learningRows.length) {
+    learningRows.push({
+      title: '学习空间还没有课程或计划',
+      subtitle: '在下面的「可学的主题」点一个，或去对话里开一门课',
+      icon: 'school',
+    })
+  }
+  const candidates = Array.isArray(learning.candidates) ? learning.candidates : []
+  const candidateRows = []
+  for (const cand of candidates.slice(0, 3)) {
+    if (!cand || !cand.title) continue
+    const parts = []
+    if (cand.goal) parts.push(String(cand.goal))
+    if (cand.why) parts.push(`为什么：${cand.why}`)
+    candidateRows.push({
+      title: String(cand.title),
+      subtitle: parts.join(' · ') || '点开看详情，可制定计划或先放着',
+      icon: 'video',
+      action: {
+        id: 'open_detail',
+        args: { key: `cand:${sha1short(String(cand.title).trim())}` },
+      },
+    })
+  }
+  if (!candidateRows.length) {
+    candidateRows.push({
+      title: '今天没有推荐的学习主题',
+      subtitle: '想学什么可以随时直接和我说',
+      icon: 'lightbulb',
     })
   }
   return {
-    total: `${items.length} 条`,
+    itemCount: `${daily.itemCount ?? 0} 条`,
+    summary: daily.summary || '（模型没有给出总结）',
+    rowsNote: extra.join('\n'),
     rows,
+    updatedAt: `生成于 ${formatTime(daily.generatedAt)}`,
+    reviewNote,
+    reviewRows,
+    todoNote: todoRows.length ? '今日待办（点开可完成/推迟）' : '今日待办：今天没有',
+    todoRows,
+    rowsHeading: '今日记录（点开看详情与来源）',
+    learningNote: '今日学习（来自学习空间）',
+    learningRows,
+    candidateNote: '可学的主题（点开看详情；制定计划仍由对话确认）',
+    candidateRows,
+    askQuestion: '',
+    askAnswer: todayAskText(day) || '在下面的输入框问今天的记录，回答会显示在这里并保存。',
+    weeklyText: latestWeeklyText(7),
+    monthlyText: latestWeeklyText(30),
+  }
+}
+
+function inboxRow(item) {
+  const snippet = String(item.text || '').replace(/\s+/g, ' ').trim().slice(0, 60)
+  return {
+    title: item.title || '未命名记录',
+    subtitle: `${sourceName(item.source)} · ${formatTime(item.createdAt)}${snippet ? ` · ${snippet}` : ''}`,
+    action: { id: 'open_item', args: { id: String(item.id) } },
+  }
+}
+
+function inboxData(scope) {
+  const items = readInbox()
+  const query = inboxQueryOf(scope)
+  const matched = query ? searchInboxItems(items, query) : null
+  const list = matched ? matched.slice(0, 20) : items.slice(-40).reverse()
+  return {
+    total: matched ? `${matched.length} / ${items.length} 条` : `${items.length} 条`,
+    query,
+    note: matched
+      ? matched.length
+        ? `找到 ${matched.length} 条，点开看全文（最多显示 20 条）`
+        : '没有匹配的记录，换个关键词试试'
+      : '点开任何一条可以看全文和来源链接；搜索支持标题、正文、标签、来源。',
+    rows: list.map(inboxRow),
   }
 }
 
@@ -610,7 +1030,280 @@ function editView(caps) {
   return { v: 2, type: 'stack', title: editState.isNew ? '添加软件' : '编辑软件', children }
 }
 
-function runPython(args, timeoutMs = 55_000) {
+function dailyPanelView(scope, caps) {
+  const zh = !String(caps?.locale || '').startsWith('en')
+  const key = getDetailKey(scope)
+  if (key) return detailPanelView(key, zh)
+  return {
+    v: 2,
+    type: 'stack',
+    title: zh ? '今日大脑' : "Today's mind",
+    children: [
+      { type: 'metric', label: zh ? '今日记录' : 'Items', value: { $: 'data.itemCount' } },
+      { type: 'text', text: { $: 'data.summary' } },
+      { type: 'text', text: { $: 'data.rowsNote' }, tone: 'muted' },
+      { type: 'text', text: { $: 'data.reviewNote' }, tone: 'muted' },
+      { type: 'list', items: { $: 'data.reviewRows' } },
+      { type: 'text', text: { $: 'data.todoNote' }, tone: 'muted' },
+      { type: 'list', items: { $: 'data.todoRows' } },
+      { type: 'text', text: { $: 'data.learningNote' }, tone: 'muted' },
+      { type: 'list', items: { $: 'data.learningRows' } },
+      { type: 'text', text: { $: 'data.candidateNote' }, tone: 'muted' },
+      { type: 'list', items: { $: 'data.candidateRows' } },
+      { type: 'text', text: { $: 'data.rowsHeading' }, tone: 'muted' },
+      { type: 'list', items: { $: 'data.rows' } },
+      {
+        type: 'form',
+        submit: 'ask',
+        submitLabel: zh ? '问一下' : 'Ask',
+        children: [
+          {
+            type: 'textField',
+            label: zh ? '关于今天的记录，想问什么？' : 'Ask about today',
+            bind: 'data.askQuestion',
+          },
+        ],
+      },
+      { type: 'text', text: { $: 'data.askAnswer' } },
+      { type: 'text', text: { $: 'data.weeklyText' } },
+      { type: 'text', text: { $: 'data.monthlyText' } },
+      { type: 'text', text: { $: 'data.updatedAt' }, tone: 'muted' },
+      {
+        type: 'actions',
+        items: [
+          { label: zh ? '立即总结' : 'Summarize', action: 'summarize', style: 'primary' },
+          { label: zh ? '生成周报' : 'Weekly', action: 'weekly' },
+          { label: zh ? '生成月报' : 'Monthly', action: 'monthly' },
+          { label: zh ? '刷新' : 'Refresh', action: 'refresh' },
+        ],
+      },
+    ],
+  }
+}
+
+function detailPanelView(key, zh) {
+  const entry = findEntry(key)
+  if (!entry) {
+    return {
+      v: 2,
+      type: 'stack',
+      title: zh ? '条目' : 'Item',
+      children: [
+        {
+          type: 'callout',
+          text: zh ? '这条记录已经不在最近 7 天的日报里。' : 'This item is no longer in the last 7 days of reports.',
+          tone: 'info',
+        },
+        { type: 'actions', items: [{ label: zh ? '返回' : 'Back', action: 'close_detail' }] },
+      ],
+    }
+  }
+  const state = (readActions().items || {})[key] || {}
+  const children = [
+    { type: 'text', text: `${entry.latestDay || entry.day || ''} · ${itemLabelOf(entry)}`, tone: 'muted' },
+    { type: 'text', text: entry.title || '', style: { size: 'title', weight: 'bold' } },
+  ]
+  if (entry.summary) children.push({ type: 'text', text: entry.summary })
+  if (entry.action) children.push({ type: 'text', text: `下一步：${entry.action}`, tone: 'muted' })
+  children.push({
+    type: 'callout',
+    text: `当前状态：${stateLabel(state)}${state.pinned ? ' · 置顶今日焦点' : ''}`,
+    tone: state.status === 'done' ? 'good' : state.status === 'dismissed' ? 'warn' : 'info',
+  })
+  const origins = Array.isArray(entry.origins) ? entry.origins : []
+  if (origins.length) {
+    children.push({ type: 'text', text: `依据来源 ${origins.length} 条（点开看原文）`, tone: 'muted' })
+    const rows = []
+    for (const o of origins.slice(0, 5)) {
+      const input = entry.inbox?.get?.(o.id)
+      const text = String(input?.text || '').replace(/\s+/g, ' ').trim()
+      const snippet = text.length > 200 ? `${text.slice(0, 200)}…` : text
+      const subtitle = `${sourceName(o.source || input?.source)} · ${formatTime(o.createdAt || input?.createdAt)}${snippet ? ` · ${snippet}` : ''}`
+      const row = { title: String(o.title || input?.title || '原始记录'), subtitle }
+      if (o.id) row.action = { id: 'open_source_item', args: { id: o.id } }
+      rows.push(row)
+    }
+    children.push({ type: 'list', items: rows })
+  }
+  children.push({
+    type: 'actions',
+    items: [
+      { label: zh ? '完成' : 'Done', action: 'mark_done', style: 'primary' },
+      { label: zh ? '推迟3天' : 'Snooze 3d', action: 'snooze_3' },
+      { label: zh ? '推迟一周' : 'Snooze 7d', action: 'snooze_7' },
+      { label: state.pinned ? (zh ? '取消置顶' : 'Unpin') : (zh ? '置顶' : 'Pin'), action: 'toggle_pin' },
+    ],
+  })
+  children.push({
+    type: 'actions',
+    items: [
+      { label: zh ? '误识别' : 'Dismiss', action: 'dismiss_item' },
+      { label: zh ? '撤销' : 'Undo', action: 'undo_action' },
+      { label: zh ? '返回' : 'Back', action: 'close_detail' },
+    ],
+  })
+  if (entry.kind === 'candidate') {
+    children.push({
+      type: 'actions',
+      items: [{ label: zh ? '制定学习计划' : 'Make study plan', action: 'plan_candidate' }],
+    })
+  }
+  return { v: 2, type: 'stack', title: zh ? '条目详情' : 'Item detail', children }
+}
+
+function applyDetailAction(scope, patch, toast) {
+  const key = getDetailKey(scope)
+  if (!key) return { toast: '先打开一个条目' }
+  const state = readActions()
+  const cur = state.items[key] || { status: 'open', pinned: false }
+  const prev = { status: cur.status || 'open', pinned: Boolean(cur.pinned) }
+  if (cur.snoozeUntil) prev.snoozeUntil = cur.snoozeUntil
+  const entry = findEntry(key)
+  const next = { ...cur, ...patch, updatedAt: nowIso(), prev }
+  if (!('status' in patch)) next.status = cur.status || 'open'
+  if (entry) {
+    next.kind = entry.kind
+    next.day = entry.latestDay || entry.day || today()
+    next.title = String(entry.title || '').slice(0, 160)
+    next.sectionKey = entry.sectionKey || ''
+    next.summary = String(entry.summary || '').slice(0, 240)
+  }
+  state.items[key] = next
+  if (!writeActions(state)) return { toast: '保存失败，检查存储目录' }
+  return [
+    { type: 'patch', id: 'mind-daily', data: dailyData() },
+    { type: 'refresh', id: 'mind-daily' },
+    { toast },
+  ]
+}
+
+// ------------------------------------------------------------ inbox search
+const inboxQueries = new Map()
+const inboxSelections = new Map()
+
+function inboxQueryOf(scope) {
+  return inboxQueries.get(detailKeyOf(scope)) || ''
+}
+
+function setInboxQuery(scope, value) {
+  const key = detailKeyOf(scope)
+  const text = String(value || '').trim()
+  if (text) inboxQueries.set(key, text)
+  else inboxQueries.delete(key)
+}
+
+function inboxSelectionOf(scope) {
+  return inboxSelections.get(detailKeyOf(scope)) || ''
+}
+
+function setInboxSelection(scope, id) {
+  const key = detailKeyOf(scope)
+  if (id) inboxSelections.set(key, String(id))
+  else inboxSelections.delete(key)
+}
+
+function findInboxItem(id) {
+  if (id === undefined || id === null) return null
+  return readInbox().find((it) => String(it.id) === String(id)) || null
+}
+
+function searchInboxItems(items, query) {
+  const tokens = String(query || '').toLowerCase().split(/\s+/).filter(Boolean)
+  if (!tokens.length) return []
+  return items
+    .filter((it) => {
+      const hay = [it.title, it.text, it.source, sourceName(it.source), ...(Array.isArray(it.tags) ? it.tags : [])]
+        .join(' ')
+        .toLowerCase()
+      return tokens.every((token) => hay.includes(token))
+    })
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+}
+
+function inboxRefreshEffects(scope) {
+  return [
+    { type: 'patch', id: 'mind-inbox', data: inboxData(scope) },
+    { type: 'refresh', id: 'mind-inbox' },
+  ]
+}
+
+function inboxPanelView(scope, caps) {
+  const zh = !String(caps?.locale || '').startsWith('en')
+  const id = inboxSelectionOf(scope)
+  if (id) {
+    const item = findInboxItem(id)
+    if (!item) {
+      return {
+        v: 2,
+        type: 'stack',
+        title: zh ? '原文' : 'Original',
+        children: [
+          {
+            type: 'callout',
+            text: zh ? '这条记录已经不在收件库里了。' : 'This record is no longer in the inbox.',
+            tone: 'info',
+          },
+          { type: 'actions', items: [{ label: zh ? '返回' : 'Back', action: 'back_inbox' }] },
+        ],
+      }
+    }
+    const text = String(item.text || '')
+    const shown = text.length > 4000 ? `${text.slice(0, 4000)}…` : text
+    const children = [
+      {
+        type: 'text',
+        text: `${sourceName(item.source)} · ${formatTime(item.createdAt)}${item.kind ? ` · ${item.kind}` : ''}`,
+        tone: 'muted',
+      },
+      { type: 'text', text: item.title || (zh ? '未命名记录' : 'Untitled'), style: { size: 'title', weight: 'bold' } },
+      { type: 'text', text: shown || (zh ? '（没有正文）' : '(no text)') },
+    ]
+    if (item.url) children.push({ type: 'text', text: `链接：${item.url}`, tone: 'muted' })
+    if (Array.isArray(item.tags) && item.tags.length) {
+      children.push({ type: 'text', text: `标签：${item.tags.join('、')}`, tone: 'muted' })
+    }
+    children.push({
+      type: 'actions',
+      items: [
+        { label: zh ? '复制全文' : 'Copy text', action: 'copy_item' },
+        { label: zh ? '返回' : 'Back', action: 'back_inbox' },
+      ],
+    })
+    return { v: 2, type: 'stack', title: zh ? '原文' : 'Original', children }
+  }
+  return {
+    v: 2,
+    type: 'stack',
+    title: zh ? '收件箱' : 'Inbox',
+    children: [
+      { type: 'metric', label: zh ? '累计记录' : 'Total', value: { $: 'data.total' } },
+      {
+        type: 'form',
+        submit: 'search',
+        submitLabel: zh ? '搜索' : 'Search',
+        children: [
+          {
+            type: 'textField',
+            label: zh ? '搜索标题、正文、标签或来源' : 'Search title, text, tags or source',
+            bind: 'data.query',
+          },
+        ],
+      },
+      { type: 'text', text: { $: 'data.note' }, tone: 'muted' },
+      { type: 'list', items: { $: 'data.rows' } },
+      {
+        type: 'actions',
+        items: [
+          { label: zh ? '立即采集' : 'Collect', action: 'collect', style: 'primary' },
+          { label: zh ? '刷新' : 'Refresh', action: 'refresh' },
+          { label: zh ? '清除搜索' : 'Clear search', action: 'clear_search' },
+        ],
+      },
+    ],
+  }
+}
+
+function runPython(args, timeoutMs = 55_000, input) {
   return new Promise((resolve, reject) => {
     let out = ''
     let err = ''
@@ -638,6 +1331,15 @@ function runPython(args, timeoutMs = 55_000) {
       clearTimeout(timer)
       reject(e)
     })
+    if (input !== undefined) {
+      try {
+        child.stdin.on('error', () => {})
+        child.stdin.write(typeof input === 'string' ? input : JSON.stringify(input))
+        child.stdin.end()
+      } catch {
+        // 后台可能很快退出，忽略写入错误
+      }
+    }
     child.on('close', (code) => {
       if (done) return
       done = true
@@ -718,7 +1420,19 @@ export function apply(ctx) {
             }).format(new Date(t))
             return localDate === day
           }).length
-          emit(zh ? { text: `今日大脑：${count} 条`, icon: 'lightbulb' } : { text: `Mind today: ${count}`, icon: 'lightbulb' })
+          let review = 0
+          try {
+            review = reviewQueue().length
+          } catch {
+            review = 0
+          }
+          const base = zh ? `今日大脑：${count} 条` : `Mind today: ${count}`
+          const text = review
+            ? zh
+              ? `${base} · ${review} 回顾`
+              : `${base} · ${review} review`
+            : base
+          emit({ text: text.slice(0, 24), icon: 'lightbulb' })
         } catch {
           emit({ text: zh ? '今日大脑' : 'Daily mind', icon: 'lightbulb' })
         }
@@ -735,27 +1449,7 @@ export function apply(ctx) {
 
     // 今日总结面板
     ctx.dshGo.panel('mind-daily', {
-      view: (scope, caps) => {
-        const zh = !String(caps?.locale || '').startsWith('en')
-        return {
-          type: 'stack',
-          title: zh ? '今日大脑' : "Today's mind",
-          children: [
-            { type: 'metric', label: zh ? '今日记录' : 'Items', value: { $: 'data.itemCount' } },
-            { type: 'text', text: { $: 'data.summary' } },
-            { type: 'text', text: { $: 'data.rowsNote' }, tone: 'muted' },
-            { type: 'list', items: { $: 'data.rows' } },
-            { type: 'text', text: { $: 'data.updatedAt' }, tone: 'muted' },
-            {
-              type: 'actions',
-              items: [
-                { label: zh ? '立即总结' : 'Summarize', action: 'summarize', style: 'primary' },
-                { label: zh ? '刷新' : 'Refresh', action: 'refresh' },
-              ],
-            },
-          ],
-        }
-      },
+      view: (scope, caps) => dailyPanelView(scope, caps),
       data: (scope, emit) => {
         emit(dailyData())
         return () => {}
@@ -772,32 +1466,148 @@ export function apply(ctx) {
             }
           },
         }),
-        refresh: () => ({ type: 'refresh', id: 'mind-daily' }),
+        refresh: () => [
+          { type: 'patch', id: 'mind-daily', data: dailyData() },
+          { type: 'refresh', id: 'mind-daily' },
+        ],
+        weekly: () => ({
+          pending: { label: '正在生成周报', timeoutMs: 60_000 },
+          result: async () => {
+            try {
+              await runPython(['weekly', '--days', '7'], 50_000)
+              return { type: 'patch', id: 'mind-daily', data: dailyData(), toast: '周报已生成' }
+            } catch (err) {
+              return { toast: `周报生成失败：${String(err?.message || err).slice(0, 24)}` }
+            }
+          },
+        }),
+        monthly: () => ({
+          pending: { label: '正在生成月报', timeoutMs: 60_000 },
+          result: async () => {
+            try {
+              await runPython(['weekly', '--days', '30'], 50_000)
+              return { type: 'patch', id: 'mind-daily', data: dailyData(), toast: '月报已生成' }
+            } catch (err) {
+              return { toast: `月报生成失败：${String(err?.message || err).slice(0, 24)}` }
+            }
+          },
+        }),
+        ask: (scope, event) => {
+          const question = String(formValues(event).askQuestion || '').trim()
+          if (!question) return { toast: '先写一个问题' }
+          return {
+            pending: { label: '正在查今天的记录', timeoutMs: 45_000 },
+            result: async () => {
+              try {
+                const out = await runPython(['ask'], 40_000, { question })
+                let data = null
+                try {
+                  data = JSON.parse(String(out || '').trim())
+                } catch {
+                  data = null
+                }
+                if (data && data.ok === false) {
+                  return { toast: `没答上：${String(data.error || '模型没有返回').slice(0, 26)}` }
+                }
+                return { type: 'patch', id: 'mind-daily', data: dailyData(), toast: '已回答' }
+              } catch (err) {
+                return { toast: `提问失败：${String(err?.message || err).slice(0, 24)}` }
+              }
+            },
+          }
+        },
+        open_detail: (scope, event) => {
+          const key = String(eventArgs(event).key || '')
+          if (!key) return { toast: '没有找到条目' }
+          setDetailKey(scope, key)
+          return { type: 'refresh', id: 'mind-daily' }
+        },
+        close_detail: (scope) => {
+          setDetailKey(scope, '')
+          return { type: 'refresh', id: 'mind-daily' }
+        },
+        open_source_item: (scope, event) => {
+          const id = String(eventArgs(event).id || '')
+          if (!id || !findInboxItem(id)) return { toast: '这条原始记录已经不在收件库里' }
+          setInboxSelection(scope, id)
+          return { open: 'panel:mind-inbox' }
+        },
+        mark_done: (scope) => applyDetailAction(scope, { status: 'done', pinned: false }, '已完成'),
+        snooze_3: (scope) =>
+          applyDetailAction(
+            scope,
+            { status: 'snoozed', pinned: false, snoozeUntil: new Date(Date.now() + 3 * 86400000).toISOString() },
+            '已推迟 3 天',
+          ),
+        snooze_7: (scope) =>
+          applyDetailAction(
+            scope,
+            { status: 'snoozed', pinned: false, snoozeUntil: new Date(Date.now() + 7 * 86400000).toISOString() },
+            '已推迟一周',
+          ),
+        toggle_pin: (scope) => {
+          const key = getDetailKey(scope)
+          if (!key) return { toast: '先打开一个条目' }
+          const state = readActions().items?.[key] || {}
+          return applyDetailAction(
+            scope,
+            { pinned: !state.pinned },
+            state.pinned ? '已取消置顶' : '已置顶今日焦点',
+          )
+        },
+        dismiss_item: (scope) => applyDetailAction(scope, { status: 'dismissed', pinned: false }, '已标记误识别'),
+        undo_action: (scope) => {
+          const key = getDetailKey(scope)
+          if (!key) return { toast: '先打开一个条目' }
+          const state = readActions()
+          const cur = state.items[key]
+          if (!cur || !cur.prev) return { toast: '没有可撤销的操作' }
+          const prev = cur.prev
+          const restored = { ...cur, status: prev.status || 'open', pinned: Boolean(prev.pinned), updatedAt: nowIso() }
+          if (prev.snoozeUntil) restored.snoozeUntil = prev.snoozeUntil
+          else delete restored.snoozeUntil
+          delete restored.prev
+          state.items[key] = restored
+          if (!writeActions(state)) return { toast: '保存失败，检查存储目录' }
+          return [
+            { type: 'patch', id: 'mind-daily', data: dailyData() },
+            { type: 'refresh', id: 'mind-daily' },
+            { toast: '已撤销上一步' },
+          ]
+        },
+        study_next: (scope, event) => {
+          const args = eventArgs(event)
+          const topic = String(args.topic || '').trim()
+          const node = String(args.node || '').trim()
+          if (!topic || !node) return { toast: '找不到这个学习节点' }
+          const text = `请用 teach 的方法教我《${topic}》里的节点「${node}」。学习方式优先看视频：先找 1–2 个最值得看的视频（B站/YouTube 等，给出标题、链接、时长和看哪几段），我挑好后再按「看视频 → 复述或做小练习 → 写笔记」来学；笔记写入 curriculum/${topic}/notes/${node}.md，资料在 materials/${topic}/。`
+          return { insert: text.slice(0, 2000), toast: '已放进输入框，视频优先' }
+        },
+        plan_candidate: (scope, event) => {
+          const args = eventArgs(event)
+          let title = String(args.title || '').trim()
+          let goal = String(args.goal || '').trim()
+          let why = String(args.why || '').trim()
+          if (!title) {
+            const entry = findEntry(getDetailKey(scope))
+            if (entry && entry.kind === 'candidate') {
+              title = entry.title
+              goal = entry.summary
+              why = entry.action
+            }
+          }
+          if (!title) return { toast: '没有找到学习主题' }
+          const text = `请用 teach 流程帮我制定学习计划：《${title}》。${goal ? `目标：${goal}。` : ''}${why ? `起因：${why}。` : ''}学习方式优先看视频：每个节点先给 1–2 个视频（搜索 B站/YouTube，给出标题、链接、时长和看哪几段）；先做摸底并出节点依赖图让我确认，视频资料放在 plan.md 的「视频资料」区或节点笔记里，不要改动学习空间面板能解析的节点标题。先调用 learn_guide 和 learn_status。`
+          return { insert: text.slice(0, 2000), toast: '已放进输入框，确认后发送' }
+        },
       },
     })
 
     // 收件箱面板
     ctx.dshGo.panel('mind-inbox', {
-      view: (scope, caps) => {
-        const zh = !String(caps?.locale || '').startsWith('en')
-        return {
-          type: 'stack',
-          title: zh ? '收件箱' : 'Inbox',
-          children: [
-            { type: 'metric', label: zh ? '累计记录' : 'Total', value: { $: 'data.total' } },
-            { type: 'list', items: { $: 'data.rows' } },
-            {
-              type: 'actions',
-              items: [
-                { label: zh ? '立即采集' : 'Collect', action: 'collect', style: 'primary' },
-                { label: zh ? '刷新' : 'Refresh', action: 'refresh' },
-              ],
-            },
-          ],
-        }
-      },
+      view: (scope, caps) => inboxPanelView(scope, caps),
       data: (scope, emit) => {
-        emit(inboxData())
+        emit(inboxData(scope))
         return () => {}
       },
       actions: {
@@ -805,7 +1615,32 @@ export function apply(ctx) {
           const ok = startCollect()
           return { toast: ok ? '正在后台采集，稍后刷新' : '启动采集失败' }
         },
-        refresh: () => ({ type: 'refresh', id: 'mind-inbox' }),
+        refresh: (scope) => inboxRefreshEffects(scope),
+        search: (scope, event) => {
+          const values = formValues(event)
+          setInboxQuery(scope, values.query ?? '')
+          setInboxSelection(scope, '')
+          return inboxRefreshEffects(scope)
+        },
+        clear_search: (scope) => {
+          setInboxQuery(scope, '')
+          return inboxRefreshEffects(scope)
+        },
+        open_item: (scope, event) => {
+          const id = eventId(event)
+          if (!id || !findInboxItem(id)) return { toast: '找不到这条记录' }
+          setInboxSelection(scope, id)
+          return { type: 'refresh', id: 'mind-inbox' }
+        },
+        back_inbox: (scope) => {
+          setInboxSelection(scope, '')
+          return { type: 'refresh', id: 'mind-inbox' }
+        },
+        copy_item: (scope) => {
+          const item = findInboxItem(inboxSelectionOf(scope))
+          if (!item) return { toast: '先打开一条记录' }
+          return { copy: String(item.text || '').slice(0, 8000), toast: '已复制全文' }
+        },
       },
     })
 
@@ -867,7 +1702,10 @@ export function apply(ctx) {
           try {
             runPythonSync(['source-save'], sourcePayloadFromValues(formValues(event)))
             editState = null
-            return { open: 'panel:mind-sources', toast: '已保存' }
+            return [
+              { type: 'patch', id: 'mind-sources', data: sourcesPanelData() },
+              { open: 'panel:mind-sources', toast: '已保存' },
+            ]
           } catch (error) {
             return { toast: `保存失败：${shortError(error, 28)}` }
           }
@@ -878,7 +1716,10 @@ export function apply(ctx) {
           try {
             runPythonSync(['source-delete'], { id: editState.id })
             editState = null
-            return { open: 'panel:mind-sources', toast: '已删除' }
+            return [
+              { type: 'patch', id: 'mind-sources', data: sourcesPanelData() },
+              { open: 'panel:mind-sources', toast: '已删除' },
+            ]
           } catch (error) {
             return { toast: `删除失败：${shortError(error, 28)}` }
           }
@@ -890,7 +1731,10 @@ export function apply(ctx) {
         },
         back: () => {
           editState = null
-          return { open: 'panel:mind-sources' }
+          return [
+            { type: 'patch', id: 'mind-sources', data: sourcesPanelData() },
+            { open: 'panel:mind-sources' },
+          ]
         },
       },
     })

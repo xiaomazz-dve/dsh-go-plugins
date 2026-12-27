@@ -149,7 +149,8 @@ def _tap_node(serial: str, node: ET.Element, pkg: str = "") -> bool:
     if not pos:
         return False
     x, y = pos
-    _vdisplay(serial, f"tap {x} {y} {pkg}".strip())
+    # 不传包名：vdisplay 按包名定位时，主屏也开着抖音会命中主屏，误操作大号。
+    _vdisplay(serial, f"tap {x} {y}".strip())
     return True
 
 
@@ -158,11 +159,31 @@ def _is_resolver(root: ET.Element | None) -> bool:
     return "选择要使用的应用" in texts and any("抖音" in t for t in texts)
 
 
+def _clone_task(serial: str, user: int) -> tuple[str, str]:
+    """找出分身 user 的任务 id 和所在屏幕（虚拟屏重启后任务可能被放到主屏后台）。"""
+    out = _shell(serial, "dumpsys activity activities")
+    for line in out.splitlines():
+        if "Task{" not in line or f"U={user} " not in line or "com.ss.android.ugc.aweme" not in line:
+            continue
+        task = re.search(r"#(\d+)", line)
+        where = re.search(r"displayId=(-?\d+)", line)
+        if task and where:
+            return task.group(1), where.group(1)
+    return "", ""
+
+
 def _launch_clone(serial: str, display: str, user: int) -> bool:
     """把抖音（可指定分身 user）启动到虚拟屏；遇到系统分身选择框就选右边那个。"""
     top = _top_on_display(serial, display)
     if f"u{user} com.ss.android.ugc.aweme/" in top:
         return True
+    task_id, task_display = _clone_task(serial, user)
+    if task_id and task_display and task_display != str(display):
+        _shell(serial, f"cmd activity display move-stack {task_id} {display}")
+        time.sleep(1.5)
+        top = _top_on_display(serial, display)
+        if f"u{user} com.ss.android.ugc.aweme/" in top:
+            return True
     _shell(serial, f"am start --user {user} --display {display} -n {ACTIVITY}")
     time.sleep(4)
     for _ in range(3):
@@ -186,7 +207,9 @@ def _goto_favorites(serial: str, display: str, pkg: str) -> bool:
         root = _dump(serial, display)
         texts = _texts(root)
         joined = "\n".join(texts)
-        if "我的收藏夹" in joined or ("收藏" in texts and "视频" in texts and "作品" not in texts):
+        if "我的收藏夹" in joined or (
+            "抖音号：" in joined and "收藏" in texts and "视频" in texts and "作品" not in texts
+        ):
             return True
         if _is_resolver(root):
             node = _find_text_node(root, "Ⅱ·抖音")
@@ -215,7 +238,7 @@ def _goto_favorites(serial: str, display: str, pkg: str) -> bool:
                 _tap_node(serial, node, pkg)
                 time.sleep(2)
                 continue
-        _vdisplay(serial, f"key 4 {pkg}")
+        _vdisplay(serial, "key 4")
         time.sleep(1.5)
     return False
 
@@ -265,7 +288,7 @@ def _extract_video(root: ET.Element | None) -> dict:
             continue
         if any(k in text for k in ("相关搜索", "章节要点", "全屏观看")):
             continue
-        cleaned = re.sub(r"展开\s*$", "", text).strip()
+        cleaned = re.sub(r"(?:\s*展开[>》]?)+$", "", text).strip()
         if cleaned:
             candidates.append(cleaned)
     if candidates:
@@ -284,9 +307,17 @@ def _extract_video(root: ET.Element | None) -> dict:
     return {"author": author, "caption": caption, "published": published}
 
 
-def _existing_ids() -> set[str]:
+def _caption_key(caption: str) -> str:
+    """文案的稳定前缀：同一视频的文案常因折叠/展开而截断在不同位置。"""
+    text = re.sub(r"\s+", "", str(caption or ""))
+    text = re.sub(r"(?:展开[>》]?|\.{2,}|…)+$", "", text)
+    return text[:30]
+
+
+def _existing_ids() -> tuple[set[str], set[tuple[str, str]]]:
     base = Path(os.environ.get("DAILY_MIND_DIR", "/sdcard/Download/DSH-Go/DailyMind"))
     ids = set()
+    keys: set[tuple[str, str]] = set()
     try:
         for line in (base / "inbox.jsonl").read_text(encoding="utf-8").splitlines():
             if not line.strip():
@@ -297,9 +328,18 @@ def _existing_ids() -> set[str]:
                 continue
             if isinstance(item, dict) and item.get("id"):
                 ids.add(str(item["id"]))
+            if isinstance(item, dict) and item.get("source") == "douyin":
+                author = str((item.get("meta") or {}).get("author") or "")
+                caption = ""
+                for row in str(item.get("text") or "").splitlines():
+                    if row.startswith("文案："):
+                        caption = row[3:]
+                        break
+                if caption:
+                    keys.add((author, _caption_key(caption)))
     except OSError:
         pass
-    return ids
+    return ids, keys
 
 
 def collect(settings: dict, config: dict, since, until) -> list[dict]:
@@ -322,21 +362,22 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
         raise RuntimeError("没能进入抖音的收藏页")
     # 回到列表顶部，确保先读到最新收藏
     for _ in range(4):
-        _vdisplay(serial, f"swipe 630 1150 630 2500 350 {pkg}")
+        _vdisplay(serial, "swipe 630 1150 630 2500 350")
         time.sleep(0.8)
 
-    existing = _existing_ids()
+    existing, existing_keys = _existing_ids()
     results: list[dict] = []
     seen_consecutive = 0
     pages = 0
     visited: set[tuple[int, int]] = set()
+    seen_keys: set[tuple[str, str]] = set()
     while len(results) < max_items and pages < 6:
         root = _dump(serial, display)
         if root is None:
             break
         points = [p for p in _favorite_items(root) if p not in visited]
         if not points:
-            _vdisplay(serial, f"swipe 630 2500 630 1200 350 {pkg}")
+            _vdisplay(serial, "swipe 630 2500 630 1200 350")
             time.sleep(2)
             pages += 1
             root = _dump(serial, display)
@@ -347,7 +388,7 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
             if len(results) >= max_items:
                 break
             visited.add((x, y))
-            _vdisplay(serial, f"tap {x} {y} {pkg}")
+            _vdisplay(serial, f"tap {x} {y}")
             time.sleep(1.2)
             info = {"author": "", "caption": "", "published": ""}
             for _wait in range(5):
@@ -360,16 +401,19 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
                 # 没打开视频（可能点到了空白），退回列表
                 still_list = "我的收藏夹" in "\n".join(_texts(_dump(serial, display)))
                 if not still_list:
-                    _vdisplay(serial, f"key 4 {pkg}")
+                    _vdisplay(serial, "key 4")
                     time.sleep(1)
                 continue
             author = info["author"]
             caption = info["caption"]
+            caption_key = (author, _caption_key(caption))
             uid = _sid("douyin", account, author, caption)
-            if uid in existing:
+            if uid in existing or caption_key in existing_keys or caption_key in seen_keys:
                 seen_consecutive += 1
             else:
                 seen_consecutive = 0
+                seen_keys.add(caption_key)
+                existing.add(uid)
                 title = f"{author}：{caption[:60]}" if author else caption[:80]
                 source_label = f"抖音（{account}）" if account else "抖音"
                 results.append(
@@ -390,16 +434,16 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
                         },
                     }
                 )
-            _vdisplay(serial, f"key 4 {pkg}")
+            _vdisplay(serial, "key 4")
             time.sleep(1.5)
             if "我的收藏夹" not in "\n".join(_texts(_dump(serial, display))):
-                _vdisplay(serial, f"key 4 {pkg}")
+                _vdisplay(serial, "key 4")
                 time.sleep(1)
             if seen_consecutive >= stop_after_seen:
                 break
         if seen_consecutive >= stop_after_seen:
             break
-        _vdisplay(serial, f"swipe 630 2500 630 1200 350 {pkg}")
+        _vdisplay(serial, "swipe 630 2500 630 1200 350")
         time.sleep(2)
         pages += 1
     return results

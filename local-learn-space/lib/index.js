@@ -44,15 +44,15 @@ function currentState(scope) {
 
 function continuePrompt(course, node, root) {
   if (node) {
-    return `请用 teach 的方法教我《${course.name}》里的节点「${node.label}」。先按流程把笔记草稿写入 curriculum/${course.name}/notes/<节点>.md，再讲解并出 quiz；资料在 materials/${course.name}/。`
+    return `请用 teach 的方法教我《${course.name}》里的节点「${node.label}」。学习方式优先看视频：先找 1–2 个最值得看的视频（搜索 B站/YouTube 等，给出标题、链接、时长和看哪几段），我确认后再按「看视频 → 复述或做小练习 → 写笔记」来学；先按流程把笔记草稿写入 curriculum/${course.name}/notes/<节点>.md，再讲解并出 quiz；资料在 materials/${course.name}/。`
   }
   if (isSkeletonPlan(course.nodes)) {
     const source = course.materials.length
       ? `资料在 materials/${course.name}/（${course.materials.join('、')}）`
       : `资料在 ${path.join(root, 'materials', course.name)}/`
-    return `用 teach 开始学 ${course.name}。学习目标：${course.goal || '系统学会并产出可展示的作品'}。${source}。只开 6 个月计划的第一阶段（AI 编程工具 + Python 最低限度），不要一次铺开全部六个月。`
+    return `用 teach 开始学 ${course.name}。学习目标：${course.goal || '系统学会并产出可展示的作品'}。学习方式优先看视频：制定计划时每个节点先给 1–2 个视频资源（标题、链接、时长和看哪几段）。${source}。只开 6 个月计划的第一阶段（AI 编程工具 + Python 最低限度），不要一次铺开全部六个月。`
   }
-  return `继续学习《${course.name}》。先调用 learn_guide 和 learn_status，读取 curriculum/${course.name}/plan.md，按 teach 流程接着学下一个节点；资料在 materials/${course.name}/。`
+  return `继续学习《${course.name}》。先调用 learn_guide 和 learn_status，读取 curriculum/${course.name}/plan.md，按 teach 流程接着学下一个节点，学习方式优先看视频（每个节点先给 1–2 个视频，标题、链接、时长和看哪几段）；资料在 materials/${course.name}/。`
 }
 
 function shorten(text, max) {
@@ -133,7 +133,7 @@ export function apply(ctx) {
         startFirst: () => [
           {
             type: 'insert',
-            text: '用 teach 开始学 AI应用开发。资料在 materials/AI应用开发/（6个月学习计划.md）。只开 6 个月计划的第一阶段（AI 编程工具 + Python 最低限度），不要一次铺开全部六个月。',
+            text: '用 teach 开始学 AI应用开发。资料在 materials/AI应用开发/（6个月学习计划.md）。学习方式优先看视频：每个节点先给 1–2 个视频资源（标题、链接、时长和看哪几段）。只开 6 个月计划的第一阶段（AI 编程工具 + Python 最低限度），不要一次铺开全部六个月。',
           },
           { type: 'toast', text: '已放进输入框，确认后发送' },
         ],

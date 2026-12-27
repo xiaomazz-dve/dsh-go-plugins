@@ -47,7 +47,7 @@ class DeepSeekSidebarTest(unittest.TestCase):
             mock.patch.object(deepseek, "_ensure_app", return_value=True),
             mock.patch.object(deepseek, "_open_sidebar", return_value=root),
         ):
-            items = deepseek.collect({}, {}, since, until)
+            items = deepseek.collect({"fetchContent": False}, {}, since, until)
 
         self.assertEqual(len(items), len(groups["今天"]) + len(groups["昨天"]))
         today = [item for item in items if item["meta"]["group"] == "今天"]
@@ -61,6 +61,31 @@ class DeepSeekSidebarTest(unittest.TestCase):
             self.assertEqual(item["kind"], "question")
             self.assertTrue(item["id"])
             self.assertTrue(item["createdAt"])
+
+    def test_chat_pieces_split_user_and_assistant(self) -> None:
+        root = load_fixture("deepseek_chat.xml")
+        pieces = deepseek._chat_pieces(root, deepseek._screen_width(root))
+        self.assertEqual(
+            pieces,
+            [
+                ("用户", "这是用户的提问？"),
+                ("DeepSeek", "这是助手的回答第一段"),
+                ("DeepSeek", "第二段"),
+            ],
+        )
+        self.assertTrue(deepseek._is_chat_page(root))
+        self.assertFalse(deepseek._is_chat_page(load_fixture("deepseek_sidebar.xml")))
+
+    def test_merge_pages_dedupes_overlap_and_orders_messages(self) -> None:
+        newest = [("DeepSeek", "回答一"), ("用户", "第二个问题"), ("DeepSeek", "回答二")]
+        oldest = [("用户", "第一个问题"), ("DeepSeek", "回答一")]
+        body = deepseek._merge_pages([newest, oldest], 3000)
+        self.assertEqual(
+            body,
+            "【用户】第一个问题\n【DeepSeek】回答一\n【用户】第二个问题\n【DeepSeek】回答二",
+        )
+        truncated = deepseek._merge_pages([oldest], 10)
+        self.assertIn("已截断", truncated)
 
 
 class GrokSidebarTest(unittest.TestCase):
@@ -102,6 +127,27 @@ class DouyinFavoritesTest(unittest.TestCase):
         root = load_fixture("douyin_resolver.xml")
         self.assertTrue(douyin._is_resolver(root))
         self.assertIsNotNone(douyin._find_text_node(root, "Ⅱ·抖音"))
+
+
+class VirtualDisplayTargetTest(unittest.TestCase):
+    """点击/滑动/返回键不能按包名定位，主屏同款 App 在前台时会误操作主屏。"""
+
+    def test_tap_node_does_not_pass_package(self) -> None:
+        node = ET.fromstring('<node bounds="[0,0][100,100]" />')
+        calls = []
+        with mock.patch.object(douyin, "_vdisplay", side_effect=lambda s, c: calls.append(c) or "ok"):
+            douyin._tap_node("127.0.0.1:5555", node, "com.ss.android.ugc.aweme")
+        self.assertEqual(calls, ["tap 50 50"])
+
+    def test_adapters_do_not_resolve_actions_by_package(self) -> None:
+        for name in ("deepseek.py", "grok.py", "douyin.py"):
+            source = (BACKEND / "adapters" / name).read_text(encoding="utf-8")
+            for line in source.splitlines():
+                if "_vdisplay(" not in line:
+                    continue
+                if not any(verb in line for verb in ('"tap ', '"swipe ', '"key ')):
+                    continue
+                self.assertNotIn("pkg", line.lower(), f"{name}: {line.strip()}")
 
 
 if __name__ == "__main__":

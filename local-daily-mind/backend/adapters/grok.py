@@ -138,7 +138,8 @@ def _vpn_show(serial: str, display: str, user: int = 0) -> bool:
 def _vpn_tap(serial: str) -> None:
     # The button is inside a WebView, so its accessibility tree has no text.
     # The button position is stable on the 1260x2800 hidden display.
-    _vdisplay(serial, f"tap {VPN_BUTTON[0]} {VPN_BUTTON[1]} {VPN_PKG}")
+    # 不传包名：只操作隐藏虚拟屏，避免主屏上的同款 App 被点到。
+    _vdisplay(serial, f"tap {VPN_BUTTON[0]} {VPN_BUTTON[1]}")
 
 
 def _vpn_force_off(serial: str) -> None:
@@ -257,7 +258,7 @@ def _collect_grok(settings: dict, config: dict, since, until) -> list[dict]:
         if node is not None:
             box = _bounds(node)
             if len(box) == 4:
-                _vdisplay(serial, f"tap {(box[0]+box[2])//2} {(box[1]+box[3])//2} {PKG}")
+                _vdisplay(serial, f"tap {(box[0]+box[2])//2} {(box[1]+box[3])//2}")
                 time.sleep(1.5)
                 continue
         break

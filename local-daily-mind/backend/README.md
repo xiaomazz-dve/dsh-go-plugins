@@ -26,6 +26,16 @@ python3 daily_mind.py daemon
 
 运行环境要求 Python 3.10+；DeepSeek / Grok / 抖音来源需要 Android ADB 和 `vdisplay`、`vd.jar`、`wxui.jar`。
 
+日报 `daily/YYYY-MM-DD.json` 带 `learning` 字段：`next` 是学习空间每门课的下一个未完成节点（读取 `plan.md` 的「学习顺序」复选框），`candidates` 是模型从当天记录里挑出的学习候选（最多 3 个，宁缺毋滥，没有就为空）。Markdown 日报对应「今日学习」和「学习候选（视频优先）」两节。
+
+DeepSeek 来源默认开启「读取对话正文」：点开新对话向上滑动读取最近一轮用户提问和回答，已读过的会记在数据目录的 `deepseek_state.json` 里不再重复点开；每条正文有字数上限，整轮采集有时间预算，失败或超出预算时退回只存标题。可在来源设置里关闭正文采集或调整字数上限。
+
+## 周报/月报与问答
+
+- `weekly --days 7|30`（或 `POST /weekly {"days": 7}`）：聚合最近 N 天的收件库记录，调用现有模型生成回顾（主题、反复出现的问题、进展、下一步），保存到 `weekly/YYYY-MM-DD-7d|30d.json|.md`；模型失败时退回按来源统计。
+- `ask`（从标准输入读 `{"question": "…"}`，或 `POST /ask {"question": "…"}`）：基于今天的日报和记录回答问题，回答追加保存到 `replies/YYYY-MM-DD.json`。
+- 用户对条目的操作状态（完成 / 推迟 / 置顶 / 误识别 / 撤销）由插件写入 `actions.json`，只影响回顾队列和面板显示，不改收件库和日报原文。
+
 ## 来源与调度
 
 `sources` 的键是实例 id，值里的 `type` 指定适配器，可以为同一个软件创建多个实例。每个实例支持：

@@ -1,12 +1,15 @@
-"""读取 DeepSeek App 历史侧边栏里「今天 / 昨天」的对话标题。
+"""读取 DeepSeek App 历史侧边栏里的对话标题，并可点开新对话读取正文。
 
 DeepSeek App 没有开放个人历史 API，这里用隐藏虚拟屏 + wxui 无障碍结构树读取
-侧边栏列表，不截屏、不发送消息、不点开对话，只记录对话标题和日期。
+侧边栏列表，不截屏、不发送消息。只记录标题和日期；开启「读取对话正文」后，
+会点开每条还没读过的对话，向上滑动读取用户提问和回答（用户消息靠右、助手消息靠左），
+读完用页面左上角的「打开侧边栏」按钮返回列表，不用返回键以免退出应用。
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -17,12 +20,14 @@ from datetime import datetime, timedelta
 NAME = "deepseek"
 META = {
     "title": "DeepSeek",
-    "description": "读取 DeepSeek App 在虚拟屏里的历史对话标题。",
+    "description": "读取 DeepSeek App 在虚拟屏里的历史对话标题，可顺便点开新对话读取正文。",
     "defaultName": "DeepSeek",
     "defaultIntervalHours": 24,
     "fields": [
         {"key": "androidUser", "label": "Android 用户", "type": "number", "integer": True, "min": 0, "max": 999, "default": 0},
         {"key": "maxItems", "label": "最多采集条数", "type": "number", "integer": True, "min": 1, "max": 100, "default": 20},
+        {"key": "fetchContent", "label": "读取对话正文", "type": "toggle", "default": True},
+        {"key": "maxContentChars", "label": "每条正文上限字数", "type": "number", "integer": True, "min": 500, "max": 6000, "default": 3000},
     ],
 }
 V = "/data/local/tmp/vdisplay"
@@ -30,9 +35,24 @@ WX_DUMP = "CLASSPATH=/data/local/tmp/wxui.jar app_process /system/bin wxui.WxUiM
 BASE_DIR = os.environ.get("DAILY_MIND_DIR", "/sdcard/Download/DSH-Go/DailyMind")
 UI_FILE = f"{BASE_DIR}/deepseek_ui.xml"
 LOCAL_UI_FILE = UI_FILE
+STATE_FILE = f"{BASE_DIR}/deepseek_state.json"
 PKG = "com.deepseek.chat"
 ACTIVITY = "com.deepseek.chat/.MainActivity"
 GROUP_LABELS = {"置顶", "今天", "昨天", "7 天内", "30 天内", "更早"}
+NOISE_TEXTS = {
+    "复制", "喜欢", "不喜欢", "朗读", "分享", "重新生成", "•",
+    "回答由 AI 生成，仅供参考", "发消息或按住说话", "深度思考", "智能搜索",
+    "上传文件", "切换至语音", "开启新对话", "自动朗读", "打电话",
+}
+THINK_RE = re.compile(r"^已(?:深度)?思考（用时.*）$")
+CITE_RE = re.compile(r"^\d+\s*个网页$")
+CHAT_MIN_Y = 170
+CHAT_INPUT_TOP = 2390
+MAX_SCROLLS = 12
+SWIPE_MS = 300
+CONTENT_BUDGET_SECONDS = 90
+PAGE_TEXT = "搜索对话内容..."
+SIDEBAR_DESC = "打开侧边栏"
 
 
 def _sid(*parts: str) -> str:
@@ -120,10 +140,11 @@ def _open_sidebar(serial: str, display: str) -> ET.Element | None:
             box = _bounds(node)
             if len(box) == 4:
                 x, y = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
-                _vdisplay(serial, f"tap {x} {y} {PKG}")
+                # 不传包名：主屏也开着 DeepSeek 时按包名会定位到主屏，误操作。
+                _vdisplay(serial, f"tap {x} {y}")
                 time.sleep(1.5)
                 continue
-        _vdisplay(serial, f"key 4 {PKG}")
+        _vdisplay(serial, "key 4")
         time.sleep(1.2)
     return None
 
@@ -154,6 +175,168 @@ def _titles_by_group(root: ET.Element) -> dict[str, list[str]]:
     return groups
 
 
+def _as_bool(value, default: bool = True) -> bool:
+    if value is None or value == "":
+        return default
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def _load_state() -> dict:
+    try:
+        with open(STATE_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    if not isinstance(data.get("fetched"), dict):
+        data["fetched"] = {}
+    if not isinstance(data.get("failed"), dict):
+        data["failed"] = {}
+    return data
+
+
+def _save_state(state: dict) -> None:
+    try:
+        with open(STATE_FILE, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+    except OSError:
+        pass
+
+
+def _screen_width(root: ET.Element) -> int:
+    width = 1260
+    for node in _nodes(root):
+        box = _bounds(node)
+        if len(box) == 4 and box[0] <= 0 and box[1] <= 0:
+            width = max(width, box[2])
+    return width
+
+
+def _is_chat_page(root: ET.Element | None) -> bool:
+    if root is None:
+        return False
+    if PAGE_TEXT in _texts(root):
+        return False
+    return any((n.get("content-desc") or "").strip() == SIDEBAR_DESC for n in _nodes(root))
+
+
+def _chat_pieces(root: ET.Element, width: int) -> list[tuple[str, str]]:
+    """把当前屏幕上的消息片段按从上到下排序，并区分用户（靠右）和助手（靠左）。"""
+    rows: list[tuple[int, str, str]] = []
+    for node in _nodes(root):
+        text = (node.get("text") or "").strip()
+        if not text or text in NOISE_TEXTS or THINK_RE.match(text) or CITE_RE.match(text):
+            continue
+        if re.fullmatch(r"[\ufffd\d\s]+", text):
+            continue  # 引用角标、列表序号等纯数字/乱码碎片
+        box = _bounds(node)
+        if len(box) != 4:
+            continue
+        left, top, right, bottom = box
+        if top >= CHAT_INPUT_TOP or bottom <= CHAT_MIN_Y:
+            continue
+        role = "用户" if right >= width - 130 and left > width * 0.2 else "DeepSeek"
+        rows.append((top, role, text))
+    rows.sort(key=lambda row: row[0])
+    return [(role, text) for _top, role, text in rows]
+
+
+def _merge_pages(chunks: list[list[tuple[str, str]]], max_chars: int) -> str:
+    """chunks 按「最新页→最早页」排列；从最早页倒序拼回并按角色合并成消息。"""
+    seen: set[tuple[str, str]] = set()
+    messages: list[list[str]] = []
+    for pieces in reversed(chunks):
+        for role, text in pieces:
+            key = (role, text)
+            if key in seen:
+                continue
+            seen.add(key)
+            if messages and messages[-1][0] == role:
+                messages[-1][1] = messages[-1][1] + "\n" + text
+            else:
+                messages.append([role, text])
+    if not messages:
+        return ""
+    body = "\n".join(f"【{role}】{text}" for role, text in messages)
+    if len(body) > max_chars:
+        head = int(max_chars * 0.6)
+        tail = max_chars - head
+        body = body[:head] + "\n……（中间内容已截断）……\n" + body[-tail:]
+    return body
+
+
+def _read_open_chat(serial: str, display: str, max_chars: int) -> str:
+    """对话页已打开时读取正文：从最新消息向上滑，到顶或不再变化就停。"""
+    root = None
+    for _ in range(6):
+        root = _dump(serial, display)
+        if _is_chat_page(root):
+            break
+        time.sleep(1.0)
+    else:
+        root = None
+    if root is None:
+        return ""
+    width = _screen_width(root)
+    chunks: list[list[tuple[str, str]]] = []
+    previous = None
+    seen_user = False
+    for index in range(MAX_SCROLLS):
+        if index:
+            x = width // 2
+            _vdisplay(serial, f"swipe {x} 800 {x} 1600 {SWIPE_MS}")
+            time.sleep(1.2)
+            root = _dump(serial, display)
+            if not _is_chat_page(root):
+                break
+        pieces = _chat_pieces(root, width)
+        if not pieces:
+            break
+        signature = "\u0001".join(f"{role}:{text}" for role, text in pieces)
+        if signature == previous:
+            break
+        previous = signature
+        chunks.append(pieces)
+        if seen_user:
+            break  # 看到最近一次用户提问后再多看一屏，确认提问没有被截在屏幕外
+        if any(role == "用户" for role, _text in pieces):
+            seen_user = True
+    return _merge_pages(chunks, max_chars)
+
+
+def _sidebar_title_node(root: ET.Element | None, title: str) -> ET.Element | None:
+    for node in _nodes(root):
+        if (node.get("text") or "").strip() != title:
+            continue
+        box = _bounds(node)
+        if len(box) == 4 and box[1] > 200:
+            return node
+    return None
+
+
+def _read_one(serial: str, display: str, title: str, max_chars: int) -> tuple[str, bool]:
+    """从侧边栏点开一条对话读正文，读完返回侧边栏。返回（正文, 是否还能继续）。"""
+    root = _dump(serial, display)
+    node = _sidebar_title_node(root, title)
+    if node is None:
+        root = _open_sidebar(serial, display)
+        node = _sidebar_title_node(root, title)
+        if node is None:
+            return "", True
+    box = _bounds(node)
+    x, y = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
+    _vdisplay(serial, f"tap {x} {y}")
+    time.sleep(0.5)
+    body = _read_open_chat(serial, display, max_chars)
+    # 用页面左上角的「打开侧边栏」返回；返回键会退出应用。
+    root = _open_sidebar(serial, display)
+    return body, root is not None
+
+
 def collect(settings: dict, config: dict, since, until) -> list[dict]:
     serial = str(
         settings.get("adbSerial")
@@ -162,6 +345,16 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
     )
     user = int(settings.get("androidUser") or 0)
     max_items = int(settings.get("maxItems") or 20)
+    fetch_content = _as_bool(settings.get("fetchContent"), True)
+    try:
+        max_chars = int(settings.get("maxContentChars") or 3000)
+    except (TypeError, ValueError):
+        max_chars = 3000
+    max_chars = max(300, min(6000, max_chars))
+    state = _load_state()
+    fetched = state["fetched"]
+    failed = state["failed"]
+    deadline = time.monotonic() + CONTENT_BUDGET_SECONDS
     display = _display_id(serial)
     if not display:
         raise RuntimeError("隐藏虚拟屏没有启动")
@@ -188,17 +381,42 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
             if not title or title in GROUP_LABELS:
                 continue
             uid = _sid("deepseek", str(day), title)
+            text = f"DeepSeek 对话（{label}）：{title}"
+            meta = {"group": label, "date": str(day)}
+            stored = fetched.get(uid)
+            body = stored.get("body") if isinstance(stored, dict) else ""
+            if fetch_content and not body and int(failed.get(uid) or 0) < 2:
+                if time.monotonic() < deadline:
+                    body, can_continue = _read_one(serial, display, title, max_chars)
+                    if body:
+                        fetched[uid] = {
+                            "at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                            "chars": len(body),
+                            "body": body,
+                        }
+                    else:
+                        failed[uid] = int(failed.get(uid) or 0) + 1
+                    _save_state(state)
+                    if not can_continue:
+                        time.sleep(0.5)
+                        if _ensure_app(serial, display, user):
+                            _open_sidebar(serial, display)
+                else:
+                    fetch_content = False
+            if body:
+                text = f"{text}\n\n{body}"
+                meta["contentFetched"] = True
             items.append(
                 {
                     "id": uid,
                     "source": "deepseek",
                     "kind": "question",
                     "title": title[:150],
-                    "text": f"DeepSeek 对话（{label}）：{title}",
+                    "text": text,
                     "url": "",
                     "tags": ["DeepSeek"],
                     "createdAt": created.isoformat(timespec="seconds"),
-                    "meta": {"group": label, "date": str(day)},
+                    "meta": meta,
                 }
             )
     return items

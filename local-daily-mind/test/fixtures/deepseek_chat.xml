@@ -1,0 +1,14 @@
+<hierarchy rotation="0">
+  <node bounds="[0,0][1260,2800]" class="android.widget.FrameLayout" package="com.deepseek.chat">
+    <node content-desc="打开侧边栏" bounds="[46,46][124,124]" class="android.view.View" package="com.deepseek.chat" />
+    <node text="标题 01" bounds="[195,57][704,112]" class="android.widget.TextView" package="com.deepseek.chat" />
+    <node text="这是用户的提问？" bounds="[287,274][1156,444]" class="android.widget.TextView" package="com.deepseek.chat" />
+    <node text="已思考（用时 2 秒）" bounds="[78,555][569,640]" class="android.widget.TextView" package="com.deepseek.chat" />
+    <node text="这是助手的回答第一段" bounds="[78,676][1188,1037]" class="android.widget.TextView" package="com.deepseek.chat" />
+    <node text="16 个网页" bounds="[313,1322][516,1400]" class="android.widget.TextView" package="com.deepseek.chat" />
+    <node text="第二段" bounds="[78,1180][1188,1278]" class="android.widget.TextView" package="com.deepseek.chat" />
+    <node text="复制" bounds="[1048,2190][1132,2255]" class="android.view.View" package="com.deepseek.chat" />
+    <node text="发消息或按住说话" bounds="[95,2421][1159,2506]" class="android.widget.TextView" package="com.deepseek.chat" />
+    <node text="回答由 AI 生成，仅供参考" bounds="[0,2728][1260,2767]" class="android.widget.TextView" package="com.deepseek.chat" />
+  </node>
+</hierarchy>
