@@ -19,6 +19,7 @@ python3 daily_mind.py daemon
 ```
 
 - `daily_mind.py`：数据目录、收件库、采集、总结、HTTP 服务、CLI 和 daemon；
+- `app/`：独立安卓应用使用的 Web 界面（由 `GET /app/` 托管），手机竖屏优先的四页：今日、收件箱、报告、行动；
 - `adapters/`：每个来源一个模块，暴露 `collect(settings, since, until)`，可在顶部用 `META` 声明名称、默认周期、VPN 需求和专属字段；
 - `ensure_daemon.sh`、`start.sh`、`stop.sh`：后台进程管理；
 - `config.example.json`：脱敏配置示例，实际使用的 `config.json` 不提交；
@@ -35,6 +36,25 @@ DeepSeek 来源默认开启「读取对话正文」：点开新对话向上滑�
 - `weekly --days 7|30`（或 `POST /weekly {"days": 7}`）：聚合最近 N 天的收件库记录，调用现有模型生成回顾（主题、反复出现的问题、进展、下一步），保存到 `weekly/YYYY-MM-DD-7d|30d.json|.md`；模型失败时退回按来源统计。
 - `ask`（从标准输入读 `{"question": "…"}`，或 `POST /ask {"question": "…"}`）：基于今天的日报和记录回答问题，回答追加保存到 `replies/YYYY-MM-DD.json`。
 - 用户对条目的操作状态（完成 / 推迟 / 置顶 / 误识别 / 撤销）由插件写入 `actions.json`，只影响回顾队列和面板显示，不改收件库和日报原文。
+
+## 独立安卓应用接口与新增数据
+
+界面由本后台在 `GET /app/` 提供。应用使用的接口：
+
+- `GET /today`：今天的总结、亮点、回顾队列、各来源采集失败提示；
+- `GET /model`、`POST /model`、`POST /model/test`：读取/保存应用自有模型配置并测试连接；模型 Key 只保存在本机 `~/.dsh/daily-mind-model.json`（权限 600，可用 `DAILY_MIND_SECRET_PATH` 覆盖），不写进 `config.json`，接口只返回掩码；`auth=auto` 时优先复用本机 DSH 登录；
+- `GET /inbox?q=&source=&limit=&offset=`、`GET /thinking`、`POST /think`：收件箱筛选/搜索与单条记录的深入思考（追问 / 补充背景 / 整理成问题）；
+- `GET /reports`、`GET /report`、`POST /report/generate`：日报、周报、月报的列表、按日期读取与生成；
+- `GET /action-items`、`GET /actions`、`POST /action`：待办与回顾的完成 / 推迟 / 置顶 / 误识别 / 撤销，仍写入兼容插件的 `actions.json`；
+- `GET /learning`、`POST /topic`、`POST /plan/generate`、`POST /plan/save`、`POST /plan/update`、`POST /plan/delete`：想学的主题、学习计划草稿（确认后保存）、完成与删除。
+
+模型生成失败时的降级：日报按来源列出原始记录（`fallback: true` 的 sections），周报/月报带 `fallbackBySource`；深入思考会把失败原因随该次输入一起保存，学习计划返回错误并带回参考的原始记录。
+
+新增的数据文件（原有 `inbox.jsonl`、`daily/`、`weekly/`、`replies/`、`actions.json` 结构不变）：
+
+- `thinking/<itemId>.json`：每条记录的深入思考历史；
+- `topics.json`：想学的主题；
+- `plans/<id>.json`：已确认保存的学习计划。
 
 ## 来源与调度
 

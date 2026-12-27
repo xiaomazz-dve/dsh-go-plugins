@@ -21,9 +21,9 @@ dsh plugin --profile web add "$DSH_HOME/dsh-go/plugins/local-prompt-coach"
 
 ## 重点项目：每日大脑（DailyMind）
 
-[**怎么用 / 界面截图 / 架构 / 复盘**](local-daily-mind/README.md) · [后台源码](local-daily-mind/backend) · [配置示例](local-daily-mind/backend/config.example.json)
+[**怎么用 / 界面截图 / 架构 / 复盘**](local-daily-mind/README.md) · [后台源码](local-daily-mind/backend) · [配置示例](local-daily-mind/backend/config.example.json) · [独立安卓应用](daily-mind-app/README.md)
 
-把散落在 **DSH Go、得到大脑、DeepSeek、Grok** 里的每日记录，收进一个本地收件库，按每个软件自己的时间采集，并在每日总结时刻生成分类日报。DSH Go 原生面板可以看今日大脑、收件箱、采集源和添加/编辑软件。
+把散落在 **DSH Go、得到大脑、DeepSeek、Grok** 里的每日记录，收进一个本地收件库，按每个软件自己的时间采集，并在每日总结时刻生成分类日报。除了 DSH Go 原生面板，现在还有一个可在安卓主屏幕独立打开的「每日大脑」应用（今日 / 收件箱 / 报告 / 行动），它与插件共用同一份数据。
 
 <p align="center">
   <img src="local-daily-mind/docs/screenshot-today.jpg" width="300" alt="每日大脑的今日大脑面板">
@@ -37,10 +37,11 @@ dsh plugin --profile web add "$DSH_HOME/dsh-go/plugins/local-prompt-coach"
 2. 在「采集源」点「＋ 添加软件」，选软件并设置采集时间；
 3. 想保留的想法，点「存为灵感」或长按消息「存入灵感库」。
 
-这个项目由三部分组成：
+这个项目由四部分组成：
 
 - **原生插件**：胶囊「存为灵感」、长按消息「存入灵感库」、状态条「今日大脑：N 条」，以及四个原生面板；可在采集源里直接添加软件、改采集时间或删除；
 - **Python 后台**：多来源采集、`inbox.jsonl` 去重入库、模型总结与降级、HTTP 接口和按来源独立的调度；
+- **独立安卓应用**（[daily-mind-app](daily-mind-app/README.md)）：WebView 壳 APK + 后台托管的四页界面，带主屏幕图标、系统分享入口、应用自有模型配置、深入思考、学习主题和学习计划；收件库、历史日报和回顾状态与插件完全共用；
 - **来源适配器**：DSH 会话、得到大脑 `getnote` CLI、DeepSeek / Grok 侧边栏，其中 Android 来源复用 `local-wechat-ai/android` 的 `vdisplay`、`vd.jar` 与 `wxui.jar`。
 
 与只有 UI 的小插件不同，它有独立后台、来源状态、失败降级和可重跑的数据管道，适合用来观察一个个人 AI 工具如何从“能用”走到“可维护”。

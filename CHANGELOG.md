@@ -2,6 +2,23 @@
 
 本项目的变更记录。更早的提交可以在 git 历史中查看。
 
+## 2026-12-28
+
+### 新增
+
+- 每日大脑独立安卓应用：WebView 壳 APK（`daily-mind-app/`）+ 后台托管的四页界面（今日 / 收件箱 / 报告 / 行动），支持主屏幕入口、`text/plain` 系统分享和「添加到主屏幕」。
+- 应用自有模型配置：`GET/POST /model`、`POST /model/test`，支持 OpenAI 兼容地址/模型/API Key；Key 仅存本机非共享目录，`auth=auto` 优先复用本机 DSH 登录。
+- 单条记录的深入思考（追问 / 补充背景 / 整理成问题），保存到 `thinking/`；想学的主题与学习计划草稿/确认保存，保存到 `topics.json` 和 `plans/`。
+- 报告接口与浏览：`GET /reports`、`GET /report`、`POST /report/generate`，支持日报按日期翻看和生成周报/月报。
+- 回顾操作在 Python 后台实现（与插件共用 `actions.json` 及相同键格式），`/today`、`/action-items` 提供回顾队列与待办。
+- 模型失败的降级：日报按来源列出原始记录，周报/月报带 `fallbackBySource`。
+- 后台离线测试新增 `test_app_backend.py`，覆盖筛选、回顾操作撤销、深入思考、学习计划、模型 Key 本地保存与报告列表。
+
+### 保持
+
+- 数据目录不变（默认 `/sdcard/Download/DSH-Go/DailyMind`），原收件库、日报、周报、月报、回顾状态不迁移、不覆盖。
+- 抖音采集源保持移除；原插件继续保留并只负责把 DSH Go 对话和消息送进同一个收件库。
+
 ## 2026-12-27
 
 ### 新增

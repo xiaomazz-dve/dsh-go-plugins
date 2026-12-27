@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -37,6 +37,18 @@ REPLIES_DIR = BASE_DIR / "replies"
 STATUS_PATH = BASE_DIR / "status.json"
 LOG_PATH = BASE_DIR / "run.log"
 PID_PATH = BASE_DIR / "daemon.pid"
+ACTIONS_PATH = BASE_DIR / "actions.json"
+THINKING_DIR = BASE_DIR / "thinking"
+PLANS_DIR = BASE_DIR / "plans"
+TOPICS_PATH = BASE_DIR / "topics.json"
+# 模型 Key 不放在共享存储目录，单独留在本机 DSH 目录下（权限 600）。
+SECRET_PATH = Path(
+    os.environ.get(
+        "DAILY_MIND_SECRET_PATH",
+        str(Path.home() / ".dsh" / "daily-mind-model.json"),
+    )
+)
+APP_DIR = Path(__file__).resolve().parent / "app"
 # /sdcard 的 FUSE 文件系统不支持 flock，锁放在 /tmp。
 LOCK_PATH = Path("/tmp/daily_mind_inbox.lock")
 RUN_LOCK_PATH = Path("/tmp/daily_mind_run.lock")
@@ -778,27 +790,136 @@ def read_dsh_token() -> str:
     return ""
 
 
+def read_secrets() -> dict:
+    try:
+        data = json.loads(SECRET_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_secrets(data: dict) -> None:
+    ensure_dirs()
+    tmp = SECRET_PATH.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    tmp.replace(SECRET_PATH)
+
+
+def configured_model_key(cfg: dict) -> str:
+    model = cfg.get("model", {}) or {}
+    api_key = str(model.get("apiKey") or "").strip()
+    if not api_key:
+        api_key = str(read_secrets().get("modelApiKey") or "").strip()
+    if not api_key and model.get("apiKeyEnv"):
+        api_key = os.environ.get(str(model["apiKeyEnv"]), "").strip()
+    return api_key
+
+
+def mask_key(api_key: str) -> str:
+    if not api_key:
+        return ""
+    return "••••" + api_key[-4:] if len(api_key) > 4 else "••••"
+
+
+def _resolve_model_auth(cfg: dict, model: dict, base: str, api_key: str) -> str:
+    auth = str(model.get("auth") or "auto").strip().lower()
+    if auth in {"", "auto"}:
+        token = read_dsh_token()
+        if token and ("api.deepseek.com" in base or not api_key):
+            return "dsh-account"
+        if api_key:
+            return "bearer"
+        if token:
+            return "dsh-account"
+        return "none"
+    if auth in {"dsh-account", "dsh_account", "account", "dsh"}:
+        return "dsh-account"
+    if auth in {"bearer", "api-key", "apikey", "key"}:
+        return "bearer"
+    return auth
+
+
+def model_public_config(cfg: dict) -> dict:
+    model = cfg.get("model", {}) or {}
+    base = str(model.get("baseUrl") or "")
+    api_key = configured_model_key(cfg)
+    dsh_token = read_dsh_token()
+    mode = _resolve_model_auth(cfg, model, base.rstrip("/"), api_key)
+    return {
+        "baseUrl": base,
+        "name": str(model.get("name") or ""),
+        "auth": str(model.get("auth") or "auto"),
+        "hasApiKey": bool(api_key),
+        "apiKeyHint": mask_key(api_key),
+        "dshAvailable": bool(dsh_token),
+        "effectiveAuth": mode,
+        "disableThinking": bool(model.get("disableThinking", False)),
+        "maxTokens": int(model.get("maxTokens") or 2000),
+        "temperature": float(model.get("temperature") or 0.3),
+    }
+
+
+def save_model_config(payload: dict) -> dict:
+    raw = read_raw_config()
+    model = dict(raw.get("model") or {}) if isinstance(raw.get("model"), dict) else {}
+    for field in ("baseUrl", "name", "auth"):
+        if field in payload:
+            model[field] = str(payload.get(field) or "").strip()
+    if "disableThinking" in payload:
+        model["disableThinking"] = bool(payload["disableThinking"])
+    if "maxTokens" in payload:
+        try:
+            model["maxTokens"] = max(64, min(16000, int(payload["maxTokens"])))
+        except (TypeError, ValueError):
+            pass
+    if "temperature" in payload:
+        try:
+            model["temperature"] = max(0.0, min(2.0, float(payload["temperature"])))
+        except (TypeError, ValueError):
+            pass
+    secret = read_secrets()
+    if payload.get("clearApiKey"):
+        secret.pop("modelApiKey", None)
+    elif str(payload.get("apiKey") or "").strip():
+        secret["modelApiKey"] = str(payload["apiKey"]).strip()
+    model.pop("apiKey", None)
+    raw["model"] = model
+    write_config_file(raw)
+    write_secrets(secret)
+    return model_public_config(load_config())
+
+
+def test_model_config(cfg: dict) -> dict:
+    try:
+        reply = llm_chat(cfg, [{"role": "user", "content": "请只回复四个字：连接正常"}], max_tokens=16)
+        return {"ok": True, "reply": reply[:200], "error": ""}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "reply": "", "error": str(exc)[:500]}
+
+
 def llm_chat(cfg: dict, messages: list[dict], max_tokens: int | None = None) -> str:
     model = cfg.get("model", {}) or {}
     base = str(model.get("baseUrl") or "").rstrip("/")
     if not base:
-        raise RuntimeError("没有配置总结模型地址")
-    auth = str(model.get("auth") or "none").strip().lower()
+        raise RuntimeError("没有配置模型地址")
+    api_key = configured_model_key(cfg)
+    mode = _resolve_model_auth(cfg, model, base, api_key)
     headers = {"User-Agent": "daily-mind", "Content-Type": "application/json"}
-    api_key = str(model.get("apiKey") or "").strip()
-    if not api_key and model.get("apiKeyEnv"):
-        api_key = os.environ.get(str(model["apiKeyEnv"]), "").strip()
-    if auth in {"bearer", "api-key", "apikey"}:
+    if mode == "bearer":
         if not api_key:
-            raise RuntimeError("总结模型缺少 API Key")
+            raise RuntimeError("总结模型缺少 API Key，请在每日大脑设置里填写")
         headers["Authorization"] = "Bearer " + api_key
-    elif auth in {"dsh-account", "dsh_account", "account"}:
+    elif mode == "dsh-account":
         token = read_dsh_token()
         if not token:
-            raise RuntimeError("没有找到 DSH 的 DeepSeek 账号令牌")
+            raise RuntimeError("没有找到 DSH 的 DeepSeek 账号令牌，请在每日大脑设置里填写 API Key")
         headers["x-dsh-auth-token"] = token
-    elif auth not in {"none", "local", "auto", ""}:
-        raise RuntimeError(f"不支持的模型认证方式：{auth}")
+    elif mode not in {"none", "local", ""}:
+        raise RuntimeError(f"不支持的模型认证方式：{mode}")
     payload = {
         "model": str(model.get("name") or "deepseek-flash"),
         "messages": messages,
@@ -813,9 +934,22 @@ def llm_chat(cfg: dict, messages: list[dict], max_tokens: int | None = None) -> 
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers=headers,
     )
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    content = data["choices"][0]["message"].get("content") or ""
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", "replace")[:300]
+        except Exception:  # noqa: BLE001
+            pass
+        raise RuntimeError(f"模型服务返回 {exc.code}：{detail or exc.reason}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"连不上模型服务：{exc.reason}") from exc
+    try:
+        content = data["choices"][0]["message"].get("content") or ""
+    except (KeyError, IndexError, TypeError):
+        raise RuntimeError("模型返回格式不符合 OpenAI 兼容接口") from None
     return str(content).strip()
 
 
@@ -1018,22 +1152,28 @@ def parse_json_reply(text: str) -> dict | None:
 
 
 def fallback_digest(cfg: dict, items: list[dict]) -> dict:
+    """模型失败时的兜底：按来源列出原始记录。"""
     sections: dict[str, list[dict]] = {}
-    for item in items:
-        key = "questions" if item.get("kind") == "question" else "ideas"
+    titles: dict[str, str] = {}
+    for index, item in enumerate(items, 1):
+        source = str(item.get("source") or "unknown")
+        key = f"source:{source}"
+        titles[key] = source_name(source)
         sections.setdefault(key, []).append(
             {
-                "title": item.get("title", "未命名"),
-                "summary": str(item.get("text") or "")[:160],
-                "origin": [],
+                "title": str(item.get("title") or "未命名"),
+                "summary": str(item.get("text") or "")[:600],
+                "origin": [index],
                 "action": "",
             }
         )
     return {
-        "summary": f"今日共收集 {len(items)} 条记录（模型总结失败，已按来源列出）。",
+        "summary": f"模型总结失败，下面按来源列出今天的 {len(items)} 条原始记录。",
         "sections": sections,
+        "sectionTitles": titles,
         "todos": [],
         "highlights": [],
+        "fallback": True,
     }
 
 
@@ -1056,29 +1196,58 @@ def summarize_day(day: str | None, cfg: dict, collect_first: bool = False) -> di
         except Exception as exc:  # noqa: BLE001
             error = f"{type(exc).__name__}: {exc}"
             log(f"summarize {day} failed:\n{traceback.format_exc()}")
+    else:
+        data = {
+            "summary": "今天还没有收集到记录。",
+            "sections": {},
+            "todos": [],
+            "highlights": [],
+        }
     if data is None:
         data = fallback_digest(cfg, items)
     sections_in = data.get("sections") if isinstance(data.get("sections"), dict) else {}
+    section_titles = data.get("sectionTitles") if isinstance(data.get("sectionTitles"), dict) else {}
     sections = []
-    for cat in cfg.get("categories") or []:
-        key = cat["key"]
-        entries = sections_in.get(key)
-        if not isinstance(entries, list):
-            continue
-        rows = []
-        for entry in entries:
-            if not isinstance(entry, dict):
+    if data.get("fallback"):
+        for key, entries in sections_in.items():
+            if not isinstance(entries, list):
                 continue
-            rows.append(
-                {
-                    "title": str(entry.get("title") or "")[:160],
-                    "summary": str(entry.get("summary") or "")[:600],
-                    "action": str(entry.get("action") or "")[:200],
-                    "origin": entry.get("origin") if isinstance(entry.get("origin"), list) else [],
-                }
-            )
-        if rows:
-            sections.append({"key": key, "title": cat.get("title", key), "items": rows})
+            rows = []
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                rows.append(
+                    {
+                        "title": str(entry.get("title") or "")[:160],
+                        "summary": str(entry.get("summary") or "")[:600],
+                        "action": str(entry.get("action") or "")[:200],
+                        "origin": entry.get("origin") if isinstance(entry.get("origin"), list) else [],
+                    }
+                )
+            if rows:
+                sections.append(
+                    {"key": key, "title": str(section_titles.get(key) or key), "items": rows}
+                )
+    else:
+        for cat in cfg.get("categories") or []:
+            key = cat["key"]
+            entries = sections_in.get(key)
+            if not isinstance(entries, list):
+                continue
+            rows = []
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                rows.append(
+                    {
+                        "title": str(entry.get("title") or "")[:160],
+                        "summary": str(entry.get("summary") or "")[:600],
+                        "action": str(entry.get("action") or "")[:200],
+                        "origin": entry.get("origin") if isinstance(entry.get("origin"), list) else [],
+                    }
+                )
+            if rows:
+                sections.append({"key": key, "title": cat.get("title", key), "items": rows})
     candidates = normalize_learning_candidates(data)
     daily = {
         "date": day,
@@ -1088,6 +1257,7 @@ def summarize_day(day: str | None, cfg: dict, collect_first: bool = False) -> di
         "highlights": [str(x) for x in (data.get("highlights") or [])][:5],
         "todos": [str(x) for x in (data.get("todos") or [])][:10],
         "sections": sections,
+        "fallback": bool(data.get("fallback")),
         "learning": {"next": next_learning, "candidates": candidates},
         "itemCount": len(items),
         "items": [
@@ -1286,9 +1456,16 @@ def render_weekly_markdown(report: dict) -> str:
     return "\n".join(out) + "\n"
 
 
-def weekly_review(cfg: dict, days: int = 7) -> dict:
+def weekly_review(cfg: dict, days: int = 7, end_date: str | None = None) -> dict:
     days = max(1, min(90, int(days or 7)))
     end = now_local(cfg)
+    if end_date:
+        try:
+            end = datetime.strptime(str(end_date), "%Y-%m-%d").replace(
+                hour=23, minute=59, second=59, tzinfo=end.tzinfo
+            )
+        except ValueError:
+            pass
     start = end - timedelta(days=days)
     limit = 80 if days <= 7 else 120
     items = select_items_between(cfg, start, end, limit)
@@ -1316,8 +1493,23 @@ def weekly_review(cfg: dict, days: int = 7) -> dict:
         for item in items:
             counts[str(item.get("source") or "未知")] = counts.get(str(item.get("source") or "未知"), 0) + 1
         report["patterns"] = [f"{k}：{v} 条" for k, v in counts.items()]
+        grouped: dict[str, list[dict]] = {}
+        for item in items:
+            source = str(item.get("source") or "unknown")
+            grouped.setdefault(source, []).append(
+                {
+                    "id": item.get("id"),
+                    "title": item.get("title"),
+                    "text": str(item.get("text") or "")[:600],
+                    "createdAt": item.get("createdAt"),
+                }
+            )
+        report["fallbackBySource"] = [
+            {"source": source, "label": source_name(source), "items": rows}
+            for source, rows in grouped.items()
+        ]
     WEEKLY_DIR.mkdir(parents=True, exist_ok=True)
-    day = now_local(cfg).strftime("%Y-%m-%d")
+    day = end.strftime("%Y-%m-%d")
     base = WEEKLY_DIR / f"{day}-{days}d"
     try:
         base.with_suffix(".json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -1395,6 +1587,1079 @@ def ask_today(cfg: dict, question: str, day: str | None = None) -> dict:
     return {"ok": True, "day": day, "question": question, "answer": answer, "at": entry["at"], "error": ""}
 
 
+def source_name(source) -> str:
+    names = {
+        "dsh": "DSH Go",
+        "dedao": "得到大脑",
+        "deepseek": "DeepSeek",
+        "grok": "Grok",
+        "manual": "手动记录",
+        "share": "系统分享",
+        "douyin": "抖音（历史）",
+        "unknown": "未知来源",
+    }
+    key = str(source or "").strip()
+    if not key:
+        return "未知来源"
+    return names.get(key, key)
+
+
+def _trim_text(value, limit: int = 3000) -> str:
+    text = str(value or "")
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+REVIEW_DAYS = 7
+REVIEW_LIMIT = 3
+REVIEW_SECTION_KEYS = {"actions", "later"}
+
+
+def sha1short(value, length: int = 16) -> str:
+    return hashlib.sha1(str(value or "").encode("utf-8")).hexdigest()[:length]
+
+
+def read_actions() -> dict:
+    try:
+        data = json.loads(ACTIONS_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("items"), dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"version": 1, "items": {}}
+
+
+def write_actions(data: dict) -> bool:
+    try:
+        ensure_dirs()
+        tmp = ACTIONS_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        tmp.replace(ACTIONS_PATH)
+        return True
+    except OSError:
+        return False
+
+
+def resolve_origins(daily: dict, origin) -> list[dict]:
+    if not isinstance(origin, list):
+        return []
+    items = daily.get("items") if isinstance(daily.get("items"), list) else []
+    out = []
+    for n in origin:
+        try:
+            item = items[int(n) - 1]
+        except (IndexError, ValueError, TypeError):
+            continue
+        if not isinstance(item, dict):
+            continue
+        out.append(
+            {
+                "id": str(item.get("id") or ""),
+                "title": str(item.get("title") or ""),
+                "source": str(item.get("source") or ""),
+                "url": str(item.get("url") or ""),
+                "createdAt": str(item.get("createdAt") or ""),
+            }
+        )
+    return out
+
+
+def section_entry_key(daily: dict, section: dict, item: dict) -> str:
+    origins = resolve_origins(daily, item.get("origin"))
+    ids = ",".join(sorted({o["id"] for o in origins if o.get("id")}))
+    basis = ids or f"{section.get('key')}|{str(item.get('title') or '').strip()}"
+    return f"sec:{section.get('key')}:{sha1short(basis)}"
+
+
+def entries_from_daily(daily: dict) -> list[dict]:
+    day = str(daily.get("date") or "")
+    out: list[dict] = []
+    for section in daily.get("sections") if isinstance(daily.get("sections"), list) else []:
+        if not isinstance(section, dict):
+            continue
+        for item in section.get("items") if isinstance(section.get("items"), list) else []:
+            if not isinstance(item, dict):
+                continue
+            out.append(
+                {
+                    "key": section_entry_key(daily, section, item),
+                    "kind": "section",
+                    "sectionKey": str(section.get("key") or ""),
+                    "sectionTitle": str(section.get("title") or ""),
+                    "day": day,
+                    "title": str(item.get("title") or ""),
+                    "summary": str(item.get("summary") or ""),
+                    "action": str(item.get("action") or ""),
+                    "origins": resolve_origins(daily, item.get("origin")),
+                }
+            )
+    for todo in daily.get("todos") if isinstance(daily.get("todos"), list) else []:
+        text = str(todo or "").strip()
+        if not text:
+            continue
+        out.append(
+            {
+                "key": f"todo:{sha1short(text)}",
+                "kind": "todo",
+                "sectionKey": "todos",
+                "sectionTitle": "待办",
+                "day": day,
+                "title": text,
+                "summary": "",
+                "action": "",
+                "origins": [],
+            }
+        )
+    learning = daily.get("learning") if isinstance(daily.get("learning"), dict) else {}
+    for cand in learning.get("candidates") if isinstance(learning.get("candidates"), list) else []:
+        if not isinstance(cand, dict) or not cand.get("title"):
+            continue
+        title = str(cand.get("title")).strip()
+        out.append(
+            {
+                "key": f"cand:{sha1short(title)}",
+                "kind": "candidate",
+                "sectionKey": "learning",
+                "sectionTitle": "学习候选",
+                "day": day,
+                "title": title,
+                "summary": str(cand.get("goal") or ""),
+                "action": str(cand.get("why") or ""),
+                "origins": resolve_origins(daily, cand.get("origin")),
+            }
+        )
+    return out
+
+
+def recent_report_days(days: int = REVIEW_DAYS) -> list[str]:
+    try:
+        names = [p.name for p in DAILY_DIR.glob("*.json")]
+    except OSError:
+        return []
+    today = now_local(load_config()).strftime("%Y-%m-%d")
+    out = []
+    for name in names:
+        match = re.match(r"^(\d{4}-\d{2}-\d{2})\.json$", name)
+        if match and match.group(1) <= today:
+            out.append(match.group(1))
+    out.sort()
+    return out[-days:]
+
+
+def entry_index(days: int = REVIEW_DAYS) -> dict[str, dict]:
+    by_key: dict[str, dict] = {}
+    for day in recent_report_days(days):
+        daily = read_daily(day)
+        if not daily:
+            continue
+        for entry in entries_from_daily(daily):
+            existing = by_key.get(entry["key"])
+            if not existing:
+                item = dict(entry)
+                item["firstDay"] = entry["day"]
+                item["latestDay"] = entry["day"]
+                by_key[entry["key"]] = item
+            else:
+                if entry["day"] < existing["firstDay"]:
+                    existing["firstDay"] = entry["day"]
+                if entry["day"] >= existing["latestDay"]:
+                    existing["latestDay"] = entry["day"]
+                    for field in (
+                        "title",
+                        "summary",
+                        "action",
+                        "origins",
+                        "kind",
+                        "sectionKey",
+                        "sectionTitle",
+                    ):
+                        existing[field] = entry[field]
+    return by_key
+
+
+def is_reviewable(entry: dict) -> bool:
+    if not entry:
+        return False
+    if entry.get("kind") in {"todo", "candidate"}:
+        return True
+    return entry.get("kind") == "section" and entry.get("sectionKey") in REVIEW_SECTION_KEYS
+
+
+def age_in_days(day: str, today: str) -> int:
+    try:
+        start = datetime.strptime(day, "%Y-%m-%d")
+        now = datetime.strptime(today, "%Y-%m-%d")
+        return max(0, int(round((now - start).total_seconds() / 86400)))
+    except (ValueError, TypeError):
+        return 0
+
+
+def review_queue(cfg: dict, days: int = REVIEW_DAYS, limit: int = REVIEW_LIMIT) -> list[dict]:
+    by_key = entry_index(days)
+    states = read_actions().get("items") or {}
+    now = now_local(cfg)
+    today = now.strftime("%Y-%m-%d")
+    rows = []
+    for entry in by_key.values():
+        if not is_reviewable(entry):
+            continue
+        state = states.get(entry["key"]) or {}
+        status = str(state.get("status") or "open")
+        if status in {"done", "dismissed"}:
+            continue
+        pinned = bool(state.get("pinned"))
+        reason = ""
+        if status == "snoozed":
+            until = parse_datetime(str(state.get("snoozeUntil") or ""), now.tzinfo)
+            if until and until > now:
+                continue
+            reason = "推迟到期"
+        elif not pinned:
+            age = age_in_days(entry.get("firstDay") or "", today)
+            reason = f"已放 {age} 天" if age > 0 else "今天新增"
+        if pinned:
+            reason = "置顶"
+        rows.append({"entry": entry, "state": state, "reason": reason, "pinned": pinned})
+    rows.sort(
+        key=lambda row: (
+            not row["pinned"],
+            row["state"].get("status") != "snoozed",
+            row["entry"].get("firstDay") or "",
+            row["entry"].get("key") or "",
+        )
+    )
+    return rows[:limit]
+
+
+def find_entry(key: str) -> dict | None:
+    if not key:
+        return None
+    found = entry_index(REVIEW_DAYS).get(key)
+    if found:
+        return found
+    state = (read_actions().get("items") or {}).get(key)
+    if not state:
+        return None
+    return {
+        "key": key,
+        "kind": state.get("kind") or "section",
+        "sectionKey": state.get("sectionKey") or "",
+        "sectionTitle": state.get("sectionTitle")
+        or ("待办" if state.get("kind") == "todo" else "记录"),
+        "day": state.get("day") or "",
+        "latestDay": state.get("day") or "",
+        "title": state.get("title") or "已归档条目",
+        "summary": state.get("summary") or "",
+        "action": "",
+        "origins": [],
+        "firstDay": state.get("day") or "",
+    }
+
+
+def apply_action(cfg: dict, key: str, action: str, days: int = 3, payload: dict | None = None) -> dict:
+    key = str(key or "").strip()
+    if not key:
+        raise ValueError("缺少条目")
+    action = str(action or "").strip().lower()
+    payload = payload if isinstance(payload, dict) else {}
+    actions = read_actions()
+    items = actions.setdefault("items", {})
+    cur = dict(items.get(key) or {"status": "open", "pinned": False})
+    entry = find_entry(key)
+    if not entry and payload.get("title"):
+        day = str(payload.get("day") or now_local(cfg).strftime("%Y-%m-%d"))
+        entry = {
+            "kind": payload.get("kind") or "section",
+            "sectionKey": payload.get("sectionKey") or "",
+            "sectionTitle": payload.get("sectionTitle") or "",
+            "day": day,
+            "latestDay": day,
+            "title": str(payload.get("title"))[:160],
+            "summary": str(payload.get("summary") or "")[:240],
+            "action": "",
+            "origins": [],
+        }
+    now = now_local(cfg)
+    if action == "undo":
+        prev = cur.get("prev")
+        if not isinstance(prev, dict):
+            raise ValueError("没有可撤销的操作")
+        restored = {
+            **cur,
+            "status": prev.get("status") or "open",
+            "pinned": bool(prev.get("pinned")),
+            "updatedAt": iso(now),
+        }
+        if prev.get("snoozeUntil"):
+            restored["snoozeUntil"] = prev["snoozeUntil"]
+        else:
+            restored.pop("snoozeUntil", None)
+        restored.pop("prev", None)
+        items[key] = restored
+        if not write_actions(actions):
+            raise RuntimeError("保存失败，请检查存储目录")
+        return {"ok": True, "key": key, "state": restored}
+    prev = {"status": cur.get("status") or "open", "pinned": bool(cur.get("pinned"))}
+    if cur.get("snoozeUntil"):
+        prev["snoozeUntil"] = cur["snoozeUntil"]
+    if action == "done":
+        patch = {"status": "done", "pinned": False}
+    elif action == "snooze":
+        try:
+            days = max(1, min(90, int(days or 3)))
+        except (TypeError, ValueError):
+            days = 3
+        until = datetime.now(timezone.utc) + timedelta(days=days)
+        patch = {
+            "status": "snoozed",
+            "pinned": False,
+            "snoozeUntil": until.isoformat().replace("+00:00", "Z"),
+        }
+    elif action == "pin":
+        patch = {"pinned": True}
+    elif action == "unpin":
+        patch = {"pinned": False}
+    elif action == "dismiss":
+        patch = {"status": "dismissed", "pinned": False}
+    else:
+        raise ValueError("不支持的操作")
+    nxt = {**cur, **patch, "updatedAt": iso(now), "prev": prev}
+    nxt.setdefault("status", "open")
+    if action in {"pin", "unpin"}:
+        nxt["status"] = cur.get("status") or "open"
+    if entry:
+        nxt["kind"] = entry.get("kind") or nxt.get("kind") or "section"
+        nxt["day"] = entry.get("latestDay") or entry.get("day") or now.strftime("%Y-%m-%d")
+        nxt["title"] = str(entry.get("title") or "")[:160]
+        nxt["sectionKey"] = entry.get("sectionKey") or ""
+        nxt["summary"] = str(entry.get("summary") or "")[:240]
+    items[key] = nxt
+    if not write_actions(actions):
+        raise RuntimeError("保存失败，请检查存储目录")
+    return {"ok": True, "key": key, "state": nxt}
+
+
+def todos_payload(cfg: dict, days: int = 14) -> list[dict]:
+    states = read_actions().get("items") or {}
+    rows = []
+    for entry in entry_index(days).values():
+        if entry.get("kind") != "todo":
+            continue
+        rows.append({**entry, "state": dict(states.get(entry["key"]) or {})})
+    rows.sort(
+        key=lambda row: (
+            1 if row["state"].get("status") in {"done", "dismissed"} else 0,
+            0 if row["state"].get("pinned") else 1,
+            row.get("firstDay") or "",
+            row.get("key") or "",
+        )
+    )
+    return rows
+
+
+# ------------------------------------------------------------- deep thinking
+def thinking_path(item_id: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", str(item_id or "item"))
+    return THINKING_DIR / f"{safe}.json"
+
+
+def load_thinking(item_id: str) -> dict:
+    path = thinking_path(item_id)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            data.setdefault("turns", [])
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"itemId": str(item_id), "item": {}, "updatedAt": "", "turns": []}
+
+
+def save_thinking(item_id: str, session: dict) -> None:
+    THINKING_DIR.mkdir(parents=True, exist_ok=True)
+    path = thinking_path(item_id)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(session, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def find_item(item_id: str) -> dict | None:
+    for item in load_inbox():
+        if str(item.get("id")) == str(item_id):
+            return item
+    return None
+
+
+def think_item(cfg: dict, item_id: str, mode: str, text: str) -> dict:
+    item = find_item(item_id)
+    if not item:
+        raise ValueError("这条记录已经不在收件库里")
+    mode = str(mode or "followup").strip().lower()
+    if mode not in {"followup", "context", "organize"}:
+        raise ValueError("不支持的深入思考方式")
+    text = str(text or "").strip()
+    if mode != "organize" and not text:
+        raise ValueError("先写下你的问题或补充")
+    session = load_thinking(item_id)
+    session["item"] = {
+        "id": item.get("id"),
+        "title": item.get("title"),
+        "source": item.get("source"),
+        "createdAt": item.get("createdAt"),
+        "url": item.get("url"),
+    }
+    guides = {
+        "followup": (
+            "你是用户每日大脑的深入思考助手。只依据原始记录、后续追问和用户补充来回答，"
+            "不要编造；中文，具体，必要时指出不确定的地方，并在结尾给一个可以继续追问的方向。"
+        ),
+        "context": (
+            "用户会给这条记录补充背景。请把补充和原始记录结合起来，说明这意味着什么、"
+            "还能从哪些角度看、值得继续追踪什么。中文，具体，不编造。"
+        ),
+        "organize": (
+            "把这条记录整理成一个值得继续思考的问题。只输出一个 JSON 对象，不要 Markdown 代码块："
+            '{"question":"一个具体而开放的问题","why":"为什么值得继续想","angles":["可以切入的角度"],'
+            '"nextStep":"下一步可以做什么"}。中文，问题要具体，不要编造原文没有的事实。'
+        ),
+    }
+    history_lines = []
+    for turn in (session.get("turns") or [])[-8:]:
+        if not isinstance(turn, dict) or turn.get("error"):
+            continue
+        label = {"followup": "追问", "context": "补充背景", "organize": "整理问题"}.get(
+            str(turn.get("mode") or ""), "思考"
+        )
+        if turn.get("prompt"):
+            history_lines.append(f"- {label}：{str(turn.get('prompt'))[:400]}")
+        if turn.get("answer"):
+            history_lines.append(f"  回答：{str(turn.get('answer'))[:800]}")
+    user_content = (
+        "原始记录：\n"
+        f"标题：{item.get('title')}\n"
+        f"来源：{source_name(item.get('source'))}\n"
+        f"时间：{item.get('createdAt')}\n"
+        f"原文：{_trim_text(item.get('text'), 3000)}\n"
+    )
+    if history_lines:
+        user_content += "\n之前的思考：\n" + "\n".join(history_lines) + "\n"
+    if text:
+        user_content += f"\n这次的{'补充背景' if mode == 'context' else '追问' if mode == 'followup' else '补充要求'}：\n{text}\n"
+    messages = [
+        {"role": "system", "content": guides[mode]},
+        {"role": "user", "content": user_content},
+    ]
+    answer = ""
+    error = ""
+    parsed = None
+    try:
+        reply = llm_chat(cfg, messages, max_tokens=1200)
+        if mode == "organize":
+            parsed = parse_json_reply(reply)
+            if parsed:
+                answer = json.dumps(parsed, ensure_ascii=False)
+            else:
+                answer = reply
+        else:
+            answer = reply
+        if not answer:
+            error = "模型没有返回内容"
+    except Exception as exc:  # noqa: BLE001
+        error = str(exc)[:400]
+        log(f"think {item_id} {mode} failed:\n{traceback.format_exc()}")
+    turn = {
+        "id": uuid.uuid4().hex[:10],
+        "mode": mode,
+        "prompt": text,
+        "answer": answer,
+        "at": iso(now_local(cfg)),
+        "error": error,
+    }
+    if parsed:
+        turn["question"] = str(parsed.get("question") or "")
+        turn["why"] = str(parsed.get("why") or "")
+        turn["angles"] = parsed.get("angles") if isinstance(parsed.get("angles"), list) else []
+        turn["nextStep"] = str(parsed.get("nextStep") or "")
+    session.setdefault("turns", []).append(turn)
+    session["updatedAt"] = iso(now_local(cfg))
+    save_thinking(item_id, session)
+    return {
+        "ok": bool(answer) and not error,
+        "itemId": str(item_id),
+        "turn": turn,
+        "session": session,
+        "error": error,
+    }
+
+
+# -------------------------------------------------------------- topics/plans
+def load_topics() -> dict:
+    try:
+        data = json.loads(TOPICS_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("items"), list):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"version": 1, "items": []}
+
+
+def save_topics(data: dict) -> None:
+    ensure_dirs()
+    tmp = TOPICS_PATH.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(TOPICS_PATH)
+
+
+def update_topics(cfg: dict, payload: dict) -> dict:
+    action = str(payload.get("action") or "add").strip().lower()
+    data = load_topics()
+    items = data["items"]
+    now = iso(now_local(cfg))
+    if action == "add":
+        title = str(payload.get("title") or "").strip()[:120]
+        if not title:
+            raise ValueError("主题不能为空")
+        for topic in items:
+            if str(topic.get("title")) == title:
+                return {"ok": True, "item": topic, "created": False}
+        entry = {
+            "id": "t-" + uuid.uuid4().hex[:10],
+            "title": title,
+            "goal": str(payload.get("goal") or "")[:300],
+            "why": str(payload.get("why") or "")[:300],
+            "status": "want",
+            "createdAt": now,
+            "updatedAt": now,
+            "planId": "",
+        }
+        items.append(entry)
+        save_topics(data)
+        return {"ok": True, "item": entry, "created": True}
+    if action == "update":
+        tid = str(payload.get("id") or "")
+        for topic in items:
+            if topic.get("id") == tid:
+                for field in ("title", "goal", "why", "status", "planId"):
+                    if field in payload:
+                        topic[field] = str(payload.get(field) or "")[:300]
+                topic["updatedAt"] = now
+                save_topics(data)
+                return {"ok": True, "item": topic}
+        raise ValueError("找不到这个主题")
+    if action == "delete":
+        tid = str(payload.get("id") or "")
+        kept = [topic for topic in items if topic.get("id") != tid]
+        if len(kept) == len(items):
+            raise ValueError("找不到这个主题")
+        data["items"] = kept
+        save_topics(data)
+        return {"ok": True}
+    raise ValueError("不支持的主题操作")
+
+
+def related_items_for_topic(cfg: dict, topic: str, origin_ids=None, limit: int = 8) -> list[dict]:
+    inbox = load_inbox()
+    by_id = {str(it.get("id")): it for it in inbox}
+    out: list[dict] = []
+    seen: set[str] = set()
+    for rid in origin_ids or []:
+        item = by_id.get(str(rid))
+        if item and item["id"] not in seen:
+            out.append(item)
+            seen.add(item["id"])
+    words = [w for w in re.split(r"[\s,，。;；/|]+", topic) if len(w) >= 2]
+    if words:
+        for item in reversed(inbox):
+            if len(out) >= limit:
+                break
+            if item["id"] in seen:
+                continue
+            hay = (str(item.get("title") or "") + " " + str(item.get("text") or "")).lower()
+            if any(word.lower() in hay for word in words):
+                out.append(item)
+                seen.add(item["id"])
+    return out[:limit]
+
+
+def related_summaries(items: list[dict]) -> list[dict]:
+    return [
+        {
+            "id": it.get("id"),
+            "title": it.get("title"),
+            "source": it.get("source"),
+            "label": source_name(it.get("source")),
+            "text": str(it.get("text") or "")[:500],
+            "createdAt": it.get("createdAt"),
+        }
+        for it in items
+    ]
+
+
+def normalize_plan(data: dict, topic: str, goal: str, why: str) -> dict:
+    nodes = []
+    raw_nodes = data.get("nodes") if isinstance(data.get("nodes"), list) else []
+    for raw in raw_nodes:
+        if isinstance(raw, str):
+            raw = {"title": raw}
+        if not isinstance(raw, dict):
+            continue
+        title = str(raw.get("title") or raw.get("name") or "").strip()[:120]
+        if not title:
+            continue
+        tasks = raw.get("tasks") if isinstance(raw.get("tasks"), list) else []
+        nodes.append(
+            {
+                "title": title,
+                "goal": str(raw.get("goal") or "").strip()[:300],
+                "tasks": [str(x)[:200] for x in tasks][:6],
+                "check": str(raw.get("check") or "").strip()[:300],
+                "videos": str(raw.get("videos") or raw.get("video") or "").strip()[:300],
+            }
+        )
+        if len(nodes) >= 12:
+            break
+    if not nodes:
+        nodes = [
+            {
+                "title": "先弄清核心概念",
+                "goal": goal or f"弄清 {topic} 最值得先学的 3 个概念",
+                "tasks": ["列出 3 个最想解决的问题", "看 1–2 个入门视频并记下要点"],
+                "check": "能用自己的话复述核心概念",
+                "videos": f"{topic} 入门 视频",
+            }
+        ]
+    schedule = []
+    raw_schedule = data.get("schedule") if isinstance(data.get("schedule"), list) else []
+    for raw in raw_schedule:
+        if isinstance(raw, str):
+            schedule.append({"week": "", "focus": raw[:200]})
+        elif isinstance(raw, dict):
+            schedule.append(
+                {
+                    "week": str(raw.get("week") or "")[:40],
+                    "focus": str(raw.get("focus") or raw.get("goal") or "")[:200],
+                }
+            )
+        if len(schedule) >= 12:
+            break
+    now = iso(now_local(load_config()))
+    return {
+        "id": "p-" + uuid.uuid4().hex[:12],
+        "topic": str(data.get("title") or topic).strip()[:120],
+        "topicInput": topic,
+        "goal": str(data.get("goal") or goal).strip()[:400],
+        "why": str(why).strip()[:400],
+        "summary": str(data.get("summary") or "").strip()[:600],
+        "nodes": nodes,
+        "schedule": schedule,
+        "status": "draft",
+        "createdAt": now,
+        "updatedAt": now,
+        "source": "daily-mind-app",
+    }
+
+
+def generate_plan(cfg: dict, payload: dict) -> dict:
+    payload = payload if isinstance(payload, dict) else {}
+    topic = str(payload.get("topic") or "").strip()
+    goal = str(payload.get("goal") or "").strip()
+    why = str(payload.get("why") or "").strip()
+    topic_id = str(payload.get("topicId") or "").strip()
+    if topic_id:
+        for topic_item in load_topics()["items"]:
+            if topic_item.get("id") == topic_id:
+                topic = topic or str(topic_item.get("title") or "")
+                goal = goal or str(topic_item.get("goal") or "")
+                why = why or str(topic_item.get("why") or "")
+                break
+    if not topic:
+        raise ValueError("先写一个想学的主题")
+    origin_ids = payload.get("origin") if isinstance(payload.get("origin"), list) else []
+    related = related_items_for_topic(cfg, topic, origin_ids)
+    lines = []
+    for index, item in enumerate(related, 1):
+        lines.append(
+            f"[{index}] 来源:{source_name(item.get('source'))} 标题:{item.get('title')}\n"
+            f"{_trim_text(item.get('text'), 500)}"
+        )
+    context = "\n\n".join(lines) or "（没有找到直接相关的记录）"
+    system = (
+        "你是用户每日大脑的学习计划助手。根据主题和用户记录，制定可执行、以视频学习优先的短期学习计划。"
+        "只输出一个 JSON 对象，不要 Markdown 代码块，不要编造用户已有的进度。"
+        "引用学习资料时，如果没有把握给出确切链接，就只写搜索关键词。"
+    )
+    user = (
+        f"想学的主题：{topic}\n学习目标：{goal or '（未指定，请给一个可检查的目标）'}\n"
+        f"起因：{why or '（未指定）'}\n\n相关记录：\n{context}\n\n"
+        "请输出如下 JSON：\n"
+        '{"title":"计划标题","goal":"可检查的目标","summary":"一两句总览",'
+        '"nodes":[{"title":"节点","goal":"节点目标","tasks":["具体任务"],"check":"怎么算学会","videos":"视频搜索关键词或建议"}],'
+        '"schedule":[{"week":"第 1 周","focus":"重点"}]}\n'
+        "节点控制在 3–8 个，每个节点 2–4 个任务，优先能看视频实操的内容。"
+    )
+    try:
+        reply = llm_chat(cfg, [{"role": "system", "content": system}, {"role": "user", "content": user}], max_tokens=1800)
+        data = parse_json_reply(reply)
+        if data is None:
+            raise RuntimeError("模型返回不是合法 JSON")
+    except Exception as exc:  # noqa: BLE001
+        log(f"plan generate failed:\n{traceback.format_exc()}")
+        return {
+            "ok": False,
+            "error": str(exc)[:400],
+            "draft": None,
+            "related": related_summaries(related),
+        }
+    plan = normalize_plan(data, topic, goal, why)
+    return {"ok": True, "draft": plan, "related": related_summaries(related), "error": ""}
+
+
+def list_plans() -> list[dict]:
+    out = []
+    try:
+        files = sorted(PLANS_DIR.glob("*.json"))
+    except OSError:
+        files = []
+    for path in files:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                out.append(data)
+        except (OSError, ValueError):
+            continue
+    out.sort(key=lambda row: str(row.get("updatedAt") or row.get("savedAt") or ""), reverse=True)
+    return out
+
+
+def save_plan(cfg: dict, payload: dict) -> dict:
+    plan = payload.get("plan") if isinstance(payload.get("plan"), dict) else payload
+    if not isinstance(plan, dict):
+        raise ValueError("没有学习计划")
+    topic = str(plan.get("topic") or "").strip()
+    if not topic:
+        raise ValueError("学习计划缺少主题")
+    topic_id = str(payload.get("topicId") or plan.get("topicId") or "").strip()
+    plan_id = str(plan.get("id") or "").strip()
+    if not re.match(r"^p-[A-Za-z0-9]+$", plan_id):
+        plan_id = "p-" + uuid.uuid4().hex[:12]
+    now = iso(now_local(cfg))
+    saved = {
+        **plan,
+        "id": plan_id,
+        "topic": topic[:120],
+        "status": "saved",
+        "savedAt": now,
+        "updatedAt": now,
+    }
+    saved.pop("topicId", None)
+    PLANS_DIR.mkdir(parents=True, exist_ok=True)
+    path = PLANS_DIR / f"{plan_id}.json"
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(saved, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    if topic_id:
+        topics = load_topics()
+        for topic_item in topics["items"]:
+            if topic_item.get("id") == topic_id:
+                topic_item["status"] = "learning"
+                topic_item["planId"] = plan_id
+                topic_item["updatedAt"] = now
+        save_topics(topics)
+    return saved
+
+
+def update_plan(cfg: dict, payload: dict) -> dict:
+    plan_id = str(payload.get("id") or "").strip()
+    if not re.match(r"^p-[A-Za-z0-9]+$", plan_id):
+        raise ValueError("找不到学习计划")
+    path = PLANS_DIR / f"{plan_id}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise ValueError("找不到学习计划") from None
+    if not isinstance(data, dict):
+        raise ValueError("找不到学习计划")
+    status = str(payload.get("status") or "").strip().lower()
+    if status in {"saved", "active", "done"}:
+        data["status"] = "saved" if status == "active" else status
+    data["updatedAt"] = iso(now_local(cfg))
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return data
+
+
+def delete_plan(cfg: dict, payload: dict) -> dict:
+    plan_id = str(payload.get("id") or "").strip()
+    if not re.match(r"^p-[A-Za-z0-9]+$", plan_id):
+        raise ValueError("找不到学习计划")
+    path = PLANS_DIR / f"{plan_id}.json"
+    try:
+        path.unlink()
+    except OSError:
+        raise ValueError("找不到学习计划") from None
+    return {"ok": True}
+
+
+def recent_learning_candidates(cfg: dict, days: int = 14) -> list[dict]:
+    out: list[dict] = []
+    seen: set[str] = set()
+    for day in reversed(recent_report_days(days)):
+        daily = read_daily(day)
+        if not daily:
+            continue
+        learning = daily.get("learning") if isinstance(daily.get("learning"), dict) else {}
+        daily_items = daily.get("items") if isinstance(daily.get("items"), list) else []
+        for candidate in learning.get("candidates") or []:
+            if not isinstance(candidate, dict):
+                continue
+            title = str(candidate.get("title") or "").strip()
+            if not title or title in seen:
+                continue
+            seen.add(title)
+            origins = []
+            for n in candidate.get("origin") or []:
+                try:
+                    origin_item = daily_items[int(n) - 1]
+                except (IndexError, ValueError, TypeError):
+                    continue
+                if isinstance(origin_item, dict) and origin_item.get("id"):
+                    origins.append(origin_item.get("id"))
+            out.append(
+                {
+                    "title": title,
+                    "goal": str(candidate.get("goal") or ""),
+                    "why": str(candidate.get("why") or ""),
+                    "day": day,
+                    "origin": origins,
+                }
+            )
+            if len(out) >= 20:
+                return out
+    return out
+
+
+def learning_payload(cfg: dict) -> dict:
+    topics = load_topics()["items"]
+    plans = list_plans()
+    candidates = recent_learning_candidates(cfg, 14)
+    saved_titles = {str(topic.get("title")) for topic in topics}
+    for candidate in candidates:
+        candidate["saved"] = candidate["title"] in saved_titles
+    return {
+        "topics": topics,
+        "candidates": candidates,
+        "plans": plans,
+        "space": learning_next(cfg),
+    }
+
+
+# ------------------------------------------------------------------ app data
+def inbox_payload(cfg: dict, q: str = "", source: str = "", limit=50, offset=0) -> dict:
+    items = load_inbox()
+    all_sources: dict[str, int] = {}
+    for item in items:
+        src = str(item.get("source") or "unknown")
+        all_sources[src] = all_sources.get(src, 0) + 1
+    term = str(q or "").strip().lower()
+    source_filter = str(source or "").strip().lower()
+    filtered = []
+    for item in items:
+        src = str(item.get("source") or "unknown").lower()
+        if source_filter and src != source_filter:
+            continue
+        if term:
+            hay = (
+                str(item.get("title") or "")
+                + " "
+                + str(item.get("text") or "")
+                + " "
+                + " ".join(str(x) for x in (item.get("tags") or []))
+            ).lower()
+            if term not in hay:
+                continue
+        filtered.append(item)
+    try:
+        limit = max(1, min(200, int(limit or 50)))
+    except (TypeError, ValueError):
+        limit = 50
+    try:
+        offset = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        offset = 0
+    ordered = filtered[::-1]
+    page = ordered[offset : offset + limit]
+    return {
+        "items": page,
+        "total": len(filtered),
+        "totalAll": len(items),
+        "offset": offset,
+        "limit": limit,
+        "hasMore": offset + limit < len(filtered),
+        "sources": [
+            {"id": key, "label": source_name(key), "count": count}
+            for key, count in sorted(all_sources.items(), key=lambda kv: -kv[1])
+        ],
+    }
+
+
+def today_payload(cfg: dict, day: str | None = None) -> dict:
+    day = day or now_local(cfg).strftime("%Y-%m-%d")
+    daily = read_daily(day)
+    status = load_status()
+    collected = status.get("collected") if isinstance(status.get("collected"), dict) else {}
+    sources = []
+    failed = []
+    for src, entry in collected.items():
+        if not isinstance(entry, dict):
+            continue
+        error = str(entry.get("error") or "")
+        ok = bool(entry.get("ok", True)) and not error
+        row = {
+            "source": src,
+            "label": source_name(src),
+            "ok": ok,
+            "error": error,
+            "at": str(entry.get("at") or ""),
+            "added": entry.get("added", 0),
+            "fetched": entry.get("fetched", 0),
+        }
+        sources.append(row)
+        if not ok:
+            failed.append(row)
+    for src, source_cfg in (cfg.get("sources") or {}).items():
+        if isinstance(source_cfg, dict) and source_cfg.get("enabled", True):
+            if not any(row["source"] == src for row in sources):
+                sources.append(
+                    {
+                        "source": src,
+                        "label": source_name(src),
+                        "ok": True,
+                        "error": "",
+                        "at": "",
+                        "added": 0,
+                        "fetched": 0,
+                        "pending": True,
+                    }
+                )
+    inbox = load_inbox()
+    today_count = sum(1 for item in inbox if str(item.get("createdAt") or "").startswith(day))
+    return {
+        "date": day,
+        "daily": daily,
+        "review": review_queue(cfg),
+        "sources": sources,
+        "failedSources": failed,
+        "status": status,
+        "counts": {"inbox": len(inbox), "today": today_count},
+        "summaryTime": cfg.get("summaryTime"),
+        "model": model_public_config(cfg),
+    }
+
+
+def list_reports() -> dict:
+    daily = []
+    try:
+        daily_files = sorted(DAILY_DIR.glob("*.json"))
+    except OSError:
+        daily_files = []
+    for path in daily_files:
+        match = re.match(r"^(\d{4}-\d{2}-\d{2})\.json$", path.name)
+        if not match:
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        daily.append(
+            {
+                "date": match.group(1),
+                "generatedAt": data.get("generatedAt", ""),
+                "summary": str(data.get("summary") or "")[:120],
+                "itemCount": data.get("itemCount", 0),
+                "error": str(data.get("error") or ""),
+                "fallback": bool(data.get("fallback")),
+            }
+        )
+    daily.sort(key=lambda row: row["date"], reverse=True)
+    weekly = []
+    monthly = []
+    try:
+        weekly_files = sorted(WEEKLY_DIR.glob("*.json"))
+    except OSError:
+        weekly_files = []
+    for path in weekly_files:
+        match = re.match(r"^(\d{4}-\d{2}-\d{2})-(\d+)d$", path.stem)
+        if not match:
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        days = int(match.group(2))
+        row = {
+            "id": path.stem,
+            "date": match.group(1),
+            "days": days,
+            "generatedAt": data.get("generatedAt", ""),
+            "summary": str(data.get("summary") or "")[:120],
+            "itemCount": data.get("itemCount", 0),
+            "error": str(data.get("error") or ""),
+        }
+        (monthly if days >= 30 else weekly).append(row)
+    weekly.sort(key=lambda row: (row["date"], row["id"]), reverse=True)
+    monthly.sort(key=lambda row: (row["date"], row["id"]), reverse=True)
+    return {"daily": daily, "weekly": weekly, "monthly": monthly}
+
+
+def read_report(kind: str, date: str | None = None, report_id: str | None = None, days=None) -> dict | None:
+    kind = str(kind or "daily").strip().lower()
+    if kind == "daily":
+        day = str(date or now_local(load_config()).strftime("%Y-%m-%d"))
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", day):
+            return None
+        return read_daily(day)
+    if kind not in {"weekly", "monthly"}:
+        return None
+    if report_id:
+        stem = str(report_id).strip()
+        if not re.match(r"^\d{4}-\d{2}-\d{2}-\d+d$", stem):
+            return None
+    else:
+        day = str(date or now_local(load_config()).strftime("%Y-%m-%d"))
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", day):
+            return None
+        try:
+            count = int(days or (30 if kind == "monthly" else 7))
+        except (TypeError, ValueError):
+            count = 30 if kind == "monthly" else 7
+        stem = f"{day}-{count}d"
+    try:
+        data = json.loads((WEEKLY_DIR / f"{stem}.json").read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def generate_report(cfg: dict, payload: dict) -> dict:
+    kind = str(payload.get("type") or payload.get("kind") or "daily").strip().lower()
+    date = str(payload.get("date") or "").strip() or None
+    if kind == "daily":
+        with run_guard():
+            data = summarize_day(date, cfg, collect_first=False)
+        return {"ok": True, "type": "daily", "report": data}
+    if kind == "weekly":
+        days = 7
+    elif kind == "monthly":
+        days = 30
+    else:
+        raise ValueError("不支持的报告类型")
+    with run_guard():
+        report = weekly_review(cfg, days, end_date=date)
+    return {"ok": True, "type": kind, "report": report}
+
+
 # -------------------------------------------------------------------- server
 class Handler(BaseHTTPRequestHandler):
     server_version = "DailyMind/1.0"
@@ -1410,6 +2675,42 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # noqa: A003
         log("http " + fmt % args)
 
+    def _serve_static(self, url_path: str) -> None:
+        import mimetypes
+
+        rel = url_path[len("/app/") :] if url_path.startswith("/app/") else ""
+        if not rel or rel.endswith("/"):
+            rel += "index.html"
+        target = (APP_DIR / rel).resolve()
+        try:
+            target.relative_to(APP_DIR.resolve())
+        except ValueError:
+            self._json(404, {"error": "没有这个文件"})
+            return
+        if not target.is_file():
+            self._json(404, {"error": "没有这个文件"})
+            return
+        ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+        if target.suffix == ".js":
+            ctype = "text/javascript; charset=utf-8"
+        elif target.suffix == ".html":
+            ctype = "text/html; charset=utf-8"
+        elif target.suffix == ".css":
+            ctype = "text/css; charset=utf-8"
+        elif target.suffix in {".json", ".webmanifest"}:
+            ctype = "application/json; charset=utf-8"
+        try:
+            body = target.read_bytes()
+        except OSError:
+            self._json(404, {"error": "没有这个文件"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):  # noqa: N802
         from urllib.parse import parse_qs, urlparse
 
@@ -1417,8 +2718,16 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(url.query)
         cfg = load_config()
         try:
+            if url.path in ("/", "/app"):
+                self.send_response(302)
+                self.send_header("Location", "/app/")
+                self.end_headers()
+                return
+            if url.path.startswith("/app/"):
+                self._serve_static(url.path)
+                return
             if url.path == "/health":
-                self._json(200, {"ok": True})
+                self._json(200, {"ok": True, "app": "daily-mind"})
             elif url.path == "/status":
                 st = load_status()
                 pid = None
@@ -1429,25 +2738,58 @@ class Handler(BaseHTTPRequestHandler):
                 st["daemonPid"] = pid
                 st["daemonAlive"] = bool(pid and _pid_alive(pid))
                 self._json(200, st)
+            elif url.path == "/today":
+                day = (q.get("date") or [None])[0]
+                self._json(200, today_payload(cfg, day))
+            elif url.path == "/model":
+                self._json(200, model_public_config(cfg))
             elif url.path == "/daily":
                 data = read_daily((q.get("date") or [None])[0])
                 self._json(200 if data else 404, data or {"error": "还没有这一天的总结"})
+            elif url.path == "/reports":
+                self._json(200, list_reports())
+            elif url.path == "/report":
+                kind = (q.get("type") or [None])[0]
+                date = (q.get("date") or [None])[0]
+                report_id = (q.get("id") or [None])[0]
+                days = (q.get("days") or [None])[0]
+                data = read_report(kind, date, report_id, days)
+                self._json(200 if data else 404, data or {"error": "没有找到这份报告"})
             elif url.path == "/inbox":
-                limit = int((q.get("limit") or ["50"])[0])
-                items = load_inbox()
-                self._json(200, {"items": items[-limit:][::-1], "total": len(items)})
+                limit = (q.get("limit") or ["50"])[0]
+                offset = (q.get("offset") or ["0"])[0]
+                term = (q.get("q") or [""])[0]
+                source = (q.get("source") or [""])[0]
+                self._json(200, inbox_payload(cfg, term, source, limit, offset))
             elif url.path == "/search":
-                term = (q.get("q") or [""])[0].strip().lower()
-                items = [
-                    it
-                    for it in load_inbox()
-                    if term
-                    and (
-                        term in str(it.get("title", "")).lower()
-                        or term in str(it.get("text", "")).lower()
+                term = (q.get("q") or [""])[0]
+                source = (q.get("source") or [""])[0]
+                self._json(200, inbox_payload(cfg, term, source, 100, 0))
+            elif url.path == "/actions":
+                self._json(200, read_actions())
+            elif url.path == "/action-items":
+                try:
+                    days = int((q.get("days") or ["14"])[0])
+                except ValueError:
+                    days = 14
+                self._json(200, {"todos": todos_payload(cfg, days), "review": review_queue(cfg)})
+            elif url.path == "/thinking":
+                item_id = (q.get("itemId") or [""])[0]
+                if not item_id:
+                    self._json(400, {"error": "缺少 itemId"})
+                else:
+                    self._json(
+                        200,
+                        {"item": find_item(item_id), "session": load_thinking(item_id)},
                     )
-                ]
-                self._json(200, {"items": items[::-1][:100], "total": len(items)})
+            elif url.path == "/learning":
+                self._json(200, learning_payload(cfg))
+            elif url.path == "/plan":
+                plan_id = (q.get("id") or [""])[0]
+                found = next(
+                    (p for p in list_plans() if str(p.get("id")) == plan_id), None
+                )
+                self._json(200 if found else 404, found or {"error": "没有找到这个学习计划"})
             elif url.path == "/sources":
                 self._json(200, build_sources_payload())
             else:
@@ -1468,32 +2810,69 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(raw.decode("utf-8") or "{}")
             except ValueError:
                 body = {}
+            if not isinstance(body, dict):
+                body = {}
             if url.path == "/ingest":
-                item = normalize_item(body if isinstance(body, dict) else {}, cfg)
+                item = normalize_item(body, cfg)
                 added = append_items([item], cfg)
                 self._json(200, {"ok": True, "added": added, "item": item if added else None})
+            elif url.path == "/model":
+                self._json(200, {"ok": True, "model": save_model_config(body)})
+            elif url.path == "/model/test":
+                self._json(200, test_model_config(cfg))
             elif url.path == "/collect":
-                only = body.get("only") if isinstance(body, dict) else None
+                only = body.get("only")
                 with run_guard():
                     self._json(200, {"ok": True, "results": collect_all(cfg, force=True, only=only)})
             elif url.path == "/summarize":
-                day = body.get("date") if isinstance(body, dict) else None
-                collect_first = bool(body.get("collect", True)) if isinstance(body, dict) else True
+                day = body.get("date")
+                collect_first = bool(body.get("collect", True))
                 with run_guard():
                     data = summarize_day(day, cfg, collect_first=collect_first)
                 self._json(200, {"ok": True, "daily": data})
             elif url.path == "/weekly":
-                days = int(body.get("days", 7)) if isinstance(body, dict) else 7
+                days = int(body.get("days", 7))
                 with run_guard():
                     report = weekly_review(cfg, days)
                 self._json(200, {"ok": True, "report": report})
+            elif url.path == "/report/generate":
+                self._json(200, generate_report(cfg, body))
             elif url.path == "/ask":
-                question = str(body.get("question") or "") if isinstance(body, dict) else ""
-                day = body.get("date") if isinstance(body, dict) else None
+                question = str(body.get("question") or "")
+                day = body.get("date")
                 result = ask_today(cfg, question, day)
                 self._json(200, result)
+            elif url.path == "/action":
+                result = apply_action(
+                    cfg,
+                    str(body.get("key") or ""),
+                    str(body.get("action") or ""),
+                    body.get("days", 3),
+                    body,
+                )
+                self._json(200, {**result, "review": review_queue(cfg)})
+            elif url.path == "/think":
+                result = think_item(
+                    cfg,
+                    str(body.get("itemId") or ""),
+                    str(body.get("mode") or "followup"),
+                    str(body.get("text") or ""),
+                )
+                self._json(200, result)
+            elif url.path == "/topic":
+                self._json(200, update_topics(cfg, body))
+            elif url.path == "/plan/generate":
+                self._json(200, generate_plan(cfg, body))
+            elif url.path == "/plan/save":
+                self._json(200, {"ok": True, "plan": save_plan(cfg, body)})
+            elif url.path == "/plan/update":
+                self._json(200, {"ok": True, "plan": update_plan(cfg, body)})
+            elif url.path == "/plan/delete":
+                self._json(200, delete_plan(cfg, body))
             else:
                 self._json(404, {"error": "没有这个接口"})
+        except ValueError as exc:
+            self._json(400, {"error": str(exc)})
         except Exception as exc:  # noqa: BLE001
             log(traceback.format_exc())
             self._json(500, {"error": str(exc)})
