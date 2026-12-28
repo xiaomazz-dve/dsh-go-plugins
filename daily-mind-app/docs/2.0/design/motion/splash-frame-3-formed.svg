@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="开机动画 帧3：形成 Logo 并显示名称">
+  <defs>
+    <linearGradient id="f3-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1E2A6E"/>
+      <stop offset="1" stop-color="#6A3FE0"/>
+    </linearGradient>
+    <radialGradient id="f3-glow" cx="0.5" cy="0.38" r="0.5">
+      <stop offset="0" stop-color="#7C4DFF" stop-opacity="0.4"/>
+      <stop offset="1" stop-color="#7C4DFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#f3-bg)"/>
+  <ellipse cx="256" cy="230" rx="190" ry="170" fill="url(#f3-glow)"/>
+
+  <!-- 完整 Logo -->
+  <g transform="translate(256,220) scale(0.62) translate(-256,-268)">
+    <g fill="none" stroke="#F6F3FF" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M256 140 C202 136 152 156 138 200 C122 248 128 296 152 330 C168 352 170 378 156 402 C142 424 156 442 186 442 C216 442 238 428 246 404 C250 392 252 388 256 388"/>
+      <path d="M256 140 C310 136 360 156 374 200 C390 248 384 296 360 330 C344 352 342 378 356 402 C370 424 356 442 326 442 C296 442 274 428 266 404 C262 392 260 388 256 388"/>
+      <path d="M256 168 C250 236 250 284 256 352"/>
+      <path d="M190 192 C176 212 176 242 186 262" stroke-width="12"/>
+      <path d="M322 192 C336 212 336 242 326 262" stroke-width="12"/>
+    </g>
+    <g>
+      <circle cx="140" cy="196" r="16" fill="#B9A4FF"/>
+      <circle cx="372" cy="196" r="16" fill="#B9A4FF"/>
+      <circle cx="158" cy="330" r="14" fill="#F6F3FF"/>
+      <circle cx="354" cy="330" r="14" fill="#F6F3FF"/>
+    </g>
+    <path d="M392 94 L398 114 L418 120 L398 126 L392 146 L386 126 L366 120 L386 114 Z" fill="#F6F3FF"/>
+  </g>
+
+  <!-- 名称 -->
+  <text x="256" y="470" text-anchor="middle" font-family="'PingFang SC','HarmonyOS Sans SC','MiSans','Noto Sans CJK SC','Source Han Sans SC','Microsoft YaHei',system-ui,sans-serif" font-size="44" font-weight="700" fill="#F6F3FF">今日大脑</text>
+</svg>

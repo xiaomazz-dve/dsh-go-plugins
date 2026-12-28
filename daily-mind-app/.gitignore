@@ -9,3 +9,8 @@ dist/
 .gradle/
 app/build/
 local.properties
+
+# 由 syncBackend 从 ../local-daily-mind/backend 生成，不提交（单一来源）
+app/src/main/python/
+app/src/main/assets/app/
+

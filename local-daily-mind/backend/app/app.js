@@ -168,9 +168,17 @@
     return String(text == null ? '' : text).replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[已脱敏]');
   }
 
+  function currentToken() {
+    if (window.__dailyMindToken) return window.__dailyMindToken;
+    var m = /[?&]t=([^&#]+)/.exec(location.search || '');
+    return m ? decodeURIComponent(m[1]) : '';
+  }
+
   async function api(path, opts) {
     opts = opts || {};
     var init = { method: opts.method || 'GET', headers: {} };
+    var token = currentToken();
+    if (token) init.headers['X-DailyMind-Token'] = token;
     if (opts.body !== undefined) {
       init.headers['Content-Type'] = 'application/json';
       init.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
@@ -1533,7 +1541,9 @@
   function settingsSheetHtml() {
     var m = state.model;
     if (!m) return sheetHeader('模型设置') + '<div class="empty"><span class="loading"></span> <span class="muted small">正在读取模型配置…</span></div>';
-    var authOptions = [['auto', '自动（优先复用 DSH 登录）'], ['dsh-account', '只复用 DSH 账号'], ['bearer', '只用 API Key'], ['none', '不认证（本机模型）']];
+    var authOptions = isStandalone()
+      ? [['bearer', '只用 API Key'], ['none', '不认证（本机模型）']]
+      : [['auto', '自动（优先复用 DSH 登录）'], ['dsh-account', '只复用 DSH 账号'], ['bearer', '只用 API Key'], ['none', '不认证（本机模型）']];
     var test = state.modelTest;
     var testHtml = '';
     if (test) {
@@ -1541,13 +1551,19 @@
         (test.loading ? '正在测试连接…' : test.ok ? '连接正常：' + esc(test.reply || '') : '连接失败：' + esc(test.error || '')) + '</div></div>';
     }
     var tempDisplay = (m.temperature === null || m.temperature === undefined || m.temperature === '') ? 0.3 : m.temperature;
+    var keyHint = isStandalone()
+      ? 'Key 只保存在手机的安全存储（Android Keystore），不写进代码仓库，接口也不会返回明文。'
+      : 'Key 只保存在本机 DSH 目录（权限 600），不写进代码仓库，接口也不会返回明文。';
+    var dataNotice = isStandalone()
+      ? '数据保存在应用私有目录，其它应用读不到。'
+      : '数据默认保存在共享目录 /sdcard/Download/DSH-Go/DailyMind，其他能读这个目录的应用也可能看到你的记录。';
     return sheetHeader('模型设置') +
       '<div class="notice ' + (m.dshAvailable ? 'good' : 'warn') + '"><div class="grow">' +
-      (m.dshAvailable ? '检测到本机 DSH 已登录，' + (m.effectiveAuth === 'dsh-account' ? '当前优先复用 DSH 账号。' : '可在下面选择复用。') : '没有检测到可用的 DSH 登录；生成总结、报告、计划或深入思考前需要填写 API Key。') + '</div></div>' +
+      (isStandalone() ? '独立版用你自己的 API Key，不依赖 DSH 账号；生成总结、报告、计划或深入思考前需要填写 API Key。' : (m.dshAvailable ? '检测到本机 DSH 已登录，' + (m.effectiveAuth === 'dsh-account' ? '当前优先复用 DSH 账号。' : '可在下面选择复用。') : '没有检测到可用的 DSH 登录；生成总结、报告、计划或深入思考前需要填写 API Key。')) + '</div></div>' +
       '<button class="btn block mt-8" data-act="pin-shortcut">＋ 添加到主屏幕</button>' +
       '<div class="field"><label>接口地址</label><input id="set-base" type="text" value="' + esc(m.baseUrl || '') + '" placeholder="https://api.deepseek.com/v1" inputmode="url"></div>' +
       '<div class="field"><label>模型名</label><input id="set-name" type="text" value="' + esc(m.name || '') + '" placeholder="deepseek-chat"></div>' +
-      '<div class="field"><label>API Key</label><input id="set-key" type="password" placeholder="' + (m.hasApiKey ? '已保存 ' + esc(m.apiKeyHint) + '，留空不改' : '填写 API Key') + '" autocomplete="off"><div class="hint">Key 只保存在手机本机：/sdcard/Download/DSH-Go/DailyMind/.secrets.json（文件权限 600），不写进代码仓库，接口也不会返回明文。</div></div>' +
+      '<div class="field"><label>API Key</label><input id="set-key" type="password" placeholder="' + (m.hasApiKey ? '已保存 ' + esc(m.apiKeyHint) + '，留空不改' : '填写 API Key') + '" autocomplete="off"><div class="hint">' + keyHint + '</div></div>' +
       '<div class="switch-row"><span class="small">清除已保存的 API Key</span><input id="set-clear" type="checkbox"></div>' +
       '<div class="field"><label>认证方式</label><select id="set-auth">' + authOptions.map(function (pair) {
         return '<option value="' + pair[0] + '" ' + (m.auth === pair[0] ? 'selected' : '') + '>' + pair[1] + '</option>';
@@ -1557,7 +1573,7 @@
       '<div class="field"><label>temperature</label><input id="set-temp" type="number" min="0" max="2" step="0.1" value="' + tempDisplay + '"><div class="hint">填 0 可以保存。</div></div>' +
       '<div class="switch-row"><span class="small">关闭思考模式（disableThinking）</span><input id="set-thinking" type="checkbox" ' + (m.disableThinking ? 'checked' : '') + '></div>' +
       '</details>' +
-      '<div class="notice info" style="margin-top:10px"><div class="grow">数据默认保存在共享目录 /sdcard/Download/DSH-Go/DailyMind，其他能读这个目录的应用也可能看到你的记录。</div></div>' +
+      '<div class="notice info" style="margin-top:10px"><div class="grow">' + dataNotice + '</div></div>' +
       testHtml +
       '<div class="row" style="gap:8px"><button class="btn primary grow" data-act="settings-save">保存</button><button class="btn grow" data-act="settings-test">保存并测试</button></div>' +
       '<button class="btn ghost block mt-8" data-act="close-sheet">完成</button>';
@@ -1644,6 +1660,18 @@
     return '';
   }
 
+  function adapterAvailable(type) {
+    var catalog = (state.sources && state.sources.catalog) || [];
+    for (var i = 0; i < catalog.length; i++) {
+      if (catalog[i].type === type) return catalog[i].available !== false;
+    }
+    return true;
+  }
+
+  function isStandalone() {
+    return !!(state.sources && state.sources.standalone);
+  }
+
   function importWizardHtml() {
     var w = state.sheet;
     var stepIndex = { source: 0, guide: 1, input: 2, preview: 3, result: 4 };
@@ -1673,8 +1701,10 @@
       html += '<div class="small muted">从 ' + esc(name) + ' 导出：</div><ol class="method-list">' +
         guide.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>';
       var sid = sourceIdByType(w.source);
-      if (sid) {
+      if (adapterAvailable(w.source) && sid) {
         html += '<button class="btn block mt-8" data-act="import-auto" data-source="' + esc(w.source) + '">不用导出，自动读屏导入 ' + esc(name) + '</button>';
+      } else if (!adapterAvailable(w.source)) {
+        html += '<p class="tiny muted">当前版本不支持自动读屏导入 ' + esc(name) + '，用文件导入即可。</p>';
       } else {
         html += '<p class="tiny muted">还没有配置 ' + esc(name) + ' 来源，自动读屏导入不可用，用文件导入即可。</p>';
       }
@@ -1799,27 +1829,44 @@
   function sourcesSheetHtml() {
     var s = state.sources;
     if (!s) return sheetHeader('导入来源') + '<div class="empty"><span class="loading"></span> <span class="muted small">正在读取导入来源…</span></div>';
-    var html = sheetHeader('导入来源', '<div class="muted tiny" style="margin-bottom:8px">和 DSH Go 插件共用同一份配置，两边改的是同一份。</div>');
+    var standalone = isStandalone();
+    var subtitle = standalone
+      ? '独立版不包含自动采集，用「文件导入 / 系统分享 / 手动记录」即可。'
+      : '和 DSH Go 插件共用同一份配置，两边改的是同一份。';
+    var html = sheetHeader('导入来源', '<div class="muted tiny" style="margin-bottom:8px">' + subtitle + '</div>');
     var sources = s.sources || [];
-    if (!sources.length) html += '<div class="empty"><div class="empty-title">还没有导入来源</div><div class="empty-text">点下面的按钮添加一个。</div></div>';
+    if (!sources.length) {
+      html += standalone
+        ? '<div class="empty"><div class="empty-title">不需要配置来源</div><div class="empty-text">从其它 App 分享内容进来，点右上角「＋」手动记一条，或用「导入聊天记录」导入导出的文件。</div></div>'
+        : '<div class="empty"><div class="empty-title">还没有导入来源</div><div class="empty-text">点下面的按钮添加一个。</div></div>';
+    }
     sources.forEach(function (src) {
       html += sourceRowHtml(src);
     });
     html += '<details class="adv"><summary>每日总结时间（' + esc(s.summaryTime || '12:00') + '）</summary>' +
       '<div class="row" style="gap:8px"><input id="summ-time" type="time" value="' + esc(s.summaryTime || '12:00') + '"><button class="btn small" data-act="summ-time-save">保存</button></div></details>';
-    html += '<button class="btn block mt-8" data-act="collect-all" ' + (state.collecting ? 'disabled' : '') + '>' +
-      (state.collecting ? (state.collectingSource ? '正在读 ' + esc(state.collectingSource) + '…' : '导入中…') : '全部立即导入（自动读屏）') + '</button>';
-    html += '<button class="btn primary block mt-8" data-act="source-add-open">＋ 添加导入来源</button>';
+    if (!standalone) {
+      html += '<button class="btn block mt-8" data-act="collect-all" ' + (state.collecting ? 'disabled' : '') + '>' +
+        (state.collecting ? (state.collectingSource ? '正在读 ' + esc(state.collectingSource) + '…' : '导入中…') : '全部立即导入（自动读屏）') + '</button>';
+      html += '<button class="btn primary block mt-8" data-act="source-add-open">＋ 添加导入来源</button>';
+    }
     html += '<button class="btn ghost block mt-8" data-act="close-sheet">完成</button>';
     return html;
   }
 
   function sourceRowHtml(src) {
     var meta = src.meta || {};
+    var unavailable = src.available === false;
+    var actionBtn = unavailable
+      ? '<span class="badge warn">不可用</span>'
+      : '<button class="btn tiny" data-act="collect-one" data-id="' + esc(src.id) + '" ' + (state.collecting ? 'disabled' : '') + '>立即导入</button>';
     var html = '<div class="source-edit-card"><div class="row between top"><div class="grow"><div class="source-name">' + esc(src.name || src.id) + '</div>' +
       '<div class="tiny muted">' + esc(meta.title || src.type) + '</div></div>' +
-      '<div class="row" style="gap:6px"><button class="btn tiny" data-act="collect-one" data-id="' + esc(src.id) + '" ' + (state.collecting ? 'disabled' : '') + '>立即导入</button>' +
+      '<div class="row" style="gap:6px">' + actionBtn +
       '<button class="btn tiny ghost danger-text" data-act="source-delete" data-id="' + esc(src.id) + '">删除</button></div></div>';
+    if (unavailable) {
+      html += '<div class="tiny muted">' + esc(src.unavailableReason || meta.unavailableReason || '这个来源在独立版不可用') + '</div>';
+    }
     var last = '';
     if (src.lastOk === true) last = '上次导入 ' + (src.lastFetched || 0) + ' 条 · 新增 ' + (src.lastAdded || 0) + (src.lastAt ? ' · ' + fmtDateTime(src.lastAt) : '');
     else if (src.lastOk === false) last = '上次导入失败：' + esc(humanError(src.lastError) || '失败');
@@ -1855,8 +1902,12 @@
     var s = state.sheet;
     var catalog = (state.sources && state.sources.catalog) || [];
     if (!s.typeInfo) {
+      var available = catalog.filter(function (c) { return c.available !== false; });
       var html = sheetHeader('添加导入来源', '<div class="muted tiny" style="margin-bottom:8px">以后加新软件时：本机文件或官方接口优先，没有才读隐藏屏，再不行用系统分享或手动记录。</div>');
-      html += catalog.map(function (c) {
+      if (!available.length) {
+        html += '<div class="empty"><div class="empty-title">当前版本没有可自动采集的来源</div><div class="empty-text">用「导入聊天记录」导入导出的文件，或直接分享 / 手动记录。</div></div>';
+      }
+      html += available.map(function (c) {
         return '<button class="source-pick" data-act="source-type" data-type="' + esc(c.type) + '">' +
           '<div class="source-name">' + esc(c.title) + '</div>' +
           '<div class="small muted">' + esc(c.description) + '</div></button>';

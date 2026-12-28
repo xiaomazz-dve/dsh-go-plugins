@@ -29,6 +29,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 BASE_DIR = Path(os.environ.get("DAILY_MIND_DIR", "/sdcard/Download/DSH-Go/DailyMind"))
+# 独立模式：由 embedded.start 在导入前设置 DAILY_MIND_STANDALONE=1，数据根指向应用私有目录。
+STANDALONE = os.environ.get("DAILY_MIND_STANDALONE") == "1"
 CONFIG_PATH = BASE_DIR / "config.json"
 INBOX_PATH = BASE_DIR / "inbox.jsonl"
 DAILY_DIR = BASE_DIR / "daily"
@@ -41,7 +43,7 @@ ACTIONS_PATH = BASE_DIR / "actions.json"
 THINKING_DIR = BASE_DIR / "thinking"
 PLANS_DIR = BASE_DIR / "plans"
 TOPICS_PATH = BASE_DIR / "topics.json"
-# 模型 Key 不放在共享存储目录，单独留在本机 DSH 目录下（权限 600）。
+# 模型 Key：插件模式放在本机 DSH 目录（权限 600）；独立模式不用文件，改由 secretProvider 注入内存。
 SECRET_PATH = Path(
     os.environ.get(
         "DAILY_MIND_SECRET_PATH",
@@ -49,11 +51,26 @@ SECRET_PATH = Path(
     )
 )
 APP_DIR = Path(__file__).resolve().parent / "app"
-# /sdcard 的 FUSE 文件系统不支持 flock，锁放在 /tmp。
-LOCK_PATH = Path("/tmp/daily_mind_inbox.lock")
-RUN_LOCK_PATH = Path("/tmp/daily_mind_run.lock")
+# 锁：插件模式数据在 /sdcard（FUSE 不支持 flock），锁放 /tmp；独立模式数据在私有目录，锁放数据目录内。
+if STANDALONE:
+    LOCK_PATH = BASE_DIR / "inbox.lock"
+    RUN_LOCK_PATH = BASE_DIR / "run.lock"
+else:
+    LOCK_PATH = Path("/tmp/daily_mind_inbox.lock")
+    RUN_LOCK_PATH = Path("/tmp/daily_mind_run.lock")
 
 _RUN_THREAD_LOCK = threading.RLock()
+
+# 独立模式运行时注入：每次启动 token 与原生 secretProvider（内存明文，不落盘）。
+_RUNTIME_TOKEN = ""
+_SECRET_PROVIDER = None
+
+
+def set_standalone(token: str, secret_provider) -> None:
+    """独立模式运行时注入：HTTP token 与原生 secretProvider（含 get_api_key/set_api_key）。"""
+    global _RUNTIME_TOKEN, _SECRET_PROVIDER
+    _RUNTIME_TOKEN = str(token or "")
+    _SECRET_PROVIDER = secret_provider
 
 DEFAULT_CONFIG = {
     "enabled": True,
@@ -88,8 +105,30 @@ DEFAULT_CONFIG = {
 
 
 # ----------------------------------------------------------------- helpers
+_FIXED_TZ_OFFSETS = {
+    "Asia/Shanghai": 8,
+    "Asia/Chongqing": 8,
+    "Asia/Harbin": 8,
+    "Asia/Macau": 8,
+    "Asia/Hong_Kong": 8,
+    "Asia/Taipei": 8,
+    "Asia/Urumqi": 6,
+}
+
+
+def get_tz(name):
+    """返回时区对象；Android 内嵌 Python 可能缺 tzdata，对常用中国时区用固定偏移兜底。"""
+    name = str(name or "Asia/Shanghai")
+    try:
+        return ZoneInfo(name)
+    except Exception:  # noqa: BLE001
+        if name in _FIXED_TZ_OFFSETS:
+            return timezone(timedelta(hours=_FIXED_TZ_OFFSETS[name]))
+        raise
+
+
 def now_local(cfg: dict) -> datetime:
-    return datetime.now(ZoneInfo(cfg.get("timezone", "Asia/Shanghai")))
+    return datetime.now(get_tz(cfg.get("timezone", "Asia/Shanghai")))
 
 
 def iso(dt: datetime) -> str:
@@ -120,6 +159,15 @@ def deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
+def _default_config() -> dict:
+    """默认配置（深拷贝）；独立版默认不启用任何自动采集来源。"""
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    if STANDALONE:
+        # 独立版用户用「文件导入 / 系统分享 / 手动记录」，不预置自动采集来源。
+        cfg["sources"] = {}
+    return cfg
+
+
 def load_config() -> dict:
     ensure_dirs()
     try:
@@ -128,7 +176,7 @@ def load_config() -> dict:
         data = {}
     if not isinstance(data, dict):
         data = {}
-    cfg = deep_merge(DEFAULT_CONFIG, data)
+    cfg = deep_merge(_default_config(), data)
     # sources 是用户配置：文件里一旦出现就只保留文件里的实例，删除/停用的来源
     # 不能因为默认值又自动冒出来。
     if isinstance(data.get("sources"), dict):
@@ -136,8 +184,6 @@ def load_config() -> dict:
             str(name): (dict(value) if isinstance(value, dict) else {})
             for name, value in data["sources"].items()
         }
-    else:
-        cfg["sources"] = {name: dict(value) for name, value in DEFAULT_CONFIG["sources"].items()}
     return cfg
 
 
@@ -266,7 +312,7 @@ def init_config(force: bool = False) -> str:
     if CONFIG_PATH.exists() and not force:
         return "exists"
     CONFIG_PATH.write_text(
-        json.dumps(DEFAULT_CONFIG, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        json.dumps(_default_config(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     return "created"
 
@@ -689,6 +735,20 @@ def coerce_field_value(field: dict, value) -> object:
     return text
 
 
+_ADAPTER_UNAVAILABLE_REASON = {
+    "dsh": "需要读取 DSH Go 的本地会话文件，独立版不包含这项能力",
+    "dedao": "需要得到大脑官方命令行工具（getnote），独立版不包含",
+    "deepseek": "需要隐藏虚拟屏 + 无障碍读屏，独立版暂不包含，可用文件导入代替",
+    "grok": "需要隐藏虚拟屏 + 无障碍读屏，独立版暂不包含，可用文件导入代替",
+}
+
+
+def _adapter_available(name: str) -> tuple[bool, str]:
+    if STANDALONE and name in _ADAPTER_UNAVAILABLE_REASON:
+        return False, _ADAPTER_UNAVAILABLE_REASON[name]
+    return True, ""
+
+
 def adapter_catalog() -> list[dict]:
     root = Path(__file__).resolve().parent / "adapters"
     catalog = []
@@ -710,6 +770,7 @@ def adapter_catalog() -> list[dict]:
             if isinstance(field, dict) and field.get("key"):
                 fields.append(dict(field))
         title = str(meta.get("title") or getattr(module, "NAME", name) or name)
+        available, unavailable_reason = _adapter_available(name)
         catalog.append(
             {
                 "type": name,
@@ -720,6 +781,8 @@ def adapter_catalog() -> list[dict]:
                 "defaultIntervalHours": float(meta.get("defaultIntervalHours") or 24),
                 "needsVpn": bool(meta.get("needsVpn")),
                 "fields": fields,
+                "available": available,
+                "unavailableReason": unavailable_reason,
             }
         )
     catalog.sort(
@@ -743,6 +806,8 @@ def source_meta(source_type: str, catalog: list[dict] | None = None) -> dict:
         "defaultIntervalHours": 24.0,
         "needsVpn": False,
         "fields": [],
+        "available": True,
+        "unavailableReason": "",
     }
 
 
@@ -759,6 +824,7 @@ def build_sources_payload(now: datetime | None = None) -> dict:
             continue
         source_type = str(source_cfg.get("type") or source_id)
         meta = by_type.get(source_type) or source_meta(source_type, catalog)
+        available, unavailable_reason = _adapter_available(source_type)
         entry = collected.get(source_id) if isinstance(collected.get(source_id), dict) else {}
         last = parse_datetime(str(entry.get("at") or ""), now.tzinfo)
         schedule = effective_schedule(source_cfg, cfg)
@@ -787,10 +853,13 @@ def build_sources_payload(now: datetime | None = None) -> dict:
                 "lastError": str(entry.get("error") or "") if entry else "",
                 "fields": fields,
                 "meta": meta,
+                "available": available,
+                "unavailableReason": unavailable_reason,
             }
         )
     return {
         "ok": True,
+        "standalone": STANDALONE,
         "now": iso(now),
         "summaryTime": str(cfg.get("summaryTime") or "12:00"),
         "sources": sources,
@@ -922,8 +991,12 @@ def save_summary_time(value) -> dict:
 
 def collect_source(name: str, source_cfg: dict, cfg: dict, now: datetime) -> dict:
     status_entry = {"at": iso(now), "ok": False, "added": 0, "error": ""}
+    adapter_type = str(source_cfg.get("type") or name)
+    available, unavailable_reason = _adapter_available(adapter_type)
+    if not available:
+        status_entry.update({"skipped": True, "error": unavailable_reason})
+        return status_entry
     try:
-        adapter_type = str(source_cfg.get("type") or name)
         module = load_adapter(adapter_type)
         hours = source_window_hours(source_cfg, cfg)
         since = now - timedelta(hours=hours)
@@ -972,6 +1045,8 @@ def collect_all(
 
 # ------------------------------------------------------------------- summary
 def read_dsh_token() -> str:
+    if STANDALONE:
+        return ""  # 独立模式不复用 DSH 登录态
     path = Path(
         os.environ.get("DSH_CREDENTIALS_PATH", str(Path.home() / ".dsh" / ".credentials.yaml"))
     )
@@ -1001,6 +1076,8 @@ def read_dsh_token() -> str:
 
 
 def read_secrets() -> dict:
+    if STANDALONE:
+        return {}
     try:
         data = json.loads(SECRET_PATH.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
@@ -1009,6 +1086,8 @@ def read_secrets() -> dict:
 
 
 def write_secrets(data: dict) -> None:
+    if STANDALONE:
+        return
     ensure_dirs()
     tmp = SECRET_PATH.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -1019,10 +1098,39 @@ def write_secrets(data: dict) -> None:
     tmp.replace(SECRET_PATH)
 
 
+def _provider_get_api_key() -> str:
+    if _SECRET_PROVIDER is None:
+        return ""
+    for name in ("get_api_key", "getApiKey", "get"):
+        try:
+            fn = getattr(_SECRET_PROVIDER, name, None)
+            if callable(fn):
+                return str(fn() or "")
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
+
+
+def _provider_set_api_key(value: str) -> bool:
+    if _SECRET_PROVIDER is None:
+        return False
+    for name in ("set_api_key", "setApiKey", "set"):
+        try:
+            fn = getattr(_SECRET_PROVIDER, name, None)
+            if callable(fn):
+                fn(value)
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
 def configured_model_key(cfg: dict) -> str:
     model = cfg.get("model", {}) or {}
     api_key = str(model.get("apiKey") or "").strip()
     if not api_key:
+        api_key = _provider_get_api_key().strip()
+    if not api_key and not STANDALONE:
         api_key = str(read_secrets().get("modelApiKey") or "").strip()
     if not api_key and model.get("apiKeyEnv"):
         api_key = os.environ.get(str(model["apiKeyEnv"]), "").strip()
@@ -1036,6 +1144,9 @@ def mask_key(api_key: str) -> str:
 
 
 def _resolve_model_auth(cfg: dict, model: dict, base: str, api_key: str) -> str:
+    if STANDALONE:
+        # 独立模式只走 Bearer Key，不复用 DSH 登录态
+        return "bearer" if api_key else "none"
     auth = str(model.get("auth") or "auto").strip().lower()
     if auth in {"", "auto"}:
         token = read_dsh_token()
@@ -1093,14 +1204,21 @@ def save_model_config(payload: dict) -> dict:
         except (TypeError, ValueError):
             pass
     secret = read_secrets()
-    if payload.get("clearApiKey"):
-        secret.pop("modelApiKey", None)
-    elif str(payload.get("apiKey") or "").strip():
-        secret["modelApiKey"] = str(payload["apiKey"]).strip()
+    if STANDALONE:
+        if payload.get("clearApiKey"):
+            _provider_set_api_key("")
+        elif str(payload.get("apiKey") or "").strip():
+            _provider_set_api_key(str(payload["apiKey"]).strip())
+    else:
+        if payload.get("clearApiKey"):
+            secret.pop("modelApiKey", None)
+        elif str(payload.get("apiKey") or "").strip():
+            secret["modelApiKey"] = str(payload["apiKey"]).strip()
     model.pop("apiKey", None)
     raw["model"] = model
     write_config_file(raw)
-    write_secrets(secret)
+    if not STANDALONE:
+        write_secrets(secret)
     return model_public_config(load_config())
 
 
@@ -1188,7 +1306,7 @@ def llm_chat(cfg: dict, messages: list[dict], max_tokens: int | None = None) -> 
 
 
 def summary_window(cfg: dict, day: str) -> tuple[datetime, datetime]:
-    tz = ZoneInfo(cfg.get("timezone", "Asia/Shanghai"))
+    tz = get_tz(cfg.get("timezone", "Asia/Shanghai"))
     hh, mm = (cfg.get("summaryTime") or "12:00").split(":")
     end = datetime.strptime(day, "%Y-%m-%d").replace(
         hour=int(hh), minute=int(mm), second=0, microsecond=0, tzinfo=tz
@@ -1224,6 +1342,9 @@ def _learning_space_root(cfg: dict) -> Path:
     configured = str(cfg.get("learningSpaceRoot") or "").strip()
     if configured:
         return Path(configured)
+    if STANDALONE:
+        # 独立版没有 DSH 学习空间，返回数据目录下的占位路径（不存在即无课程）。
+        return BASE_DIR / "learning-space"
     home = Path(os.environ.get("DSH_HOME") or (Path.home() / ".dsh"))
     profile = os.environ.get("DSH_PROFILE") or "web"
     try:
@@ -1435,7 +1556,7 @@ def fallback_digest(cfg: dict, items: list[dict]) -> dict:
 
 
 def summarize_day(day: str | None, cfg: dict, collect_first: bool = False) -> dict:
-    tz = ZoneInfo(cfg.get("timezone", "Asia/Shanghai"))
+    tz = get_tz(cfg.get("timezone", "Asia/Shanghai"))
     day = day or now_local(cfg).strftime("%Y-%m-%d")
     start, end = summary_window(cfg, day)
     if collect_first:
@@ -1808,7 +1929,7 @@ def ask_today(cfg: dict, question: str, day: str | None = None) -> dict:
     items_by_id = {str(it.get("id")): it for it in load_inbox()}
     context_lines = _daily_context_lines(daily or {}, items_by_id)
     if not context_lines:
-        tz = ZoneInfo(cfg.get("timezone", "Asia/Shanghai"))
+        tz = get_tz(cfg.get("timezone", "Asia/Shanghai"))
         end = now_local(cfg)
         recent = select_items_between(cfg, end - timedelta(days=1), end, 30)
         for it in recent:
@@ -2806,7 +2927,7 @@ def inbox_payload(
         offset = max(0, int(offset or 0))
     except (TypeError, ValueError):
         offset = 0
-    tz = ZoneInfo(cfg.get("timezone", "Asia/Shanghai"))
+    tz = get_tz(cfg.get("timezone", "Asia/Shanghai"))
 
     def time_key(item: dict) -> tuple:
         for field in ("createdAt", "capturedAt"):
@@ -3235,6 +3356,29 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # noqa: A003
         log("http " + fmt % args)
 
+    def _authorized(self) -> bool:
+        # 只允许本机访问（校验 Host）。
+        host = (self.headers.get("Host") or "").split(":")[0].strip().lower()
+        if host and host not in ("127.0.0.1", "localhost"):
+            return False
+        if not _RUNTIME_TOKEN:
+            return True  # 插件模式 / 测试没有 token，不校验
+        url_path = self.path.split("?", 1)[0]
+        if url_path == "/app" or url_path.startswith("/app/"):
+            # 静态页面与资源不含敏感数据，允许本机无 token 加载；
+            # API 请求仍要 token。
+            return True
+        token = (self.headers.get("X-DailyMind-Token") or "").strip()
+        if not token:
+            auth = (self.headers.get("Authorization") or "").strip()
+            if auth.startswith("Bearer "):
+                token = auth[7:].strip()
+        if not token:
+            from urllib.parse import parse_qs, urlparse
+
+            token = (parse_qs(urlparse(self.path).query).get("t") or [""])[0]
+        return token == _RUNTIME_TOKEN
+
     def _serve_static(self, url_path: str) -> None:
         import mimetypes
 
@@ -3275,6 +3419,9 @@ class Handler(BaseHTTPRequestHandler):
         from urllib.parse import parse_qs, urlparse
 
         url = urlparse(self.path)
+        if not self._authorized():
+            self._json(403, {"error": "没有访问权限"})
+            return
         q = parse_qs(url.query)
         cfg = load_config()
         try:
@@ -3376,6 +3523,9 @@ class Handler(BaseHTTPRequestHandler):
         from urllib.parse import urlparse
 
         url = urlparse(self.path)
+        if not self._authorized():
+            self._json(403, {"error": "没有访问权限"})
+            return
         cfg = load_config()
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -3518,6 +3668,15 @@ def run_server(port: int) -> None:
     server.serve_forever()
 
 
+def start_server(port: int) -> ThreadingHTTPServer:
+    """启动 HTTP 服务（后台线程），立即返回；供 embedded.start 使用。"""
+    ensure_dirs()
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    log(f"server listening on 127.0.0.1:{port}")
+    return server
+
+
 def _already_running() -> bool:
     try:
         pid = int(PID_PATH.read_text().strip())
@@ -3528,6 +3687,38 @@ def _already_running() -> bool:
     return False
 
 
+def tick_once() -> dict:
+    """执行一轮定时任务：采集到期来源 + 到点日报。供 daemon 与 embedded.tick 复用。"""
+    with run_guard():
+        cfg = load_config()
+        status = load_status()
+        now = now_local(cfg)
+        status["heartbeatAt"] = iso(now)
+        save_status(status)
+        if cfg.get("enabled", True):
+            # 每个来源按自己的调度到期；不再只在中午一起采集。
+            collect_all(cfg, now=now)
+            try:
+                summarize_new_conversations(cfg, cap=3)
+            except Exception:  # noqa: BLE001
+                log(f"tick auto summarize failed:\n{traceback.format_exc()}")
+            now = now_local(cfg)
+            hour, minute = parse_hhmm(cfg.get("summaryTime"), "12:00")
+            due_at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            day = now.strftime("%Y-%m-%d")
+            if now >= due_at:
+                data = read_daily(day)
+                generated = (
+                    parse_datetime(str(data.get("generatedAt") or ""), now.tzinfo)
+                    if isinstance(data, dict)
+                    else None
+                )
+                if data is None or generated is None or generated < due_at:
+                    log(f"tick: scheduled summary for {day}")
+                    summarize_day(day, cfg, collect_first=False)
+    return {"ok": True}
+
+
 def run_daemon(port: int) -> None:
     ensure_dirs()
     if _already_running():
@@ -3536,37 +3727,9 @@ def run_daemon(port: int) -> None:
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log(f"daemon started pid={os.getpid()} port={port}")
-    last_summary_date = ""
     while True:
         try:
-            with run_guard():
-                cfg = load_config()
-                status = load_status()
-                now = now_local(cfg)
-                status["heartbeatAt"] = iso(now)
-                save_status(status)
-                if cfg.get("enabled", True):
-                    # 每个来源按照自己的调度到期；不再只在中午一起采集。
-                    collect_all(cfg, now=now)
-                    try:
-                        summarize_new_conversations(cfg, cap=3)
-                    except Exception:  # noqa: BLE001
-                        log(f"daemon auto summarize failed:\n{traceback.format_exc()}")
-                    now = now_local(cfg)
-                    hour, minute = parse_hhmm(cfg.get("summaryTime"), "12:00")
-                    due_at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-                    day = now.strftime("%Y-%m-%d")
-                    if now >= due_at and last_summary_date != day:
-                        last_summary_date = day
-                        data = read_daily(day)
-                        generated = (
-                            parse_datetime(str(data.get("generatedAt") or ""), now.tzinfo)
-                            if isinstance(data, dict)
-                            else None
-                        )
-                        if data is None or generated is None or generated < due_at:
-                            log(f"daemon: scheduled summary for {day}")
-                            summarize_day(day, cfg, collect_first=False)
+            tick_once()
         except Exception:  # noqa: BLE001
             log(traceback.format_exc())
         time.sleep(20)

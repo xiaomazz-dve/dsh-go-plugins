@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" role="img" aria-label="今日大脑 自适应图标前景层">
+  <!-- 前景层：内容置于中央 66dp 安全区（约 x21–87, y21–87）内 -->
+  <g transform="translate(54,54) scale(0.17) translate(-270,-268)">
+    <g fill="none" stroke="#F6F3FF" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M256 140 C202 136 152 156 138 200 C122 248 128 296 152 330 C168 352 170 378 156 402 C142 424 156 442 186 442 C216 442 238 428 246 404 C250 392 252 388 256 388"/>
+      <path d="M256 140 C310 136 360 156 374 200 C390 248 384 296 360 330 C344 352 342 378 356 402 C370 424 356 442 326 442 C296 442 274 428 266 404 C262 392 260 388 256 388"/>
+      <path d="M256 168 C250 236 250 284 256 352"/>
+      <path d="M190 192 C176 212 176 242 186 262" stroke-width="12"/>
+      <path d="M322 192 C336 212 336 242 326 262" stroke-width="12"/>
+      <path d="M176 300 C168 316 168 336 176 350" stroke-width="12"/>
+      <path d="M336 300 C344 316 344 336 336 350" stroke-width="12"/>
+    </g>
+    <g>
+      <circle cx="140" cy="196" r="16" fill="#B9A4FF"/>
+      <circle cx="372" cy="196" r="16" fill="#B9A4FF"/>
+      <circle cx="158" cy="330" r="14" fill="#F6F3FF"/>
+      <circle cx="354" cy="330" r="14" fill="#F6F3FF"/>
+      <circle cx="256" cy="388" r="14" fill="#B9A4FF"/>
+    </g>
+    <path d="M392 94 L398 114 L418 120 L398 126 L392 146 L386 126 L366 120 L386 114 Z" fill="#F6F3FF"/>
+  </g>
+</svg>

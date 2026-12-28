@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="开机动画 帧2：节点向中心汇聚，轮廓渐显">
+  <defs>
+    <linearGradient id="f2-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1E2A6E"/>
+      <stop offset="1" stop-color="#6A3FE0"/>
+    </linearGradient>
+    <linearGradient id="f2-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2B3C93"/>
+      <stop offset="0.55" stop-color="#4C5BD6"/>
+      <stop offset="1" stop-color="#7C4DFF"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#f2-bg)"/>
+  <!-- 大脑轮廓（半透明，渐显中） -->
+  <g fill="none" stroke="#F6F3FF" stroke-opacity="0.45" stroke-width="20" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M256 140 C202 136 152 156 138 200 C122 248 128 296 152 330 C168 352 170 378 156 402 C142 424 156 442 186 442 C216 442 238 428 246 404 C250 392 252 388 256 388"/>
+    <path d="M256 140 C310 136 360 156 374 200 C390 248 384 296 360 330 C344 352 342 378 356 402 C370 424 356 442 326 442 C296 442 274 428 266 404 C262 392 260 388 256 388"/>
+    <path d="M256 168 C250 236 250 284 256 352"/>
+  </g>
+  <!-- 节点正在向中心靠拢 -->
+  <g>
+    <circle cx="380" cy="220" r="13" fill="#F6F3FF"/>
+    <circle cx="132" cy="220" r="13" fill="#F6F3FF"/>
+    <circle cx="200" cy="120" r="13" fill="#B9A4FF"/>
+    <circle cx="312" cy="120" r="13" fill="#B9A4FF"/>
+    <circle cx="180" cy="330" r="13" fill="#F6F3FF"/>
+    <circle cx="332" cy="330" r="13" fill="#F6F3FF"/>
+    <circle cx="256" cy="396" r="13" fill="#B9A4FF"/>
+  </g>
+</svg>

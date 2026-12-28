@@ -1,0 +1,433 @@
+package com.xiaomazz.dailymind;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.View;
+import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.PeriodicWorkRequest;
+import androidx.work.WorkManager;
+
+import com.chaquo.python.Python;
+import com.chaquo.python.android.AndroidPlatform;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+/** 今日大脑（独立版）主界面：启动内嵌 Python 后台，用 WebView 加载本机页面。 */
+public class MainActivity extends Activity {
+    private static final String PREFS = "daily_mind_app";
+    private static final int FILE_CHOOSER_REQUEST = 1001;
+    private static final int MIGRATION_DIR_REQUEST = 1002;
+
+    private WebView webView;
+    private ValueCallback<Uri[]> filePathCallback;
+    private int port;
+    private String token;
+    private String appBaseUrl;
+    private boolean backendReady = false;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= 21) {
+            getWindow().setStatusBarColor(Color.parseColor("#F7F5F0"));
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        }
+        webView = new WebView(this);
+        webView.setBackgroundColor(Color.parseColor("#F7F5F0"));
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(false);
+        settings.setAllowFileAccess(false);
+        if (Build.VERSION.SDK_INT >= 21) {
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        }
+        webView.addJavascriptInterface(new Bridge(), "DailyMindAndroid");
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (filePathCallback != null) {
+                    filePathCallback.onReceiveValue(null);
+                }
+                filePathCallback = callback;
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                if (params != null) {
+                    String[] accept = params.getAcceptTypes();
+                    if (accept != null && accept.length > 0 && accept[0] != null && !accept[0].isEmpty()) {
+                        String a = accept[0].trim();
+                        if (a.contains("/")) {
+                            intent.setType(a);
+                        }
+                    }
+                }
+                try {
+                    startActivityForResult(Intent.createChooser(intent, "选择文件"), FILE_CHOOSER_REQUEST);
+                } catch (Exception ignored) {
+                    filePathCallback = null;
+                    return false;
+                }
+                return true;
+            }
+        });
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                if (url != null && url.startsWith("http://127.0.0.1:")) {
+                    return false;
+                }
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                } catch (Exception ignored) {
+                    // 没有可打开链接的应用时忽略
+                }
+                return true;
+            }
+
+            @Override
+            public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
+                if (failingUrl != null && failingUrl.startsWith("http://127.0.0.1:")) {
+                    view.clearHistory();
+                    view.loadUrl("file:///android_asset/offline.html");
+                }
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (url != null && url.startsWith("http://127.0.0.1:")) {
+                    view.evaluateJavascript(
+                            "window.__dshSharePing && window.__dshSharePing();", null);
+                }
+            }
+        });
+        setContentView(webView);
+
+        initPortToken();
+        beginStartup();
+    }
+
+    private void initPortToken() {
+        port = findFreePort();
+        token = UUID.randomUUID().toString().replace("-", "");
+        appBaseUrl = "http://127.0.0.1:" + port + "/app/";
+    }
+
+    private static int findFreePort() {
+        try (ServerSocket s = new ServerSocket(0)) {
+            return s.getLocalPort();
+        } catch (IOException e) {
+            return 20000 + (int) (Math.random() * 20000);
+        }
+    }
+
+    /** 启动前先做数据迁移；迁移需要 SAF 时先让用户选文件夹。 */
+    private void beginStartup() {
+        final File dataDir = new File(getFilesDir(), "dailymind");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                boolean needsSaf = false;
+                if (!DataMigrator.alreadyMigrated(dataDir)) {
+                    File legacy = DataMigrator.detectLegacyDir();
+                    if (legacy != null) {
+                        DataMigrator.migrate(legacy, dataDir);
+                    } else {
+                        needsSaf = true;
+                    }
+                }
+                final boolean saf = needsSaf;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (saf) {
+                            launchSafPicker();
+                        } else {
+                            startBackendAndLoad();
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void launchSafPicker() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(intent, MIGRATION_DIR_REQUEST);
+        } catch (Exception e) {
+            startBackendAndLoad();
+        }
+    }
+
+    private void startBackendAndLoad() {
+        scheduleTick();
+        final File dataDir = new File(getFilesDir(), "dailymind");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                boolean ok = false;
+                try {
+                    // Web 前端从 assets 解包到私有目录，供 Python 后端托管
+                    File webDir = new File(dataDir, "webapp");
+                    copyAssetDir("app", webDir);
+                    if (!Python.isStarted()) {
+                        Python.start(new AndroidPlatform(MainActivity.this));
+                    }
+                    Python py = Python.getInstance();
+                    py.getModule("embedded").callAttr(
+                            "start", port, token, dataDir.getAbsolutePath(),
+                            new SecretStore(MainActivity.this), webDir.getAbsolutePath());
+                    ok = true;
+                } catch (Throwable t) {
+                    android.util.Log.e("DailyMind", "backend start failed", t);
+                }
+                final boolean started = ok;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        onBackendStarted(started);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void copyAssetDir(String assetPath, File dest) {
+        try {
+            String[] children = getAssets().list(assetPath);
+            if (children == null) {
+                // 是文件
+                dest.getParentFile().mkdirs();
+                try (java.io.InputStream in = getAssets().open(assetPath);
+                     java.io.OutputStream out = new java.io.FileOutputStream(dest)) {
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                return;
+            }
+            dest.mkdirs();
+            for (String child : children) {
+                copyAssetDir(assetPath + "/" + child, new File(dest, child));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void onBackendStarted(boolean ok) {
+        backendReady = ok;
+        if (!ok) {
+            webView.loadUrl("file:///android_asset/offline.html");
+            return;
+        }
+        boolean shared = handleIntent(getIntent(), true);
+        if (!shared) {
+            webView.loadUrl(appBaseUrl + "?t=" + token);
+        }
+    }
+
+    private void scheduleTick() {
+        try {
+            PeriodicWorkRequest req = new PeriodicWorkRequest.Builder(
+                    TickWorker.class, 15, TimeUnit.MINUTES).build();
+            WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+                    "dailymind-tick", ExistingPeriodicWorkPolicy.KEEP, req);
+        } catch (Throwable t) {
+            // 定时任务不影响主功能
+        }
+    }
+
+    private boolean handleIntent(Intent intent, boolean initial) {
+        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) {
+            return false;
+        }
+        String type = intent.getType();
+        if (type == null || !type.startsWith("text/")) {
+            return false;
+        }
+        String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+        String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+        if ((text == null || text.trim().isEmpty())
+                && (subject == null || subject.trim().isEmpty())) {
+            return false;
+        }
+        queueShare(subject == null ? "" : subject, text == null ? "" : text);
+        webView.loadUrl(appBaseUrl + "?t=" + token + "&share=1");
+        return true;
+    }
+
+    private void queueShare(String subject, String text) {
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String raw = prefs.getString("shares", "[]");
+        try {
+            JSONArray array = new JSONArray(raw);
+            JSONObject item = new JSONObject();
+            item.put("subject", subject);
+            item.put("text", text);
+            item.put("at", System.currentTimeMillis());
+            array.put(item);
+            prefs.edit().putString("shares", array.toString()).apply();
+        } catch (Exception ignored) {
+            prefs.edit().putString("shares", "[]").apply();
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (backendReady && !handleIntent(intent, false)) {
+            webView.loadUrl(appBaseUrl + "?t=" + token);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == FILE_CHOOSER_REQUEST) {
+            if (filePathCallback != null) {
+                Uri[] results = null;
+                if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+                    results = new Uri[]{data.getData()};
+                }
+                filePathCallback.onReceiveValue(results);
+                filePathCallback = null;
+            }
+            return;
+        }
+        if (requestCode == MIGRATION_DIR_REQUEST) {
+            final Uri treeUri = (resultCode == Activity.RESULT_OK && data != null) ? data.getData() : null;
+            final File dataDir = new File(getFilesDir(), "dailymind");
+            if (treeUri != null) {
+                try {
+                    int flags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    getContentResolver().takePersistableUriPermission(treeUri, flags);
+                } catch (Exception ignored) {
+                }
+            }
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    if (treeUri != null && !DataMigrator.alreadyMigrated(dataDir)) {
+                        DataMigrator.migrateFromSaf(MainActivity.this, treeUri, dataDir);
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            startBackendAndLoad();
+                        }
+                    });
+                }
+            }).start();
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (webView == null) {
+            super.onBackPressed();
+            return;
+        }
+        String url = webView.getUrl();
+        if (url != null && url.startsWith("file:///android_asset/offline.html")) {
+            finish();
+            return;
+        }
+        webView.evaluateJavascript(
+                "(window.handleBack && window.handleBack()) ? 'true' : 'false'",
+                new ValueCallback<String>() {
+                    @Override
+                    public void onReceiveValue(String value) {
+                        if (value != null && value.contains("true")) {
+                            return;
+                        }
+                        if (webView.canGoBack()) {
+                            webView.goBack();
+                        } else {
+                            finish();
+                        }
+                    }
+                });
+    }
+
+    private class Bridge {
+        @JavascriptInterface
+        public String consumeShares() {
+            SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+            return prefs.getString("shares", "[]");
+        }
+
+        @JavascriptInterface
+        public void commitShares(final String raw) {
+            if (raw == null) return;
+            SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+            prefs.edit().putString("shares", raw).apply();
+        }
+
+        @JavascriptInterface
+        public void toast(final String message) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    android.widget.Toast.makeText(MainActivity.this, message,
+                            android.widget.Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String version() {
+            return "2.0";
+        }
+
+        @JavascriptInterface
+        public void pinShortcut() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        ShortcutHelper.pin(MainActivity.this);
+                    } catch (Exception exc) {
+                        android.widget.Toast.makeText(MainActivity.this,
+                                exc.getMessage() == null ? "添加主屏幕失败" : exc.getMessage(),
+                                android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void retry() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    startBackendAndLoad();
+                }
+            });
+        }
+    }
+}

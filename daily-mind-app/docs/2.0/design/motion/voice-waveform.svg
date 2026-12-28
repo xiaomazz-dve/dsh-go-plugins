@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="语音波形动画">
+  <defs>
+    <linearGradient id="w-grad" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#2B3C93"/>
+      <stop offset="1" stop-color="#7C4DFF"/>
+    </linearGradient>
+  </defs>
+  <g fill="url(#w-grad)">
+    <rect x="96"  y="196" width="28" height="120" rx="14"/>
+    <rect x="152" y="156" width="28" height="200" rx="14"/>
+    <rect x="208" y="116" width="28" height="280" rx="14"/>
+    <rect x="264" y="176" width="28" height="160" rx="14"/>
+    <rect x="320" y="216" width="28" height="80"  rx="14"/>
+    <rect x="376" y="156" width="28" height="200" rx="14"/>
+  </g>
+</svg>

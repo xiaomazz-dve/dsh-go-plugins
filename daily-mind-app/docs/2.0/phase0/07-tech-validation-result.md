@@ -36,3 +36,10 @@
 - 阶段 0 闸门 **G1（手机本机构建）判定：不通过**，原因不是 Chaquopy/Python 不行，而是 Google 未提供 arm64 Linux `aapt2`。
 - 这不影响整体路线：**方案 A（Chaquopy 嵌 Python）成立**，只是「构建机器」从手机换成 x86_64 CI/PC。
 - 待办：用户确认「构建走 CI」后，由主负责人把 spike 工程并入仓库并补齐 CI；在 CI 产出首个测试 APK 后，回到手机安装验证 G2/G3（Python 实际运行）。
+
+## 6. 真机验证结果（2026-12-28 补充）
+
+- 云端 CI（GitHub Actions `ubuntu-latest` x86_64）已成功构建 `app-debug.apk`（约 22 MB，arm64），并推送到手机安装（独立包名 `com.xiaomazz.dmspike`，不覆盖现有 App）。
+- 手机启动该 APK 后，**Python 3.12 已在 App 内成功运行**：Java → Chaquopy → Python 模块调用链路走通，返回的是 Python 的 `PyException`（说明解释器、JNI 桥、模块调用都正常）。
+- 唯一报错：`ZoneInfoNotFoundError: No time zone found with key Asia/Shanghai`——即 Android 内嵌 Python 缺少时区数据库 `tzdata`（正是架构评审 R2 预判的点）。
+- 结论：**方案 A 的“把 Python 塞进 APK”在真机验证成立**；阶段 0 关键闸门 G2 通过。修复项：给 Chaquopy 安装 `tzdata`（或在后端对 `Asia/Shanghai` 用 `timezone(timedelta(hours=8))` 兜底），属小改动，进入阶段 1 一并处理。

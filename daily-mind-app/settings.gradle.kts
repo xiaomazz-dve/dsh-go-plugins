@@ -11,5 +11,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "dmspike"
+rootProject.name = "dailymind"
 include(":app")

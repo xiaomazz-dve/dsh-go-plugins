@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="今日大脑 Logo 概念 D：圆角方应用图标">
+  <defs>
+    <linearGradient id="d-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1E2A6E"/>
+      <stop offset="0.5" stop-color="#3D4FC4"/>
+      <stop offset="1" stop-color="#6A3FE0"/>
+    </linearGradient>
+    <radialGradient id="d-glow" cx="0.32" cy="0.22" r="0.7">
+      <stop offset="0" stop-color="#7C4DFF" stop-opacity="0.5"/>
+      <stop offset="0.55" stop-color="#7C4DFF" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#7C4DFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- 圆角方底（自适应图标背景层样式） -->
+  <rect width="512" height="512" rx="116" fill="url(#d-grad)"/>
+  <rect width="512" height="512" rx="116" fill="url(#d-glow)"/>
+
+  <!-- 大脑轮廓（前景层：cream） -->
+  <g fill="none" stroke="#F6F3FF" stroke-width="22" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M256 150 C206 146 160 164 148 204 C134 248 140 292 162 324 C176 344 178 368 166 390 C154 410 166 426 194 426 C222 426 242 414 249 392 C252 382 254 378 256 378"/>
+    <path d="M256 150 C306 146 352 164 364 204 C378 248 372 292 350 324 C336 344 334 368 346 390 C358 410 346 426 318 426 C290 426 270 414 263 392 C260 382 258 378 256 378"/>
+    <path d="M256 176 C251 238 251 280 256 342"/>
+    <path d="M196 198 C183 216 183 244 192 262" stroke-width="11"/>
+    <path d="M316 198 C329 216 329 244 320 262" stroke-width="11"/>
+    <path d="M184 298 C177 312 177 330 184 342" stroke-width="11"/>
+    <path d="M328 298 C335 312 335 330 328 342" stroke-width="11"/>
+  </g>
+
+  <!-- 知识节点 -->
+  <g>
+    <circle cx="150" cy="204" r="15" fill="#B9A4FF"/>
+    <circle cx="362" cy="204" r="15" fill="#B9A4FF"/>
+    <circle cx="166" cy="330" r="13" fill="#F6F3FF"/>
+    <circle cx="346" cy="330" r="13" fill="#F6F3FF"/>
+    <circle cx="256" cy="378" r="13" fill="#B9A4FF"/>
+  </g>
+
+  <!-- 四角星 -->
+  <path d="M384 96 L390 110 L404 114 L390 118 L384 132 L378 118 L364 114 L378 110 Z" fill="#F6F3FF"/>
+</svg>

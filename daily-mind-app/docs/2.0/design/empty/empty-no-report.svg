@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 240" role="img" aria-label="空状态：还没有报告">
+  <g fill="none" stroke="#C7CEE3" stroke-width="6" stroke-linecap="round">
+    <path d="M84 180 L84 60 L236 60 L236 180" stroke="#4C5BD6"/>
+    <path d="M84 140 L236 140" stroke-dasharray="2 12"/>
+    <path d="M84 100 L236 100" stroke-dasharray="2 12"/>
+    <rect x="112" y="140" width="26" height="40" rx="6" fill="none" stroke="#4C5BD6"/>
+    <rect x="150" y="140" width="26" height="40" rx="6" fill="none" stroke-dasharray="3 8"/>
+    <rect x="188" y="140" width="26" height="40" rx="6" fill="none" stroke-dasharray="3 8"/>
+  </g>
+  <path d="M214 74 L218 84 L228 88 L218 92 L214 102 L210 92 L200 88 L210 84 Z" fill="#7C4DFF"/>
+</svg>
