@@ -137,6 +137,11 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
+  // AI 生成的文本按轻量 Markdown 显示（**加粗**、`代码`、标题、列表、换行）；失败回退纯转义
+  function md(value) {
+    try { return Logic.mdLite ? Logic.mdLite(value) : esc(value); } catch (e) { return esc(value); }
+  }
+
   function sourceLabel(id) {
     return SOURCE_NAMES[id] || id || '未知来源';
   }
@@ -842,7 +847,7 @@
       }
       html += '<div class="agent-msg assistant"><div class="agent-role">AI 助手</div>';
       if (m.tools && m.tools.length) html += assistantToolsHtml(m.tools);
-      if (m.content) html += '<div class="agent-bubble">' + esc(m.content) + '</div>';
+      if (m.content) html += '<div class="agent-bubble">' + md(m.content) + '</div>';
       html += '</div>';
     });
     if (a.loading) {
@@ -2341,9 +2346,9 @@
       if (daily.error) {
         html += modelNoticeHtml({ kind: daily.errorKind || '', message: daily.error }) + '<div class="muted tiny">模型失败时下面按来源列出原始记录。</div>';
       }
-      html += '<p class="summary-text">' + esc(daily.summary || '（暂无总结）') + '</p>';
+      html += '<p class="summary-text">' + md(daily.summary || '（暂无总结）') + '</p>';
       if (daily.highlights && daily.highlights.length) {
-        html += '<ul class="highlight-list">' + daily.highlights.slice(0, 3).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>';
+        html += '<ul class="highlight-list">' + daily.highlights.slice(0, 3).map(function (x) { return '<li>' + md(x) + '</li>'; }).join('') + '</ul>';
       }
       var extraDaily = dailySectionsHtml(daily) + dailyLearningHtml(daily);
       if (extraDaily) {
@@ -2454,7 +2459,7 @@
     if (a.error) {
       html += '<div style="margin-top:8px">' + modelNoticeHtml({ kind: a.errorKind, message: a.error }) + '</div>';
     } else if (a.result) {
-      html += '<div class="ask-answer"><div class="q">' + esc(a.result.question || '') + '</div><div class="a">' + esc(a.result.answer || '') + '</div></div>';
+      html += '<div class="ask-answer"><div class="q">' + esc(a.result.question || '') + '</div><div class="a">' + md(a.result.answer || '') + '</div></div>';
     }
     html += '</div>';
     return html;
@@ -2470,7 +2475,7 @@
     return '<div class="review-row">' +
       '<div class="row top"><div class="grow"><div class="review-title">' + (pinned ? '📌 ' : '') + esc(e.title || '') + '</div>' +
       '<div class="row wrap gap-6 mt-4"><span class="badge accent">' + esc(e.sectionTitle || '记录') + '</span>' + (row.reason ? '<span class="badge">' + esc(row.reason) + '</span>' : '') + (status === 'snoozed' ? '<span class="badge warn">已推迟</span>' : '') + '</div>' +
-      (e.summary ? '<div class="small muted mt-4">' + esc(e.summary) + '</div>' : '') + '</div>' +
+      (e.summary ? '<div class="small muted mt-4">' + md(e.summary) + '</div>' : '') + '</div>' +
       (originId ? '<button class="btn small ghost" data-act="open-item" data-id="' + esc(originId) + '">原文</button>' : '') + '</div>' +
       '<div class="review-actions">' +
       '<button class="btn small soft" data-act="action" data-key="' + esc(e.key) + '" data-op="done">完成</button>' +
@@ -2492,9 +2497,9 @@
         var chips = origins.map(function (o) {
           return '<button class="origin-chip" data-act="open-item" data-id="' + esc(o.id) + '">' + esc(sourceLabel(o.source)) + ' · ' + esc(String(o.title || '').slice(0, 14)) + '</button>';
         }).join('');
-        return '<div class="section-item"><div class="t">' + esc(item.title || '') + '</div>' +
-          (item.summary ? '<div class="s">' + esc(item.summary) + '</div>' : '') +
-          (item.action ? '<div class="s">下一步：' + esc(item.action) + '</div>' : '') +
+        return '<div class="section-item"><div class="t">' + md(item.title || '') + '</div>' +
+          (item.summary ? '<div class="s">' + md(item.summary) + '</div>' : '') +
+          (item.action ? '<div class="s">下一步：' + md(item.action) + '</div>' : '') +
           (chips ? '<div class="origin-chips">' + chips + '</div>' : '') + '</div>';
       }).join('') + '</div>';
     }).join('');
@@ -2568,7 +2573,7 @@
     var kind = item.kind === 'conversation' ? '<span class="badge accent">对话' + (meta.messageCount ? ' · ' + meta.messageCount + ' 条消息' : '') + '</span>' : item.kind === 'video' ? '<span class="badge">视频</span>' : item.kind === 'question' ? '<span class="badge">提问</span>' : item.kind === 'link' ? '<span class="badge">链接</span>' : '';
     var warn = meta.truncated ? '<span class="badge warn">中间内容已截断</span>' : '';
     if (meta.contentError && !meta.contentFetched) warn += '<span class="badge danger">只存了标题：' + esc(meta.contentError) + '</span>';
-    var summary = meta.aiSummary && meta.aiSummary.text ? '<div class="item-ai-summary">' + esc(String(meta.aiSummary.text).slice(0, 120)) + '</div>' : '';
+    var summary = meta.aiSummary && meta.aiSummary.text ? '<div class="item-ai-summary">' + md(String(meta.aiSummary.text).slice(0, 120)) + '</div>' : '';
     var wantBtn = '<button class="btn tiny ' + (item.wanted ? 'soft' : 'ghost') + '" data-act="item-want" data-id="' + esc(item.id) + '" data-want="' + (item.wanted ? '0' : '1') + '">' + (item.wanted ? '★ 想学' : '☆ 想学') + '</button>';
     return '<div class="item-card" data-id="' + esc(item.id) + '">' +
       '<div class="item-main" data-act="open-item" data-id="' + esc(item.id) + '" role="button">' +
@@ -2618,25 +2623,25 @@
     var html = '<div class="card">';
     html += '<div class="card-head"><div><h3 class="card-title">' + esc(label) + ' · ' + esc(fmtDateCN(report.date || state.reportDate)) + '</h3><p class="card-sub">' + (report.generatedAt ? esc(fmtDateTime(report.generatedAt)) + ' 生成' : '') + (report.itemCount != null ? ' · ' + report.itemCount + ' 条记录' : '') + '</p></div></div>';
     if (report.error) html += modelNoticeHtml({ kind: report.errorKind || '', message: report.error }) + '<div class="muted tiny">模型失败时下面保留原始记录或按来源汇总。</div>';
-    html += '<p class="summary-text">' + esc(report.summary || '（暂无总结）') + '</p>';
+    html += '<p class="summary-text">' + md(report.summary || '（暂无总结）') + '</p>';
     if (type === 'daily') {
       if (report.highlights && report.highlights.length) {
-        html += '<div class="small muted" style="margin-bottom:6px">今日亮点</div><ul class="highlight-list">' + report.highlights.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>';
+        html += '<div class="small muted" style="margin-bottom:6px">今日亮点</div><ul class="highlight-list">' + report.highlights.map(function (x) { return '<li>' + md(x) + '</li>'; }).join('') + '</ul>';
       }
       if (report.todos && report.todos.length) {
-        html += '<div class="section-card"><h4>待办</h4>' + report.todos.map(function (t) { return '<div class="section-item"><div class="t">' + esc(t) + '</div></div>'; }).join('') + '</div>';
+        html += '<div class="section-card"><h4>待办</h4>' + report.todos.map(function (t) { return '<div class="section-item"><div class="t">' + md(t) + '</div></div>'; }).join('') + '</div>';
       }
       html += dailySectionsHtml(report);
       html += dailyLearningHtml(report);
     } else {
-      if (report.patterns && report.patterns.length) html += '<div class="section-card"><h4>反复出现</h4><ul class="legend-list">' + report.patterns.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>';
-      if (report.progress && report.progress.length) html += '<div class="section-card"><h4>这段时间的进展</h4><ul class="legend-list">' + report.progress.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>';
+      if (report.patterns && report.patterns.length) html += '<div class="section-card"><h4>反复出现</h4><ul class="legend-list">' + report.patterns.map(function (x) { return '<li>' + md(x) + '</li>'; }).join('') + '</ul></div>';
+      if (report.progress && report.progress.length) html += '<div class="section-card"><h4>这段时间的进展</h4><ul class="legend-list">' + report.progress.map(function (x) { return '<li>' + md(x) + '</li>'; }).join('') + '</ul></div>';
       if (report.themes && report.themes.length) {
         html += '<div class="section-card"><h4>主题</h4>' + report.themes.map(function (t) {
-          return '<div class="section-item"><div class="t">' + esc(t.theme || '') + '</div>' + (t.summary ? '<div class="s">' + esc(t.summary) + '</div>' : '') + '</div>';
+          return '<div class="section-item"><div class="t">' + md(t.theme || '') + '</div>' + (t.summary ? '<div class="s">' + md(t.summary) + '</div>' : '') + '</div>';
         }).join('') + '</div>';
       }
-      if (report.next && report.next.length) html += '<div class="section-card"><h4>下一步</h4><ul class="legend-list">' + report.next.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>';
+      if (report.next && report.next.length) html += '<div class="section-card"><h4>下一步</h4><ul class="legend-list">' + report.next.map(function (x) { return '<li>' + md(x) + '</li>'; }).join('') + '</ul></div>';
       if (report.fallbackBySource && report.fallbackBySource.length) {
         html += '<div class="section-card"><h4>按来源列出的原始记录</h4>' + report.fallbackBySource.map(function (g) {
           return '<div class="section-item"><div class="t">' + esc(g.label || sourceLabel(g.source)) + ' · ' + g.items.length + ' 条</div>' + g.items.map(function (it) {
@@ -3802,7 +3807,7 @@
     html += '<div class="card"><div class="card-head"><div><h3 class="card-title">这条记录的总结</h3><p class="card-sub">把全文发给已配置的模型，总结附在这条记录上，原文保留</p></div>' +
       '<button class="btn small soft" data-act="item-summarize" data-id="' + esc(item.id) + '" ' + (state.summarizeLoading ? 'disabled' : '') + '>' + (state.summarizeLoading ? '总结中…' : (meta.aiSummary ? '重新总结' : '总结这条记录')) + '</button></div>';
     if (meta.aiSummary && meta.aiSummary.text) {
-      html += '<div class="ai-summary">' + esc(meta.aiSummary.text) + '<div class="tiny muted mt-4">' + esc(fmtDateTime(meta.aiSummary.at)) + ' 生成</div></div>';
+      html += '<div class="ai-summary">' + md(meta.aiSummary.text) + '<div class="tiny muted mt-4">' + esc(fmtDateTime(meta.aiSummary.at)) + ' 生成</div></div>';
     }
     if (meta.aiSummaryError) {
       html += '<div class="notice warn"><div class="grow">上次总结没成功：' + esc(meta.aiSummaryError) + '</div></div>';
@@ -4136,7 +4141,7 @@
         (Array.isArray(t.angles) && t.angles.length ? '<ul class="qangles">' + t.angles.map(function (a) { return '<li>' + esc(a) + '</li>'; }).join('') + '</ul>' : '') +
         (t.nextStep ? '<div class="qwhy" style="margin-top:6px">下一步：' + esc(t.nextStep) + '</div>' : '') + '</div>';
     } else {
-      inner += '<div class="a">' + esc(t.answer || '（没有回答内容）') + '</div>';
+      inner += '<div class="a">' + md(t.answer || '（没有回答内容）') + '</div>';
     }
     inner += '<div class="meta">' + esc(fmtDateTime(t.at)) + '</div>';
     return '<div class="thinking-turn">' + inner + '</div>';
@@ -4165,7 +4170,7 @@
       (draft.updatedAt ? '<span class="badge">' + esc(String(draft.updatedAt).slice(0, 10)) + '</span>' : '') + '</div>');
     html += '<div class="card"><div class="topic-title" style="font-size:16px">' + esc(draft.topic || '') + '</div>' +
       (draft.goal ? '<div class="small" style="margin-top:6px">目标：' + esc(draft.goal) + '</div>' : '') +
-      (draft.summary ? '<div class="small muted" style="margin-top:4px">' + esc(draft.summary) + '</div>' : '') +
+      (draft.summary ? '<div class="small muted" style="margin-top:4px">' + md(draft.summary) + '</div>' : '') +
       (draft.why ? '<div class="small muted" style="margin-top:4px">起因：' + esc(draft.why) + '</div>' : '') + '</div>';
     if (view && nodes.length) {
       html += '<div class="card"><div class="plan-progress"><div class="bar"><div class="fill" style="width:' + (nodes.length ? Math.round(doneCount / nodes.length * 100) : 0) + '%"></div></div><div class="tiny muted">已完成 ' + doneCount + '/' + nodes.length + ' 个节点</div></div></div>';

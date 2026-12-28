@@ -449,3 +449,15 @@ test('悬浮球位置：解析、边界、clamp 与左右吸附', () => {
   assert.equal(b2.minY, 38)
   assert.equal(b2.maxY, 664)
 })
+
+test('AI 回复 Markdown 渲染（** 加粗等）', () => {
+  assert.equal(Logic.mdLite('**你好**'), '<strong>你好</strong>')
+  assert.equal(Logic.mdLite('第一行\n第二行'), '第一行<br>第二行')
+  assert.equal(Logic.mdLite('<script>alert(1)</script>'), '&lt;script&gt;alert(1)&lt;/script&gt;')
+  assert.equal(Logic.mdLite('`a**b**`'), '<code>a**b**</code>')
+  assert.equal(Logic.mdLite('### 标题'), '<strong>标题</strong>')
+  assert.equal(Logic.mdLite('- 项目'), '• 项目')
+  assert.equal(Logic.mdLite('普通 *星号* 文字'), '普通 *星号* 文字')
+  assert.equal(Logic.mdLite('**先做** 再 **后做**'), '<strong>先做</strong> 再 <strong>后做</strong>')
+  assert.equal(Logic.mdLite('引号"和\'单引号\''), '引号&quot;和&#39;单引号&#39;')
+})

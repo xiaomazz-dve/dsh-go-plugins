@@ -567,7 +567,26 @@
     return { x: sx, y: p.y, side: side };
   }
 
+  // 把 AI 回复里的轻量 Markdown 转成安全 HTML：先整体转义，再只转换少量安全标记。
+  function mdLite(text) {
+    var s = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+    s = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    var codes = [];
+    s = s.replace(/`([^`\n]+)`/g, function (m, code) {
+      codes.push('<code>' + code + '</code>');
+      return '\u0001' + (codes.length - 1) + '\u0001';
+    });
+    s = s.replace(/\*\*([^\s*][^*\n]*?)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/^#{1,6}\s+(.+)$/gm, '<strong>$1</strong>');
+    s = s.replace(/^\s*[-*]\s+(.+)$/gm, '• $1');
+    s = s.replace(/\n/g, '<br>');
+    s = s.replace(/\u0001(\d+)\u0001/g, function (m, i) { return codes[Number(i)] || ''; });
+    return s;
+  }
+
   return {
+    mdLite: mdLite,
     buildShareItem: buildShareItem,
     backAction: backAction,
     parseTemperature: parseTemperature,
