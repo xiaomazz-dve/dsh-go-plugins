@@ -704,6 +704,8 @@ details[open] summary::before { content: "▾"; }
 .sheet .segmented { width: 100%; }
 .sheet .chip { cursor: pointer; }
 .sheet .switch-row .tiny { margin-top: 2px; }
+.sheet .voice-pack-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 0; }
+.sheet .voice-pack-row .chip { flex: none; }
 .sheet ul.legend-list { margin: 6px 0 0; }
 /* ---- 2026-12 自定义控件：统一替代系统默认下拉 / 勾选 / 文件 / 时间控件 ---- */
 /* 普通 checkbox：圆角方形 + 强调色勾 */

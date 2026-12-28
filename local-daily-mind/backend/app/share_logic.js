@@ -284,6 +284,85 @@
     return '你好，我是你的' + (name || 'AI 助手') + '，可以帮你导入记录、整理内容、管理待办，不会操作直接问我。';
   }
 
+  // ------------------------------------------------------------ 离线语音包（阶段 4.2）
+  // 播报引擎：系统语音 / 离线语音包
+  function voiceEngineOptions() {
+    return [
+      { value: 'system', label: '系统语音' },
+      { value: 'pack', label: '离线语音包' }
+    ];
+  }
+
+  function parseVoiceEngine(raw) {
+    var s = String(raw == null ? '' : raw).trim().toLowerCase();
+    return s === 'pack' ? 'pack' : 'system';
+  }
+
+  function voiceEngineLabel(value) {
+    return parseVoiceEngine(value) === 'pack' ? '离线语音包' : '系统语音';
+  }
+
+  // 语速：慢一点 0.8 / 正常 1.0 / 快一点 1.2
+  function voiceSpeedOptions() {
+    return [
+      { value: '0.8', label: '慢一点' },
+      { value: '1.0', label: '正常' },
+      { value: '1.2', label: '快一点' }
+    ];
+  }
+
+  function parseVoiceSpeed(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (s === '0.8' || s === '1.2') return s;
+    return '1.0';
+  }
+
+  function voiceSpeedLabel(value) {
+    var s = parseVoiceSpeed(value);
+    if (s === '0.8') return '慢一点';
+    if (s === '1.2') return '快一点';
+    return '正常';
+  }
+
+  // 默认 4 个音色（与 Android OfflineTtsEngine 顶部常量一致；native 的 voicePackList() 为准）
+  function defaultVoicePacks() {
+    return [
+      { id: '0', name: '温柔女声', sid: 10 },
+      { id: '1', name: '知性女声', sid: 33 },
+      { id: '2', name: '沉稳男声', sid: 21 },
+      { id: '3', name: '元气男声', sid: 45 }
+    ];
+  }
+
+  // 解析 native 返回的音色 JSON（逐字段校验，不信任外部数据；拿不到就回退默认 4 个）
+  function parseVoicePacks(raw) {
+    var arr = raw;
+    if (typeof raw === 'string') {
+      try { arr = JSON.parse(raw); } catch (e) { arr = null; }
+    }
+    if (!Array.isArray(arr) || !arr.length) return defaultVoicePacks();
+    var out = [];
+    for (var i = 0; i < arr.length; i++) {
+      var p = arr[i] || {};
+      var id = String(p.id == null ? i : p.id).trim() || String(i);
+      var name = String(p.name || '').trim() || ('音色 ' + (i + 1));
+      var sid = Number(p.sid);
+      if (!isFinite(sid)) sid = i;
+      out.push({ id: id, name: name, sid: sid });
+    }
+    return out.length ? out : defaultVoicePacks();
+  }
+
+  // 归一化音色 id：非法或不在列表里时回退到第一个
+  function normalizeVoicePackId(raw, packs) {
+    var list = (Array.isArray(packs) && packs.length) ? packs : defaultVoicePacks();
+    var id = String(raw == null ? '' : raw).trim();
+    for (var i = 0; i < list.length; i++) {
+      if (String(list[i].id) === id) return String(list[i].id);
+    }
+    return String(list[0].id);
+  }
+
   // ------------------------------------------------------------ 模型服务商预置（选服务商 → 选模型 → 填 Key）
   // 说明：模型列表是常用清单，不是全集；需要别的模型时可选「自定义」手填接口地址和模型名。
   function modelProviderList() {
@@ -515,6 +594,15 @@
     voiceSpeakText: voiceSpeakText,
     voiceAutoSend: voiceAutoSend,
     agentWelcomeText: agentWelcomeText,
+    voiceEngineOptions: voiceEngineOptions,
+    parseVoiceEngine: parseVoiceEngine,
+    voiceEngineLabel: voiceEngineLabel,
+    voiceSpeedOptions: voiceSpeedOptions,
+    parseVoiceSpeed: parseVoiceSpeed,
+    voiceSpeedLabel: voiceSpeedLabel,
+    defaultVoicePacks: defaultVoicePacks,
+    parseVoicePacks: parseVoicePacks,
+    normalizeVoicePackId: normalizeVoicePackId,
     modelProviderList: modelProviderList,
     normalizeBaseUrl: normalizeBaseUrl,
     matchModelProvider: matchModelProvider,

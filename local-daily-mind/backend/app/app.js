@@ -91,7 +91,12 @@
       speakEnabled: true,
       ttsAvailable: false,
       recognizerAvailable: true,
-      permission: 'unknown'
+      permission: 'unknown',
+      engine: 'system',
+      packId: '0',
+      speed: '1.0',
+      packs: [],
+      packReady: false
     },
     fabPos: null,
     fabSuppressClick: false,
@@ -115,6 +120,9 @@
   var AGENT_SPEAK_KEY = 'dm_agent_speak_enabled';
   var AGENT_FAB_KEY = 'dm_agent_fab_hidden';
   var AI_FAB_POS_KEY = 'dm_ai_fab_pos';
+  var AGENT_VOICE_ENGINE_KEY = 'dm_voice_engine';
+  var AGENT_VOICE_PACK_KEY = 'dm_voice_pack';
+  var AGENT_VOICE_SPEED_KEY = 'dm_voice_speed';
 
   // ------------------------------------------------------------ helpers
   function todayStr() {
@@ -903,20 +911,60 @@
     } catch (e) { /* 保留旧值 */ }
   }
 
+  function refreshVoicePack() {
+    var v = state.voice;
+    var bridge = voiceBridge();
+    if (!bridge) { v.packReady = false; v.packs = []; return; }
+    if (typeof bridge.packAvailable === 'function') {
+      try { v.packReady = bridge.packAvailable() === 'true'; } catch (e) { /* 保留旧值 */ }
+    }
+    if (typeof bridge.voicePackList === 'function') {
+      try {
+        v.packs = Logic.parseVoicePacks ? Logic.parseVoicePacks(bridge.voicePackList()) : [];
+        v.packId = Logic.normalizeVoicePackId ? Logic.normalizeVoicePackId(v.packId, v.packs) : v.packId;
+      } catch (e) { /* 保留旧值 */ }
+    }
+    applyVoicePackPrefs();
+  }
+
+  function applyVoicePackPrefs() {
+    var v = state.voice;
+    var bridge = voiceBridge();
+    if (!bridge) return;
+    if (typeof bridge.setVoicePack === 'function') {
+      try { bridge.setVoicePack(String(v.packId)); } catch (e) { /* ignore */ }
+    }
+    if (typeof bridge.setVoiceSpeed === 'function') {
+      try { bridge.setVoiceSpeed(String(v.speed)); } catch (e) { /* ignore */ }
+    }
+  }
+
   function speakIfEnabled(text) {
     var v = state.voice;
     var bridge = voiceBridge();
-    if (!bridge || typeof bridge.speak !== 'function') return;
-    if (!v.speakEnabled || !v.ttsAvailable) return;
+    if (!bridge) return;
+    if (!v.speakEnabled) return;
     var spoken = Logic.voiceSpeakText ? Logic.voiceSpeakText(text) : String(text || '');
     if (!spoken) return;
+    // 选了「离线语音包」就交给 speakPack：native 会在模型还没加载好时先回退系统语音，并在后台加载模型；
+    // 下一次再播报时模型已就绪，自动切换成离线语音。
+    if (v.engine === 'pack' && typeof bridge.speakPack === 'function') {
+      try { bridge.speakPack(spoken); } catch (e) { /* ignore */ }
+      return;
+    }
+    if (!v.ttsAvailable) return;
     try { bridge.speak(spoken); } catch (e) { /* ignore */ }
   }
 
   function stopSpeakNow() {
     var bridge = voiceBridge();
-    if (bridge && typeof bridge.stopSpeak === 'function') {
-      try { bridge.stopSpeak(); } catch (e) { /* ignore */ }
+    if (bridge) {
+      if (typeof bridge.stopPack === 'function') {
+        try { bridge.stopPack(); } catch (e) { /* ignore */ }
+      }
+      if (typeof bridge.stopSpeak === 'function') {
+        try { bridge.stopSpeak(); } catch (e) { /* ignore */ }
+      }
     }
     state.voice.speaking = false;
   }
@@ -3153,6 +3201,7 @@
       agentPillSettingHtml() +
       '<button class="btn primary block mt-8" data-act="prefs-save">保存 AI 助手设置</button>' +
       '</div>';
+    html += voicePrefsCardHtml();
     html += '<div class="card"><div class="card-head"><div><h3 class="card-title">AI 能访问的内容</h3><p class="card-sub">关闭后，AI 无法读取对应内容；本地功能不受影响。</p></div></div>' +
       scopes.map(function (sc) {
         return '<div class="switch-row"><span class="small">' + esc(sc.title) + '<div class="tiny muted">' + esc(sc.hint) + '</div></span><input id="pf-scope-' + esc(sc.key) + '-' + (sc.enabled ? 'on' : 'off') + '" type="checkbox" data-act="prefs-scope" data-key="' + esc(sc.key) + '" ' + (sc.enabled ? 'checked' : '') + '></div>';
@@ -3174,6 +3223,46 @@
       '<button class="btn block mt-8" data-act="open-privacy">隐私政策与权限说明 ›</button>' +
       '<p class="tiny muted mt-8">没有注册账号，没有运营方云端服务器；导出备份由你自己选保存位置。</p></div>';
     html += '<button class="btn ghost block mt-8" data-act="close-sheet">完成</button>';
+    return html;
+  }
+
+  function voicePrefsCardHtml() {
+    var v = state.voice;
+    var bridge = voiceBridge();
+    var hasPack = !!(bridge && typeof bridge.voicePackList === 'function');
+    var engineOptions = Logic.voiceEngineOptions ? Logic.voiceEngineOptions() : [];
+    var speedOptions = Logic.voiceSpeedOptions ? Logic.voiceSpeedOptions() : [];
+    var packs = (Array.isArray(v.packs) && v.packs.length) ? v.packs : (Logic.defaultVoicePacks ? Logic.defaultVoicePacks() : []);
+    var html = '<div class="card"><div class="card-head"><div><h3 class="card-title">语音播报</h3><p class="card-sub">AI 回复后读给你听；没有可用语音时只看文字。</p></div></div>';
+    html += '<div class="field"><label>播报声音</label><div class="segmented two" role="group" aria-label="播报声音">' +
+      engineOptions.map(function (o) {
+        var on = v.engine === o.value;
+        var disabled = (o.value === 'pack' && !hasPack) ? ' disabled' : '';
+        return '<button type="button" class="' + (on ? 'active' : '') + '" data-act="prefs-voice-engine" data-engine="' + esc(o.value) + '" aria-pressed="' + (on ? 'true' : 'false') + '"' + disabled + '>' + esc(o.label) + '</button>';
+      }).join('') + '</div></div>';
+    if (v.engine === 'pack') {
+      if (!hasPack) {
+        html += '<div class="notice warn"><div class="grow">这台手机没有内置离线语音包，会一直用系统语音。</div></div>';
+      } else {
+        html += '<div class="field"><label>音色（点一下选中，可逐个试听）</label>' +
+          packs.map(function (p) {
+            var on = v.packId === String(p.id);
+            return '<div class="voice-pack-row' + (on ? ' active' : '') + '">' +
+              '<button type="button" class="chip' + (on ? ' active' : '') + '" data-act="prefs-voice-pack" data-id="' + esc(p.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(p.name) + '</button>' +
+              '<button type="button" class="btn tiny ghost" data-act="voice-pack-preview" data-id="' + esc(p.id) + '">试听</button>' +
+              '</div>';
+          }).join('') +
+          (!v.packReady ? '<div class="hint">离线语音还没准备好，会先用系统语音。</div>' : '') +
+          '</div>';
+        html += '<div class="field"><label>语速</label><div class="segmented" role="group" aria-label="语速">' +
+          speedOptions.map(function (o) {
+            var on = v.speed === o.value;
+            return '<button type="button" class="' + (on ? 'active' : '') + '" data-act="prefs-voice-speed" data-speed="' + esc(o.value) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(o.label) + '</button>';
+          }).join('') + '</div></div>';
+      }
+    }
+    html += '<p class="tiny muted mt-8">播报开关在 AI 助手的输入框上方（🔊/🔇），随时可开可关。</p>';
+    html += '</div>';
     return html;
   }
 
@@ -4366,6 +4455,38 @@
       return;
     }
     if (act === 'prefs-theme') { savePersonalization({ theme: el.dataset.theme || 'system' }, '主题已切换'); return; }
+    if (act === 'prefs-voice-engine') {
+      state.voice.engine = Logic.parseVoiceEngine ? Logic.parseVoiceEngine(el.dataset.engine) : 'system';
+      try { localStorage.setItem(AGENT_VOICE_ENGINE_KEY, state.voice.engine); } catch (e) { /* ignore */ }
+      if (state.voice.engine === 'pack') refreshVoicePack();
+      else stopSpeakNow();
+      render();
+      toast(state.voice.engine === 'pack' ? '已切换为离线语音包' : '已切换为系统语音');
+      return;
+    }
+    if (act === 'prefs-voice-pack') {
+      state.voice.packId = Logic.normalizeVoicePackId ? Logic.normalizeVoicePackId(el.dataset.id || '0', state.voice.packs) : String(el.dataset.id || '0');
+      try { localStorage.setItem(AGENT_VOICE_PACK_KEY, state.voice.packId); } catch (e) { /* ignore */ }
+      applyVoicePackPrefs();
+      render();
+      toast('已切换音色');
+      return;
+    }
+    if (act === 'prefs-voice-speed') {
+      state.voice.speed = Logic.parseVoiceSpeed ? Logic.parseVoiceSpeed(el.dataset.speed) : '1.0';
+      try { localStorage.setItem(AGENT_VOICE_SPEED_KEY, state.voice.speed); } catch (e) { /* ignore */ }
+      applyVoicePackPrefs();
+      render();
+      toast('语速已设为' + (Logic.voiceSpeedLabel ? Logic.voiceSpeedLabel(state.voice.speed) : state.voice.speed));
+      return;
+    }
+    if (act === 'voice-pack-preview') {
+      var bridgePreview = voiceBridge();
+      if (bridgePreview && typeof bridgePreview.previewPack === 'function') {
+        try { bridgePreview.previewPack(el.dataset.id || ''); } catch (e) { toast('试听失败，请稍后再试', true); }
+      }
+      return;
+    }
     if (act === 'prefs-reset-prompt') {
       confirmAction('恢复默认提示词？', '你写的额外要求、完整提示词和性格偏好会恢复成默认值；其他设置不受影响。', '恢复默认', async function () {
         await savePersonalization({ resetPrompt: true }, '已恢复默认提示词');
@@ -4723,6 +4844,14 @@
         render();
       },
       onTtsDone: function () { state.voice.speaking = false; render(); },
+      onPackState: function (s) {
+        var v = state.voice;
+        if (s === 'ready') { v.packReady = true; refreshVoicePack(); render(); return; }
+        if (s === 'unavailable') { v.packReady = false; render(); return; }
+      },
+      onPackError: function (message) {
+        toast(String(message || '离线语音不可用，已用系统语音。'), true);
+      },
       onPermission: function (p) {
         state.voice.permission = p || 'denied';
         refreshVoiceCapability();
@@ -4734,10 +4863,14 @@
       try { bridge.ensureTts(); } catch (e) { /* ignore */ }
     }
     refreshVoiceCapability();
+    refreshVoicePack();
   }
 
   function loadVoicePrefs() {
     try { state.voice.speakEnabled = localStorage.getItem(AGENT_SPEAK_KEY) !== '0'; } catch (e) { /* 默认开 */ }
+    try { state.voice.engine = Logic.parseVoiceEngine ? Logic.parseVoiceEngine(localStorage.getItem(AGENT_VOICE_ENGINE_KEY)) : 'system'; } catch (e) { /* 默认系统语音 */ }
+    try { state.voice.packId = localStorage.getItem(AGENT_VOICE_PACK_KEY) || '0'; } catch (e) { /* 默认第一个 */ }
+    try { state.voice.speed = Logic.parseVoiceSpeed ? Logic.parseVoiceSpeed(localStorage.getItem(AGENT_VOICE_SPEED_KEY)) : '1.0'; } catch (e) { /* 默认正常 */ }
     try { state.assistant.fabHidden = localStorage.getItem(AGENT_FAB_KEY) === '1'; } catch (e) { /* 默认显示 */ }
     loadAiFabPos();
   }
