@@ -48,23 +48,26 @@ test('输入保留：快照后重绘再恢复，值不丢', () => {
   const els = [
     { id: 'add-text', value: '还没保存的想法', checked: false, type: 'textarea' },
     { id: 'set-temp', value: '0', checked: false, type: 'number' },
-    { id: 'set-clear', value: 'on', checked: true, type: 'checkbox' }
+    { id: 'set-clear', value: 'on', checked: true, type: 'checkbox' },
+    { id: 'bk-restore-file', value: 'C:\\fakepath\\x.dmbackup', checked: false, type: 'file' }
   ]
   const doc = {
     querySelectorAll: (sel) => (sel === 'input, textarea, select' ? els : []),
     getElementById: (id) => els.find((el) => el.id === id) || null
   }
   const snap = Logic.snapshotInputs(doc)
-  assert.equal(snap.length, 3)
+  assert.equal(snap.length, 3) // 文件框不参与输入保留
   // 模拟重绘：值被清空
   els[0].value = ''
   els[1].value = '0.3'
   els[2].checked = false
+  els[3].value = ''
   const restored = Logic.restoreInputs(doc, snap)
   assert.equal(restored, 3)
   assert.equal(els[0].value, '还没保存的想法')
   assert.equal(els[1].value, '0')
   assert.equal(els[2].checked, true)
+  assert.equal(els[3].value, '') // 文件框不被脚本恢复，也不会报错
 })
 
 test('模型错误：401/未配置密钥 → 中文提示，不展示原始 JSON', () => {
@@ -291,6 +294,48 @@ test('模型服务商：id 查找、模型下拉保留当前模型、Key 提示'
   assert.equal(Logic.modelKeyHint('deepseek').includes('platform.deepseek.com'), true)
   assert.equal(Logic.modelKeyHint('custom').includes('可以留空'), true)
   assert.equal(Logic.modelKeyHint('nope').includes('可以留空'), true)
+})
+
+test('模型列表：合并/去重，服务商列表替换预置，当前模型保留', () => {
+  const preset = ['deepseek-flash', 'deepseek-chat', 'deepseek-reasoner']
+  const fetched = ['gpt-6', 'deepseek-chat', 'gpt-6', 'o9']
+  // 拉到列表后用服务商的列表（替换预置）；重复项去重；当前模型已在列表里就保持原位
+  const m1 = Logic.mergeModelOptions(preset, fetched, 'deepseek-chat')
+  assert.equal(m1.length, 3)
+  assert.equal(m1[0], 'gpt-6')
+  assert.equal(m1[1], 'deepseek-chat')
+  assert.equal(m1[2], 'o9')
+  assert.equal(m1.includes('deepseek-flash'), false) // 预置列表被替换，不再出现
+  const m2 = Logic.mergeModelOptions(preset, fetched, 'gpt-6')
+  assert.equal(m2.length, 3)
+  assert.equal(m2[0], 'gpt-6')
+  // 当前填的模型名不在拉到的列表里：保留在最前，避免保存丢失
+  const m3 = Logic.mergeModelOptions(preset, fetched, 'gpt-5.5')
+  assert.equal(m3.length, 4)
+  assert.equal(m3[0], 'gpt-5.5')
+  assert.equal(m3[1], 'gpt-6')
+  // 失败/无拉到列表时回退预置
+  const fallback = Logic.mergeModelOptions(preset, [], 'deepseek-flash')
+  assert.equal(fallback.length, 3)
+  assert.equal(fallback[0], 'deepseek-flash')
+  const blank = Logic.mergeModelOptions([], [], '   ')
+  assert.equal(blank.length, 0)
+  const withSpaces = Logic.mergeModelOptions([], ['  a ', 'a', '', 'b'], '')
+  assert.equal(withSpaces.length, 2)
+  assert.equal(withSpaces[0], 'a')
+  assert.equal(withSpaces[1], 'b')
+  const viaProvider = Logic.modelOptionsFor('dashscope', 'qwen-plus', ['qwen-plus', 'qwen3-max'])
+  assert.equal(viaProvider.length, 2)
+  assert.equal(viaProvider[0], 'qwen-plus')
+  assert.equal(viaProvider[1], 'qwen3-max')
+})
+
+test('模型列表：刷新失败提示带「可以手动填写模型名」兜底', () => {
+  assert.equal(Logic.modelListErrorText(''), '没有拿到模型列表，可以手动填写模型名')
+  assert.equal(Logic.modelListErrorText(null), '没有拿到模型列表，可以手动填写模型名')
+  assert.equal(Logic.modelListErrorText('还没有填写 API Key'), '还没有填写 API Key，可以手动填写模型名')
+  assert.equal(Logic.modelListErrorText('这个服务商不支持获取模型列表，可以手动填写模型名'), '这个服务商不支持获取模型列表，可以手动填写模型名')
+  assert.equal(Logic.modelListErrorText('现在没网').includes('可以手动填写'), true)
 })
 
 test('悬浮球位置：解析、边界、clamp 与左右吸附', () => {

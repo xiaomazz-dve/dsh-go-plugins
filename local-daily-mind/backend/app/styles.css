@@ -7,6 +7,7 @@
   --line: #e8e4dc;
   --accent: #2f5d62;
   --accent-soft: #e3efec;
+  --check-ink: #fff;
   --warn: #b45309;
   --warn-bg: #fff5e6;
   --danger: #b42318;
@@ -179,6 +180,7 @@ a { color: var(--accent); }
 .search-box input {
   flex: 1; border: 0; outline: 0; background: transparent;
   padding: 11px 0; font-size: 15px; color: var(--ink);
+  font-family: inherit; -webkit-appearance: none; appearance: none;
 }
 .search-box svg { color: var(--muted); flex: none; }
 
@@ -283,7 +285,7 @@ details[open] summary::before { content: "▾"; }
 
 .field { margin-bottom: 12px; }
 .field label { display: block; font-size: 12.5px; font-weight: 600; color: var(--ink-soft); margin-bottom: 5px; }
-.field input[type="text"], .field input[type="password"], .field input[type="number"], .field textarea, .field select {
+.field input[type="text"], .field input[type="password"], .field input[type="number"], .field input[type="time"], .field textarea, .field select {
   width: 100%; border: 1px solid var(--line); border-radius: 11px; background: var(--card);
   padding: 10px 11px; font-size: 14.5px; color: var(--ink); font-family: inherit; outline: none;
 }
@@ -291,7 +293,7 @@ details[open] summary::before { content: "▾"; }
 .field input:focus, .field textarea:focus, .field select:focus { border-color: #9db8b5; box-shadow: 0 0 0 3px rgba(47, 93, 98, 0.08); }
 .field .hint { margin-top: 4px; font-size: 11.5px; color: var(--muted); }
 .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; }
-.switch-row input { width: 18px; height: 18px; accent-color: var(--accent); }
+.switch-row input { accent-color: var(--accent); }
 
 .toast {
   position: fixed; left: 50%; bottom: calc(86px + env(safe-area-inset-bottom)); z-index: 80;
@@ -656,6 +658,7 @@ details[open] summary::before { content: "▾"; }
   --line: #2b3348;
   --accent: #8aa6ff;
   --accent-soft: #212b4d;
+  --check-ink: #10182b;
   --warn: #f0b35b;
   --warn-bg: #3a2c17;
   --danger: #ff9489;
@@ -702,10 +705,146 @@ details[open] summary::before { content: "▾"; }
 .sheet .chip { cursor: pointer; }
 .sheet .switch-row .tiny { margin-top: 2px; }
 .sheet ul.legend-list { margin: 6px 0 0; }
-.sheet .field input[type="file"] {
-  width: 100%; border: 1px dashed var(--line); border-radius: 11px; background: var(--card);
-  padding: 12px 10px; font-size: 13px; color: var(--ink);
+/* ---- 2026-12 自定义控件：统一替代系统默认下拉 / 勾选 / 文件 / 时间控件 ---- */
+/* 普通 checkbox：圆角方形 + 强调色勾 */
+input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 20px; height: 20px;
+  flex: none; margin: 0;
+  position: relative; display: inline-block; vertical-align: middle;
+  border: 1.5px solid var(--line); border-radius: 6px;
+  background: var(--card);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
+input[type="checkbox"]:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+input[type="checkbox"]:checked::after {
+  content: "";
+  position: absolute; left: 50%; top: 50%;
+  width: 5px; height: 10px;
+  border: solid var(--check-ink);
+  border-width: 0 2px 2px 0;
+  transform: translate(-55%, -55%) rotate(45deg);
+}
+input[type="checkbox"]:focus { box-shadow: none; }
+input[type="checkbox"]:checked:focus { border-color: var(--accent); }
+input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* .switch-row 里的 checkbox：滑轨 + 圆点开关 */
+.switch-row input[type="checkbox"] {
+  width: 46px; height: 28px;
+  border: 0; border-radius: 999px;
+  background: var(--line);
+}
+.switch-row input[type="checkbox"]::after {
+  content: "";
+  position: absolute; left: 3px; top: 3px;
+  width: 22px; height: 22px;
+  border: 0; border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  transform: none;
+  transition: transform 0.18s ease;
+}
+.switch-row input[type="checkbox"]:checked { background: var(--accent); border-color: var(--accent); }
+.switch-row input[type="checkbox"]:checked::after {
+  content: "";
+  left: 3px; top: 3px;
+  width: 22px; height: 22px;
+  border: 0; border-radius: 50%;
+  background: #fff;
+  transform: translateX(18px);
+}
+
+/* 自定义下拉：隐藏原生 select，按钮 + 底部选项弹层 */
+.dm-select { position: relative; }
+.dm-select select {
+  position: absolute; left: 0; top: 0;
+  width: 1px; height: 1px;
+  opacity: 0; pointer-events: none;
+  border: 0; padding: 0; margin: 0; min-height: 0;
+}
+.dm-select-btn {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; text-align: left; cursor: pointer;
+  -webkit-appearance: none; appearance: none;
+  border: 1px solid var(--line); border-radius: 11px; background: var(--card);
+  padding: 10px 11px; min-height: 42px;
+  font-size: 14.5px; line-height: 1.4; color: var(--ink); font-family: inherit;
+}
+.dm-select-btn:active { background: var(--accent-soft); }
+.dm-select-btn:focus-visible { outline: none; border-color: #9db8b5; box-shadow: 0 0 0 3px rgba(47, 93, 98, 0.08); }
+.dm-select-value { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-select-arrow { flex: none; color: var(--muted); font-size: 11px; }
+
+.picker-layer { position: fixed; inset: 0; z-index: 60; display: flex; align-items: flex-end; justify-content: center; }
+.picker-backdrop { position: absolute; inset: 0; background: rgba(15, 23, 42, 0.42); animation: fade-in 0.16s ease; }
+.picker-sheet {
+  position: relative; width: 100%; max-width: 780px; max-height: 72vh; overflow-y: auto;
+  background: var(--bg); border-radius: 22px 22px 0 0;
+  padding: 8px 16px calc(22px + env(safe-area-inset-bottom));
+  box-shadow: 0 -10px 40px rgba(15, 23, 42, 0.22);
+  animation: slide-up 0.22s ease;
+}
+.picker-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.picker-head h3 { margin: 0; font-size: 16px; line-height: 1.4; word-break: break-word; }
+.picker-option {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  width: 100%; border: 0; text-align: left;
+  background: transparent; color: var(--ink);
+  font-family: inherit; font-size: 14.5px; line-height: 1.45;
+  padding: 12px 12px; border-radius: 12px; margin-bottom: 2px;
+}
+.picker-option:active { background: var(--accent-soft); }
+.picker-option.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.picker-option-label { flex: 1 1 auto; min-width: 0; word-break: break-word; }
+.picker-check { flex: none; color: var(--accent); font-weight: 700; opacity: 0; }
+.picker-option.active .picker-check { opacity: 1; }
+
+/* 文件选择：隐藏原生文件输入，用应用按钮触发 */
+.native-file {
+  position: absolute; left: -9999px; top: 0;
+  width: 1px; height: 1px; opacity: 0; overflow: hidden;
+  pointer-events: none; border: 0; padding: 0; margin: 0;
+}
+
+/* 模型列表刷新 */
+.model-list-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.model-list-status { margin-top: 6px; }
+.model-list-error { margin-top: 8px; }
+#model-fetched-chips { margin-top: 8px; }
+
+/* 时间输入：套用应用输入框样式（选择器仍用系统时间选择） */
+#summ-time {
+  flex: 1 1 auto; min-width: 0;
+  border: 1px solid var(--line); border-radius: 11px; background: var(--card);
+  padding: 10px 11px; min-height: 42px; font-size: 14.5px; color: var(--ink);
+  font-family: inherit; outline: none;
+}
+#summ-time:focus { border-color: #9db8b5; box-shadow: 0 0 0 3px rgba(47, 93, 98, 0.08); }
+
+/* 搜索框、问今天输入框：沿用应用字体与输入框样式 */
+.search-box input::-webkit-search-cancel-button { -webkit-appearance: none; }
+#ask-question {
+  flex: 1 1 auto; min-width: 0;
+  border: 1px solid var(--line); border-radius: 11px; background: var(--card);
+  padding: 10px 11px; min-height: 42px; font-size: 14.5px; color: var(--ink);
+  font-family: inherit; outline: none;
+}
+#ask-question:focus { border-color: #9db8b5; box-shadow: 0 0 0 3px rgba(47, 93, 98, 0.08); }
+
+input[type="time"]::-webkit-calendar-picker-indicator { opacity: 0.6; }
+[data-theme="dark"] input[type="time"] { color-scheme: dark; }
+
+/* 数字输入：隐藏系统小箭头，沿用统一输入框外观 */
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+input[type="number"] { -moz-appearance: textfield; }
+
 @media (prefers-reduced-motion: reduce) {
-  .sheet, .sheet-backdrop, .toast { animation: none; transition: none; }
+  .sheet, .sheet-backdrop, .toast, .picker-sheet, .picker-backdrop { animation: none; transition: none; }
 }

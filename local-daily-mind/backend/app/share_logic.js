@@ -62,6 +62,7 @@
     for (var i = 0; i < els.length; i++) {
       var el = els[i];
       if (!el.id) continue;
+      if (el.type === 'file') continue; // 文件框的值不能由脚本恢复，不参与输入保留
       out.push({
         id: el.id,
         value: el.value == null ? '' : String(el.value),
@@ -78,6 +79,7 @@
     for (var i = 0; i < snap.length; i++) {
       var el = doc.getElementById(snap[i].id);
       if (!el) continue;
+      if (el.type === 'file') continue;
       if (snap[i].type === 'checkbox') el.checked = snap[i].checked;
       else if (String(el.value) !== snap[i].value) el.value = snap[i].value;
       n++;
@@ -386,11 +388,34 @@
 
   // 模型下拉选项：预置常用模型；当前模型不在清单里时保留在最前面，避免保存时丢模型名。
   function modelNameOptions(providerId, currentName) {
-    var p = modelProviderById(providerId);
-    var names = (p.models || []).slice();
+    return modelOptionsFor(providerId, currentName, []);
+  }
+
+  // 合并模型来源：优先用从服务商拉到的列表（替换预置），为空则回退预置；
+  // 去重并保留当前已填的模型名（即使它不在列表里），避免保存时丢失。
+  function mergeModelOptions(preset, fetched, currentName) {
+    var source = (Array.isArray(fetched) && fetched.length) ? fetched : (Array.isArray(preset) ? preset : []);
+    var out = [];
+    for (var i = 0; i < source.length; i++) {
+      var name = String(source[i] == null ? '' : source[i]).trim();
+      if (name && out.indexOf(name) === -1) out.push(name);
+    }
     var cur = String(currentName == null ? '' : currentName).trim();
-    if (cur && names.indexOf(cur) === -1) names.unshift(cur);
-    return names;
+    if (cur && out.indexOf(cur) === -1) out.unshift(cur);
+    return out;
+  }
+
+  function modelOptionsFor(providerId, currentName, fetchedModels) {
+    var p = modelProviderById(providerId);
+    return mergeModelOptions(p.models || [], fetchedModels || [], currentName);
+  }
+
+  // 刷新模型列表失败时的提示：保证包含「可以手动填写模型名」的兜底说明。
+  function modelListErrorText(raw) {
+    var msg = String(raw == null ? '' : raw).trim();
+    if (!msg) msg = '没有拿到模型列表';
+    if (msg.indexOf('可以手动填写') === -1) msg += '，可以手动填写模型名';
+    return msg;
   }
 
   function modelKeyHint(providerId) {
@@ -495,6 +520,9 @@
     matchModelProvider: matchModelProvider,
     modelProviderById: modelProviderById,
     modelNameOptions: modelNameOptions,
+    mergeModelOptions: mergeModelOptions,
+    modelOptionsFor: modelOptionsFor,
+    modelListErrorText: modelListErrorText,
     modelKeyHint: modelKeyHint,
     parseAiFabPos: parseAiFabPos,
     fabBounds: fabBounds,

@@ -96,6 +96,11 @@
     fabPos: null,
     fabSuppressClick: false,
     modelForm: null,
+    modelLists: {},
+    modelListLoading: false,
+    modelListError: '',
+    modelListSeq: 0,
+    picker: null,
     showAllCandidates: false,
     showAllTodos: false,
     _renderedTab: '',
@@ -574,7 +579,7 @@
 
   function agentOpenSettings() {
     state.modelTest = null;
-    state.modelForm = null;
+    resetModelFormUi();
     openSheet({ type: 'settings' });
     loadModel();
   }
@@ -1222,7 +1227,7 @@
       if (page === 'assistant') return;
       a.open = false;
       if (page === 'item') { render(); openItem(action.itemId || ''); return; }
-      if (page === 'settings') { render(); state.modelTest = null; state.modelForm = null; openSheet({ type: 'settings' }); loadModel(); return; }
+      if (page === 'settings') { render(); state.modelTest = null; resetModelFormUi(); openSheet({ type: 'settings' }); loadModel(); return; }
       if (page === 'sources') { render(); openSheet({ type: 'sources' }); loadSources(); return; }
       if (page === 'import') { render(); openImportWizard(); return; }
       if (page === 'learning' || page === 'action') { switchTab('action'); return; }
@@ -1474,6 +1479,7 @@
 
   // ------------------------------------------------------------ sheets
   function openSheet(sheet) {
+    state.picker = null;
     state.sheet = sheet;
     render();
   }
@@ -1486,7 +1492,8 @@
     state.thinkMode = 'followup';
     state.thinkLoading = false;
     state.summarizeLoading = false;
-    state.modelForm = null;
+    state.picker = null;
+    resetModelFormUi();
     render();
     if (state.assistant && state.assistant.open) loadAssistantMeta();
   }
@@ -2020,6 +2027,9 @@
       var res = await api('/model', { method: 'POST', body: payload });
       state.model = res.model;
       state.modelForm = null;
+      state.modelListLoading = false;
+      state.modelListError = '';
+      state.modelListSeq = (state.modelListSeq || 0) + 1; // 取消可能在路上的模型列表请求
       state.modelTest = withTest ? { loading: true } : null;
       state.skipInputRestore = true; // 保存后按新配置重新渲染（已保存的 Key 不再显示在输入框里）
       render();
@@ -2124,6 +2134,12 @@
     var oldSheetScroll = oldSheet ? oldSheet.scrollTop : 0;
     var oldAgentBody = document.querySelector('.assistant-body');
     var oldAgentScroll = oldAgentBody ? oldAgentBody.scrollTop : null;
+    var keepOpen = {};
+    var keepEls = document.querySelectorAll('[data-keep]');
+    for (var ki = 0; ki < keepEls.length; ki++) {
+      var kkey = keepEls[ki].getAttribute('data-keep');
+      if (kkey) keepOpen[kkey] = !!keepEls[ki].open;
+    }
 
     var sub = document.getElementById('header-sub');
     if (sub) sub.textContent = headerSubtitle();
@@ -2165,11 +2181,21 @@
         }
       }
     }
+    var pickerRoot = document.getElementById('picker-root');
+    if (pickerRoot) pickerRoot.innerHTML = state.picker ? pickerHtml() : '';
     state._renderedSheetKey = sheetKey;
     state._renderedTab = state.tab;
 
     // 回到前台或数据刷新时，保留还没保存的输入（记一条/主题/模型设置等）
     if (Logic.restoreInputs) Logic.restoreInputs(document, snap);
+    syncModelSelectFromName();
+    syncCustomSelects(document);
+    // 重绘时保留「高级」等折叠区的展开状态（避免点自定义下拉后折叠区收起）
+    var keepNow = document.querySelectorAll('[data-keep]');
+    for (var kj = 0; kj < keepNow.length; kj++) {
+      var kk2 = keepNow[kj].getAttribute('data-keep');
+      if (kk2 && keepOpen[kk2]) keepNow[kj].open = true;
+    }
 
     var newSheet = document.querySelector('.sheet');
     if (newSheet && sheetKey && sheetKey === prevSheetKey) newSheet.scrollTop = oldSheetScroll;
@@ -2738,6 +2764,137 @@
       '<button class="btn primary block" data-act="topic-add-save">加入想学</button>';
   }
 
+  // ------------------------------------------------------------ 自定义选择控件（底部弹层，替代原生 select）
+  // 原生 select 只作为隐藏的值载体（保留 id 与 value，原有保存/读取逻辑不变），
+  // 用户看到的是 .dm-select-btn；点开后在 #picker-root 里显示应用风格的底部选项弹层。
+  function customSelectHtml(id, options, selected, title) {
+    var selHtml = '<select id="' + esc(id) + '" tabindex="-1" aria-hidden="true">';
+    var curLabel = '';
+    for (var i = 0; i < options.length; i++) {
+      var val = String(options[i][0] == null ? '' : options[i][0]);
+      var label = String(options[i][1] == null ? options[i][0] : options[i][1]);
+      var on = String(selected) === val;
+      selHtml += '<option value="' + esc(val) + '"' + (on ? ' selected' : '') + '>' + esc(label) + '</option>';
+      if (on) curLabel = label;
+    }
+    selHtml += '</select>';
+    if (!curLabel && options.length) curLabel = String(options[0][1] == null ? options[0][0] : options[0][1]);
+    return '<div class="dm-select" data-select-wrap="' + esc(id) + '">' + selHtml +
+      '<button type="button" class="dm-select-btn" data-act="open-picker" data-target="' + esc(id) + '" data-title="' + esc(title || '请选择') + '" aria-haspopup="listbox">' +
+      '<span class="dm-select-value">' + esc(curLabel) + '</span>' +
+      '<span class="dm-select-arrow" aria-hidden="true">▾</span></button></div>';
+  }
+
+  // 重绘后让自定义按钮的文字跟隐藏 select 的真实值保持一致（输入保留逻辑会恢复 select 的值）
+  function syncCustomSelects(doc) {
+    var root = doc || document;
+    var wraps = root.querySelectorAll ? root.querySelectorAll('.dm-select') : [];
+    for (var i = 0; i < wraps.length; i++) {
+      var wrap = wraps[i];
+      var sel = wrap.querySelector('select');
+      var valEl = wrap.querySelector('.dm-select-value');
+      if (!sel || !valEl) continue;
+      var label = '';
+      for (var j = 0; j < sel.options.length; j++) {
+        if (String(sel.options[j].value) === String(sel.value)) {
+          label = sel.options[j].textContent || sel.options[j].label || sel.options[j].value;
+          break;
+        }
+      }
+      if (!label && sel.options.length) label = sel.options[0].textContent || sel.options[0].value;
+      valEl.textContent = label;
+    }
+  }
+
+  // 已知服务商：高级里的「模型名」是保存时读取的值，重绘后让隐藏 select 与它保持一致
+  function syncModelSelectFromName() {
+    var nameInput = document.getElementById('set-name');
+    var sel = document.getElementById('set-model-select');
+    if (!nameInput || !sel) return;
+    var cur = String(nameInput.value || '').trim();
+    if (!cur) return;
+    for (var i = 0; i < sel.options.length; i++) {
+      if (String(sel.options[i].value) === cur) {
+        if (sel.value !== cur) sel.value = cur;
+        return;
+      }
+    }
+  }
+
+  function openSelectPicker(targetId, title) {
+    var sel = document.getElementById(targetId);
+    if (!sel) return;
+    var options = [];
+    for (var i = 0; i < sel.options.length; i++) {
+      var o = sel.options[i];
+      options.push({ value: String(o.value), label: String(o.textContent || o.label || o.value) });
+    }
+    if (!options.length) return;
+    state.picker = { targetId: targetId, title: String(title || '请选择'), options: options, value: String(sel.value) };
+    render();
+  }
+
+  function closePicker() {
+    if (!state.picker) return;
+    state.picker = null;
+    render();
+  }
+
+  function fireChange(el) {
+    try {
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    } catch (e) {
+      try {
+        var ev = document.createEvent('HTMLEvents');
+        ev.initEvent('change', true, false);
+        el.dispatchEvent(ev);
+      } catch (err) { /* ignore */ }
+    }
+  }
+
+  function pickPickerValue(value) {
+    var p = state.picker;
+    if (!p) return;
+    var sel = document.getElementById(p.targetId);
+    if (sel) {
+      sel.value = String(value);
+      fireChange(sel);
+    }
+    state.picker = null;
+    render();
+  }
+
+  function pickerHtml() {
+    var p = state.picker;
+    if (!p) return '';
+    var html = '<div class="picker-layer">' +
+      '<div class="picker-backdrop" data-act="picker-close"></div>' +
+      '<div class="picker-sheet" role="dialog" aria-modal="true" aria-label="' + esc(p.title) + '">' +
+      '<div class="sheet-handle"></div>' +
+      '<div class="picker-head"><h3>' + esc(p.title) + '</h3><button type="button" class="sheet-close" data-act="picker-close" aria-label="关闭">×</button></div>' +
+      '<div class="picker-list" role="listbox" aria-label="' + esc(p.title) + '">';
+    p.options.forEach(function (o) {
+      var on = String(o.value) === String(p.value);
+      html += '<button type="button" role="option" aria-selected="' + (on ? 'true' : 'false') + '" class="picker-option' + (on ? ' active' : '') + '" data-act="picker-pick" data-value="' + esc(o.value) + '">' +
+        '<span class="picker-option-label">' + esc(o.label) + '</span>' +
+        '<span class="picker-check" aria-hidden="true">✓</span></button>';
+    });
+    html += '</div></div></div>';
+    return html;
+  }
+
+  function pickNativeFile(targetId) {
+    var el = document.getElementById(targetId);
+    if (el && el.click) el.click();
+  }
+
+  function resetModelFormUi() {
+    state.modelForm = null;
+    state.modelListLoading = false;
+    state.modelListError = '';
+    state.modelListSeq = (state.modelListSeq || 0) + 1;
+  }
+
   var FALLBACK_MODEL_PROVIDER = {
     id: 'custom',
     name: '自定义',
@@ -2779,11 +2936,80 @@
       name = String(saved.name || '').trim() || name;
     }
     state.modelTest = null;
+    state.modelListSeq = (state.modelListSeq || 0) + 1; // 取消还在路上的旧列表请求
+    state.modelListLoading = false;
+    state.modelListError = '';
     state.modelForm = { provider: info.id, baseUrl: baseUrl, name: name };
     state.skipInputRestore = true; // 让新服务商的默认地址/模型生效，不被旧输入覆盖
     render();
     var afterKey = document.getElementById('set-key');
     if (afterKey && keyVal) afterKey.value = keyVal; // 换服务商时保留已经填好的 Key
+  }
+
+  function modelListKey(baseUrl) {
+    var s = Logic.normalizeBaseUrl ? Logic.normalizeBaseUrl(baseUrl) : String(baseUrl || '').trim();
+    return 'm:' + String(s || '').toLowerCase();
+  }
+
+  // 从服务商拉取真实可用模型：POST /model/list，Key 只放在请求体里（不打印、不进 URL）
+  async function refreshModelList() {
+    if (state.modelListLoading) return;
+    var form = modelForm();
+    var baseEl = document.getElementById('set-base');
+    var keyEl = document.getElementById('set-key');
+    var nameEl = document.getElementById('set-name');
+    var authEl = document.getElementById('set-auth');
+    var baseUrl = baseEl ? String(baseEl.value || '').trim() : String(form.baseUrl || '').trim();
+    var keyVal = keyEl ? String(keyEl.value || '').trim() : '';
+    form.baseUrl = baseUrl;
+    if (nameEl) form.name = String(nameEl.value || '').trim();
+    if (!baseUrl) {
+      toast('还没有填写接口地址：先在「高级」里填好，或选一个服务商', true);
+      return;
+    }
+    var m = state.model || {};
+    var authMode = authEl ? String(authEl.value || '') : String(m.auth || 'auto');
+    var noKeyOk = authMode === 'none'; // 本机模型（不认证）不需要 Key
+    if (!keyVal && !m.hasApiKey && !noKeyOk) {
+      toast('请先填写 API Key，再刷新模型列表', true);
+      return;
+    }
+    var payload = { baseUrl: baseUrl };
+    if (keyVal) payload.apiKey = keyVal;
+    var fallbackNote = form.provider === 'custom' ? '' : '已回退到预置列表。';
+    var key = modelListKey(baseUrl);
+    var seq = (state.modelListSeq || 0) + 1;
+    state.modelListSeq = seq;
+    state.modelListLoading = true;
+    state.modelListError = '';
+    render();
+    try {
+      var res = await api('/model/list', { method: 'POST', body: payload });
+      if (seq !== state.modelListSeq) return;
+      state.modelListLoading = false;
+      if (res && res.ok && Array.isArray(res.models) && res.models.length) {
+        state.modelLists[key] = Logic.mergeModelOptions ? Logic.mergeModelOptions([], res.models, '') : res.models.slice();
+        state.modelListError = '';
+      } else {
+        try { delete state.modelLists[key]; } catch (err) { state.modelLists[key] = null; }
+        state.modelListError = '刷新失败：' + (Logic.modelListErrorText ? Logic.modelListErrorText(res && res.error) : String((res && res.error) || '没有拿到模型列表')) + '。' + fallbackNote;
+      }
+    } catch (e) {
+      if (seq !== state.modelListSeq) return;
+      state.modelListLoading = false;
+      try { delete state.modelLists[key]; } catch (err) { state.modelLists[key] = null; }
+      state.modelListError = '刷新失败：' + (Logic.modelListErrorText ? Logic.modelListErrorText(e && e.message) : String((e && e.message) || '网络错误')) + '。' + fallbackNote;
+    }
+    render();
+  }
+
+  function pickModelName(name) {
+    var n = String(name == null ? '' : name).trim();
+    if (!n) return;
+    var el = document.getElementById('set-name');
+    if (el) el.value = n;
+    if (state.modelForm) state.modelForm.name = n;
+    render();
   }
 
   function settingsSheetHtml() {
@@ -2794,7 +3020,9 @@
     var providerInfo = Logic.modelProviderById ? Logic.modelProviderById(form.provider) : FALLBACK_MODEL_PROVIDER;
     if (!providerInfo) providerInfo = FALLBACK_MODEL_PROVIDER;
     var isCustom = providerInfo.id === 'custom';
-    var modelNames = Logic.modelNameOptions ? Logic.modelNameOptions(form.provider, form.name) : (form.name ? [form.name] : []);
+    var fetchedModels = (state.modelLists && state.modelLists[modelListKey(form.baseUrl)]) || [];
+    if (!Array.isArray(fetchedModels)) fetchedModels = [];
+    var modelNames = Logic.modelOptionsFor ? Logic.modelOptionsFor(form.provider, form.name, fetchedModels) : (form.name ? [form.name] : []);
     var authOptions = isStandalone()
       ? [['bearer', '只用 API Key'], ['none', '不认证（本机模型）']]
       : [['auto', '自动（优先复用 DSH 登录）'], ['dsh-account', '只复用 DSH 账号'], ['bearer', '只用 API Key'], ['none', '不认证（本机模型）']];
@@ -2819,19 +3047,33 @@
         var on = form.provider === p.id;
         return '<button type="button" class="chip' + (on ? ' active' : '') + '" data-act="model-provider" data-id="' + esc(p.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(p.name) + '</button>';
       }).join('') + '</div>' +
-      '<div class="hint">选服务商 → 选模型 → 填 Key；选完自动带出接口地址和常用模型。</div></div>';
+      '<div class="hint">选服务商 → 选模型 → 填 Key；选完自动带出接口地址和常用模型，可用「刷新模型列表」拉取最新模型。</div></div>';
+    var modelListUi = '<div class="model-list-row">' +
+      '<button type="button" class="btn small" data-act="model-list-refresh"' + (state.modelListLoading ? ' disabled' : '') + '>' + (state.modelListLoading ? '正在获取…' : '刷新模型列表') + '</button>' +
+      '<span class="tiny muted">从服务商获取真实可用的模型</span></div>' +
+      (state.modelListLoading ? '<div class="tiny muted model-list-status">正在获取模型列表…</div>' : '') +
+      (state.modelListError ? '<div class="notice warn model-list-error"><div class="grow">' + esc(state.modelListError) + '</div></div>' : '') +
+      ((!state.modelListLoading && !state.modelListError && fetchedModels.length) ? '<div class="tiny muted model-list-status">已从服务商获取 ' + fetchedModels.length + ' 个模型，可直接选择。</div>' : '');
     var modelField = '';
     var baseField = '';
     var nameField = '';
     if (isCustom) {
+      var fetchedChips = fetchedModels.length
+        ? '<div class="tiny muted model-list-status">从服务商获取的模型，点一个填入：</div>' +
+          '<div class="chips" id="model-fetched-chips" role="group" aria-label="从服务商获取的模型">' +
+          fetchedModels.map(function (n) {
+            return '<button type="button" class="chip' + (String(n) === String(form.name) ? ' active' : '') + '" data-act="model-pick-name" data-name="' + esc(n) + '">' + esc(n) + '</button>';
+          }).join('') + '</div>'
+        : '';
       modelField = '<div class="field"><label>接口地址</label><input id="set-base" type="text" value="' + esc(form.baseUrl || '') + '" placeholder="https://api.example.com/v1" inputmode="url"></div>' +
-        '<div class="field"><label>模型名</label><input id="set-name" type="text" value="' + esc(form.name || '') + '" placeholder="例如 deepseek-chat"></div>';
+        '<div class="field"><label>模型名</label><input id="set-name" type="text" value="' + esc(form.name || '') + '" placeholder="例如 deepseek-chat">' +
+        fetchedChips + modelListUi +
+        '<div class="hint">拉不到列表时也可以直接手填模型名；需要拉取时，先填好接口地址和 Key，再点「刷新模型列表」。</div></div>';
     } else {
-      modelField = '<div class="field"><label>模型</label><select id="set-model-select">' +
-        modelNames.map(function (n) {
-          return '<option value="' + esc(n) + '"' + (n === form.name ? ' selected' : '') + '>' + esc(n) + '</option>';
-        }).join('') + '</select>' +
-        '<div class="hint">常用模型都在这里；要用别的模型，可在「高级」里手填模型名，或选「自定义」。</div></div>';
+      modelField = '<div class="field"><label>模型</label>' +
+        customSelectHtml('set-model-select', modelNames.map(function (n) { return [n, n]; }), form.name, '选择模型') +
+        modelListUi +
+        '<div class="hint">已列出的模型可直接选；要用别的名字，可在「高级」里手填模型名，或选「自定义」。</div></div>';
       baseField = '<div class="field"><label>接口地址</label><input id="set-base" type="text" value="' + esc(form.baseUrl || '') + '" placeholder="' + esc(providerInfo.baseUrl || '') + '" inputmode="url"></div>';
       nameField = '<div class="field"><label>模型名（手填可覆盖上面的下拉）</label><input id="set-name" type="text" value="' + esc(form.name || '') + '" placeholder="' + esc((providerInfo.models && providerInfo.models[0]) || '') + '"></div>';
     }
@@ -2843,11 +3085,9 @@
       modelField +
       '<div class="field"><label>API Key</label><input id="set-key" type="password" placeholder="' + (m.hasApiKey ? '已保存 ' + esc(m.apiKeyHint) + '，留空不改' : '粘贴你的 API Key') + '" autocomplete="off"><div class="hint">' + esc(providerInfo.keyHint || '') + '<br>' + keyHint + '</div></div>' +
       '<div class="switch-row"><span class="small">清除已保存的 API Key</span><input id="set-clear" type="checkbox"></div>' +
-      '<details class="adv"><summary>高级：接口地址、认证方式与生成参数</summary>' +
+      '<details class="adv" data-keep="model-adv"><summary>高级：接口地址、认证方式与生成参数</summary>' +
       baseField + nameField +
-      '<div class="field"><label>认证方式</label><select id="set-auth">' + authOptions.map(function (pair) {
-        return '<option value="' + pair[0] + '" ' + (m.auth === pair[0] ? 'selected' : '') + '>' + pair[1] + '</option>';
-      }).join('') + '</select><div class="hint">当前实际使用：' + esc(authLabel(m.effectiveAuth)) + '</div></div>' +
+      '<div class="field"><label>认证方式</label>' + customSelectHtml('set-auth', authOptions, m.auth, '认证方式') + '<div class="hint">当前实际使用：' + esc(authLabel(m.effectiveAuth)) + '</div></div>' +
       '<div class="field"><label>max_tokens</label><input id="set-maxtokens" type="number" min="64" max="16000" value="' + (Number(m.maxTokens) || 2000) + '"></div>' +
       '<div class="field"><label>temperature</label><input id="set-temp" type="number" min="0" max="2" step="0.1" value="' + tempDisplay + '"><div class="hint">填 0 可以保存。</div></div>' +
       '<div class="switch-row"><span class="small">关闭思考模式（disableThinking）</span><input id="set-thinking" type="checkbox" ' + (m.disableThinking ? 'checked' : '') + '></div>' +
@@ -2909,7 +3149,7 @@
         return '<button type="button" class="chip' + (on ? ' active' : '') + '" data-act="prefs-personality" data-key="' + esc(row.key) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(row.label) + '</button>';
       }).join('') + '</div><div class="hint">只影响说话方式，不影响它能做什么。</div></div>' +
       '<div class="field"><label>额外要求（可选）</label><textarea id="pf-extra" maxlength="2000" placeholder="例如：回答更口语化、多列行动项…">' + esc(p.extraInstructions || '') + '</textarea><div class="hint">会追加到默认提示里；改坏了可以恢复默认。</div></div>' +
-      '<details class="adv"><summary>高级：完整提示词</summary><div class="field"><textarea id="pf-system" maxlength="8000" placeholder="留空使用默认提示词">' + esc(p.systemPrompt || '') + '</textarea><div class="hint">改动可能影响总结与助手的表现；安全规则（不编造、不假装已执行、改数据前先问你）始终保留。</div></div><button class="btn small" data-act="prefs-reset-prompt">恢复默认提示词</button></details>' +
+      '<details class="adv" data-keep="prefs-prompt"><summary>高级：完整提示词</summary><div class="field"><textarea id="pf-system" maxlength="8000" placeholder="留空使用默认提示词">' + esc(p.systemPrompt || '') + '</textarea><div class="hint">改动可能影响总结与助手的表现；安全规则（不编造、不假装已执行、改数据前先问你）始终保留。</div></div><button class="btn small" data-act="prefs-reset-prompt">恢复默认提示词</button></details>' +
       agentPillSettingHtml() +
       '<button class="btn primary block mt-8" data-act="prefs-save">保存 AI 助手设置</button>' +
       '</div>';
@@ -3105,7 +3345,10 @@
       html += '<button class="btn ghost block mt-8" data-act="data-restore-cancel">取消</button>';
       return html;
     }
-    html += '<div class="card"><div class="field"><label>选择备份文件（.dmbackup）</label><input type="file" id="bk-restore-file" accept=".dmbackup,application/octet-stream"><div class="hint">支持用「今日大脑」导出的 .dmbackup 备份文件；加密备份需要输入导出时设置的口令。</div></div>' +
+    html += '<div class="card"><div class="field"><label>选择备份文件（.dmbackup）</label>' +
+      '<input type="file" id="bk-restore-file" class="native-file" accept=".dmbackup,application/octet-stream" tabindex="-1" aria-hidden="true">' +
+      '<button type="button" class="btn primary block" data-act="pick-file" data-target="bk-restore-file">选择备份文件</button>' +
+      '<div class="hint">支持用「今日大脑」导出的 .dmbackup 备份文件；加密备份需要输入导出时设置的口令。</div></div>' +
       (s.error ? '<div class="notice danger" role="alert"><div class="grow">' + esc(s.error) + '</div></div>' : '') +
       '<button class="btn ghost block mt-8" data-act="data-view" data-view="home">← 返回</button></div>';
     return html;
@@ -3373,6 +3616,11 @@
       try { localStorage.removeItem(AI_FAB_POS_KEY); } catch (e) { /* ignore */ }
       state.fabPos = null;
       state.modelForm = null;
+      state.modelLists = {};
+      state.modelListLoading = false;
+      state.modelListError = '';
+      state.modelListSeq = (state.modelListSeq || 0) + 1;
+      state.picker = null;
       try {
         if (window.DailyMindAndroid && typeof window.DailyMindAndroid.commitShares === 'function') {
           window.DailyMindAndroid.commitShares('[]');
@@ -3565,7 +3813,10 @@
     }
     if (w.step === 'input') {
       html += '<p class="small muted">选 ' + (w.source === 'grok' ? 'Grok' : 'DeepSeek') + ' 导出的文件（.zip / .json / .txt），或把内容粘贴到下面。</p>' +
-        '<div class="field"><label>选择文件</label><input type="file" data-import-file accept=".zip,.json,.txt,.md"></div>' +
+        '<div class="field"><label>选择文件</label>' +
+        '<input type="file" id="import-file" class="native-file" data-import-file accept=".zip,.json,.txt,.md" tabindex="-1" aria-hidden="true">' +
+        '<button type="button" class="btn block" data-act="pick-file" data-target="import-file">' + (w.fileName ? '重新选择文件' : '选择文件') + '</button>' +
+        '<div class="hint">支持 .zip / .json / .txt / .md；选完会自动读入。</div></div>' +
         '<div class="field"><label>或者粘贴导出的内容</label><textarea id="import-text" style="min-height:120px" placeholder="把导出的 JSON / 文本粘贴到这里">' + esc(w.text || '') + '</textarea></div>' +
         (w.fileName ? '<div class="tiny muted">已选：' + esc(w.fileName) + '</div>' : '') +
         (w.error ? '<div class="notice danger"><div class="grow">' + esc(w.error) + '</div></div>' : '') +
@@ -3694,7 +3945,7 @@
     sources.forEach(function (src) {
       html += sourceRowHtml(src);
     });
-    html += '<details class="adv"><summary>每日总结时间（' + esc(s.summaryTime || '12:00') + '）</summary>' +
+    html += '<details class="adv" data-keep="sources-summary"><summary>每日总结时间（' + esc(s.summaryTime || '12:00') + '）</summary>' +
       '<div class="row" style="gap:8px"><input id="summ-time" type="time" value="' + esc(s.summaryTime || '12:00') + '"><button class="btn small" data-act="summ-time-save">保存</button></div></details>';
     if (!standalone) {
       html += '<button class="btn block mt-8" data-act="collect-all" ' + (state.collecting ? 'disabled' : '') + '>' +
@@ -3731,10 +3982,8 @@
       '<div class="switch-row"><span class="small">启用</span><input id="srcen-' + esc(src.id) + '" type="checkbox" ' + (src.enabled === false ? '' : 'checked') + '></div>' +
       '<div class="field"><label>名称</label><input id="srcname-' + esc(src.id) + '" type="text" value="' + esc(src.name || '') + '"></div>' +
       '<div class="field"><label>导入时间</label><input id="srctime-' + esc(src.id) + '" type="time" value="' + esc(src.scheduleTime || '12:00') + '"></div>' +
-      '<div class="field"><label>调度方式</label><select id="srcmode-' + esc(src.id) + '">' +
-      [['interval', '每隔 N 小时'], ['daily', '每天一次'], ['days', '每隔 N 天']].map(function (pair) {
-        return '<option value="' + pair[0] + '" ' + (src.scheduleMode === pair[0] ? 'selected' : '') + '>' + pair[1] + '</option>';
-      }).join('') + '</select></div>' +
+      '<div class="field"><label>调度方式</label>' +
+      customSelectHtml('srcmode-' + src.id, [['interval', '每隔 N 小时'], ['daily', '每天一次'], ['days', '每隔 N 天']], src.scheduleMode, '调度方式') + '</div>' +
       '<div class="row" style="gap:8px"><div class="field grow"><label>间隔小时</label><input id="srchours-' + esc(src.id) + '" type="number" min="1" max="8760" value="' + esc(src.intervalHours || 24) + '"></div>' +
       '<div class="field grow"><label>间隔天数</label><input id="srcdays-' + esc(src.id) + '" type="number" min="1" max="365" value="' + esc(src.scheduleDays || 1) + '"></div></div>';
     (meta.fields || []).forEach(function (f) {
@@ -3771,10 +4020,8 @@
     html += '<div class="small muted" style="margin-bottom:8px">' + esc(meta.description) + '</div>';
     html += '<div class="field"><label>名称</label><input id="ns-name" type="text" value="' + esc(meta.defaultName || meta.title) + '"></div>' +
       '<div class="field"><label>导入时间</label><input id="ns-time" type="time" value="12:00"></div>' +
-      '<div class="field"><label>调度方式</label><select id="ns-mode">' +
-      [['interval', '每隔 N 小时'], ['daily', '每天一次'], ['days', '每隔 N 天']].map(function (pair) {
-        return '<option value="' + pair[0] + '" ' + (pair[0] === 'daily' ? 'selected' : '') + '>' + pair[1] + '</option>';
-      }).join('') + '</select></div>' +
+      '<div class="field"><label>调度方式</label>' +
+      customSelectHtml('ns-mode', [['interval', '每隔 N 小时'], ['daily', '每天一次'], ['days', '每隔 N 天']], 'daily', '调度方式') + '</div>' +
       '<div class="row" style="gap:8px"><div class="field grow"><label>间隔小时</label><input id="ns-hours" type="number" min="1" max="8760" value="24"></div>' +
       '<div class="field grow"><label>间隔天数</label><input id="ns-days" type="number" min="1" max="365" value="1"></div></div>';
     (meta.fields || []).forEach(function (f) {
@@ -3915,6 +4162,12 @@
     }
     var act = el.dataset.act;
     if (act === 'sheet-backdrop' && e.target !== el) return;
+    if (act === 'picker-close') { closePicker(); return; }
+    if (act === 'picker-pick') { pickPickerValue(el.dataset.value || ''); return; }
+    if (act === 'open-picker') { openSelectPicker(el.dataset.target || '', el.dataset.title || ''); return; }
+    if (act === 'pick-file') { pickNativeFile(el.dataset.target || ''); return; }
+    if (act === 'model-list-refresh') { refreshModelList(); return; }
+    if (act === 'model-pick-name') { pickModelName(el.dataset.name || ''); return; }
     if (act === 'tab') { switchTab(el.dataset.tab); return; }
     if (act === 'sheet-backdrop' || act === 'close-sheet' || act === 'plan-discard' || act === 'confirm-cancel') { closeSheet(); return; }
     if (act === 'open-assistant') { openAssistant(); return; }
@@ -3952,7 +4205,7 @@
     if (act === 'ai-fab-hide') { setAiFabHidden(true); return; }
     if (act === 'ai-fab-show') { setAiFabHidden(false); return; }
     if (act === 'open-add') { openSheet({ type: 'add' }); return; }
-    if (act === 'open-settings') { state.modelTest = null; state.modelForm = null; openSheet({ type: 'settings' }); loadModel(); return; }
+    if (act === 'open-settings') { state.modelTest = null; resetModelFormUi(); openSheet({ type: 'settings' }); loadModel(); return; }
     if (act === 'refresh-today') { loadToday(); return; }
     if (act === 'gen-today') { generateDaily(); return; }
     if (act === 'copy-error') { copyText(sanitizeError(el.dataset.text)); return; }
@@ -4348,6 +4601,7 @@
     else if (id === 'think-text') state.thinkText = e.target.value;
     else if (id === 'ask-question') state.ask.question = e.target.value;
     else if (id === 'agent-input') state.assistant.input = e.target.value;
+    else if (id === 'set-name') { if (state.modelForm) state.modelForm.name = String(e.target.value || '').trim(); }
   });
 
   document.addEventListener('keydown', function (e) {
@@ -4368,6 +4622,7 @@
 
   // ------------------------------------------------------------ lifecycle
   window.handleBack = function () {
+    if (state.picker) { closePicker(); return true; }
     if (state.sheet) { closeSheet(); return true; }
     if (state.assistant.open) { agentHeaderBack(); return true; }
     var result = Logic.backAction ? Logic.backAction({ sheetOpen: !!state.sheet, tab: state.tab }) : 'exit';
