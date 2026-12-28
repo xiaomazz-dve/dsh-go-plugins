@@ -7,6 +7,8 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.Settings;
 import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -43,6 +45,7 @@ public class MainActivity extends Activity {
     private String token;
     private String appBaseUrl;
     private boolean backendReady = false;
+    private boolean allFilesRequested = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -142,34 +145,71 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 启动前先做数据迁移；迁移需要 SAF 时先让用户选文件夹。 */
+    /** 启动前先做数据迁移：优先直接读旧目录（需“所有文件访问”），否则 SAF 让用户选。 */
     private void beginStartup() {
         final File dataDir = new File(getFilesDir(), "dailymind");
         new Thread(new Runnable() {
             @Override
             public void run() {
-                boolean needsSaf = false;
                 if (!DataMigrator.alreadyMigrated(dataDir)) {
                     File legacy = DataMigrator.detectLegacyDir();
                     if (legacy != null) {
                         DataMigrator.migrate(legacy, dataDir);
+                    } else if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                requestAllFilesAccess();
+                            }
+                        });
+                        return;
                     } else {
-                        needsSaf = true;
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                launchSafPicker();
+                            }
+                        });
+                        return;
                     }
                 }
-                final boolean saf = needsSaf;
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        if (saf) {
-                            launchSafPicker();
-                        } else {
-                            startBackendAndLoad();
-                        }
+                        startBackendAndLoad();
                     }
                 });
             }
         }).start();
+    }
+
+    private void requestAllFilesAccess() {
+        allFilesRequested = true;
+        try {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+            } catch (Exception e2) {
+                launchSafPicker();
+            }
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (backendReady) return;
+        final File dataDir = new File(getFilesDir(), "dailymind");
+        if (DataMigrator.alreadyMigrated(dataDir)) return;
+        if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) {
+            beginStartup();
+        } else if (allFilesRequested) {
+            allFilesRequested = false;
+            launchSafPicker();
+        }
     }
 
     private void launchSafPicker() {
