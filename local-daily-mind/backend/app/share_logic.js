@@ -236,6 +236,52 @@
       : '点胶囊会在当前对话里直接切换模式，不跳转';
   }
 
+  // ------------------------------------------------------------ 语音纯逻辑（阶段 4）
+  // 语音识别错误码 → 人话（与 Android VoiceController 保持一致；兜底用）
+  function voiceErrorText(code) {
+    var map = {
+      '1': '语音识别连不上服务，请检查网络；也可以直接打字。',
+      '2': '语音识别连不上网络服务，请检查网络；也可以直接打字。',
+      '3': '没有录到声音，请再试一次，或直接打字。',
+      '4': '语音识别服务出错，请稍后再试，或直接打字。',
+      '5': '语音服务异常，请重开应用再试，或直接打字。',
+      '6': '没听清（没等到声音），再说一次，或直接打字。',
+      '7': '没听清，再说一次，或直接打字。',
+      '8': '语音服务正忙，稍后再试，或直接打字。',
+      '9': '没有麦克风权限，请到设置里打开，或直接打字。',
+      '10': '语音识别不支持中文，请直接打字。',
+      '12': '这台手机的语音识别不支持中文，请直接打字。'
+    };
+    return map[String(code)] || '语音识别出错了，请直接打字。';
+  }
+
+  // 把 AI 回复整理成可朗读文本：去 Markdown / 链接 / 代码块，截断到约 280 字
+  function voiceSpeakText(reply) {
+    var s = String(reply == null ? '' : reply).trim();
+    if (!s) return '';
+    s = s
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/`[^`]*`/g, ' ')
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/[*_~#>|\-]/g, ' ')
+      .replace(/\bhttps?:\/\/\S+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (s.length > 280) s = s.slice(0, 280) + '，更多内容请看屏幕。';
+    return s;
+  }
+
+  // 语音识别出结果后是否自动发送：问答模式自动发送；帮我操作/教我使用先填到输入框等用户确认
+  function voiceAutoSend(mode) {
+    return mode === 'qa';
+  }
+
+  // 首次打开的一句式欢迎（尊重用户自定义的 AI 名字，默认「AI 助手」）
+  function agentWelcomeText(name) {
+    return '你好，我是你的' + (name || 'AI 助手') + '，可以帮你导入记录、整理内容、管理待办，不会操作直接问我。';
+  }
+
   return {
     buildShareItem: buildShareItem,
     backAction: backAction,
@@ -258,6 +304,10 @@
     agentPillOptions: agentPillOptions,
     parseAgentPillBehavior: parseAgentPillBehavior,
     agentPillBehaviorLabel: agentPillBehaviorLabel,
-    agentPillBehaviorDesc: agentPillBehaviorDesc
+    agentPillBehaviorDesc: agentPillBehaviorDesc,
+    voiceErrorText: voiceErrorText,
+    voiceSpeakText: voiceSpeakText,
+    voiceAutoSend: voiceAutoSend,
+    agentWelcomeText: agentWelcomeText
   };
 });

@@ -183,3 +183,39 @@ test('AI 助手：模式胶囊点击行为默认在当前页直接切换', () =>
   assert.ok(Logic.agentPillBehaviorDesc('inline').includes('不跳转'))
   assert.ok(Logic.agentPillBehaviorDesc('page').includes('独立全屏页'))
 })
+
+test('语音：识别错误码 → 人话，且都引导可打字兜底', () => {
+  assert.equal(Logic.voiceErrorText('7'), '没听清，再说一次，或直接打字。')
+  assert.equal(Logic.voiceErrorText('9').includes('麦克风权限'), true)
+  assert.equal(Logic.voiceErrorText('12').includes('不支持中文'), true)
+  assert.equal(Logic.voiceErrorText('1').includes('网络'), true)
+  assert.equal(Logic.voiceErrorText('999'), '语音识别出错了，请直接打字。')
+})
+
+test('语音播报：去 Markdown / 链接，截断到 280 字', () => {
+  const t = Logic.voiceSpeakText('这是**重点**，看[链接](https://a.b/c)和 `代码`。\n```js\nvar x=1\n```')
+  assert.ok(!t.includes('**'), '不应残留加粗符号')
+  assert.ok(!t.includes('https://'), '不应残留链接')
+  assert.ok(!t.includes('`'), '不应残留代码块符号')
+  assert.ok(t.includes('重点'), '正文文字要保留')
+  assert.equal(Logic.voiceSpeakText(''), '')
+  assert.equal(Logic.voiceSpeakText(null), '')
+  const long = Logic.voiceSpeakText('长'.repeat(400))
+  assert.equal(long.length <= 290, true)
+  assert.ok(long.includes('更多内容请看屏幕'))
+})
+
+test('语音：识别后问答自动发送，帮我操作/教我使用先确认', () => {
+  assert.equal(Logic.voiceAutoSend('qa'), true)
+  assert.equal(Logic.voiceAutoSend('operate'), false)
+  assert.equal(Logic.voiceAutoSend('teach'), false)
+})
+
+test('首次打开的一句式欢迎：人话，不用技术术语，尊重自定义名字', () => {
+  const w = Logic.agentWelcomeText('AI 助手')
+  assert.equal(w, '你好，我是你的AI 助手，可以帮你导入记录、整理内容、管理待办，不会操作直接问我。')
+  assert.ok(w.includes('不会操作直接问我'))
+  assert.ok(!w.includes('API') && !w.includes('JSON') && !w.includes('CLI'), '不能出现技术术语')
+  assert.equal(Logic.agentWelcomeText('小脑').includes('小脑'), true)
+  assert.equal(Logic.agentWelcomeText(null).includes('AI 助手'), true)
+})

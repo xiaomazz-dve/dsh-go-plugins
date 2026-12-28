@@ -39,9 +39,12 @@ public class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQUEST = 1001;
     private static final int MIGRATION_DIR_REQUEST = 1002;
     private static final int SAVE_FILE_REQUEST = 1003;
+    /** 麦克风权限申请（语音输入）用的请求码。 */
+    public static final int REQUEST_RECORD_AUDIO = 2001;
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
+    private VoiceController voiceController;
     private int port;
     private String token;
     private String appBaseUrl;
@@ -71,6 +74,16 @@ public class MainActivity extends Activity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
         webView.addJavascriptInterface(new Bridge(), "DailyMindAndroid");
+        voiceController = new VoiceController(this, new VoiceController.Listener() {
+            @Override
+            public void runJs(String expression) {
+                if (webView == null) return;
+                try {
+                    webView.evaluateJavascript(expression, null);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
@@ -213,6 +226,28 @@ public class MainActivity extends Activity {
         } else if (allFilesRequested) {
             allFilesRequested = false;
             launchSafPicker();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (voiceController != null) voiceController.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (voiceController != null) voiceController.destroy();
+        super.onDestroy();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_RECORD_AUDIO) {
+            boolean granted = grantResults != null && grantResults.length > 0
+                    && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (voiceController != null) voiceController.onPermissionResult(granted);
         }
     }
 
@@ -564,6 +599,87 @@ public class MainActivity extends Activity {
                     startSaveFile(fileName, base64Data, mimeType);
                 }
             });
+        }
+
+        /** 语音输入：开始听（没有麦克风权限时会触发系统申请）。 */
+        @JavascriptInterface
+        public void voiceStart() {
+            if (voiceController != null) voiceController.startListening();
+        }
+
+        /** 语音输入：提前结束识别（尽量返回已识别的文字）。 */
+        @JavascriptInterface
+        public void voiceStop() {
+            if (voiceController != null) voiceController.stopListening();
+        }
+
+        /** 语音输入：取消识别，不产生结果。 */
+        @JavascriptInterface
+        public void voiceCancel() {
+            if (voiceController != null) voiceController.cancelListening();
+        }
+
+        /** 返回 JSON：识别服务 / 播报 / 麦克风权限 / 语言，供前端判断降级。 */
+        @JavascriptInterface
+        public String voiceState() {
+            return voiceController != null ? voiceController.voiceState() : "{\"recognizer\":false,\"tts\":false,\"permission\":\"unknown\",\"language\":\"zh-CN\"}";
+        }
+
+        /** 预热语音播报（TextToSpeech 初始化）。 */
+        @JavascriptInterface
+        public void ensureTts() {
+            if (voiceController != null) voiceController.ensureTts();
+        }
+
+        /** 语音播报：读出一段最终回复文本。 */
+        @JavascriptInterface
+        public void speak(final String text) {
+            if (voiceController != null) voiceController.speak(text);
+        }
+
+        /** 停止播报。 */
+        @JavascriptInterface
+        public void stopSpeak() {
+            if (voiceController != null) voiceController.stopSpeak();
+        }
+
+        /** 打开应用设置页（麦克风被永久拒绝时引导授权）。 */
+        @JavascriptInterface
+        public void openAppSettings() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:" + getPackageName()));
+                        startActivity(intent);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        }
+
+        /** 播报是否可用（"true"/"false"）。 */
+        @JavascriptInterface
+        public String ttsAvailable() {
+            return (voiceController != null && voiceController.isTtsAvailable()) ? "true" : "false";
+        }
+
+        /** 语音识别服务是否可用（"true"/"false"）。 */
+        @JavascriptInterface
+        public String voiceAvailable() {
+            return (voiceController != null && voiceController.isRecognitionAvailable()) ? "true" : "false";
+        }
+
+        // 别名，贴合前端更直白的命名。
+        @JavascriptInterface
+        public void startListening() {
+            voiceStart();
+        }
+
+        @JavascriptInterface
+        public void stopListening() {
+            voiceStop();
         }
     }
 }

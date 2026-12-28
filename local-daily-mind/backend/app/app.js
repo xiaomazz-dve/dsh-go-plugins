@@ -82,7 +82,16 @@
       pageMode: '',
       mainMode: 'qa',
       savedPages: {},
-      savedMain: null
+      savedMain: null,
+      fabHidden: false
+    },
+    voice: {
+      micState: 'idle',
+      speaking: false,
+      speakEnabled: true,
+      ttsAvailable: false,
+      recognizerAvailable: true,
+      permission: 'unknown'
     },
     showAllCandidates: false,
     showAllTodos: false,
@@ -94,6 +103,8 @@
   var searchTimer = null;
   var toastTimer = null;
   var AGENT_PILL_KEY = 'dm_agent_pill_behavior';
+  var AGENT_SPEAK_KEY = 'dm_agent_speak_enabled';
+  var AGENT_FAB_KEY = 'dm_agent_fab_hidden';
 
   // ------------------------------------------------------------ helpers
   function todayStr() {
@@ -540,7 +551,20 @@
     state.assistant.showHistory = false;
     state.assistant.delConfirm = '';
     state.assistant.clearConfirm = false;
+    stopSpeakNow();
     render();
+  }
+
+  // 全局悬浮「AI 助手」入口（可展开 / 收起，记住选择）
+  function aiFabHtml() {
+    var a = state.assistant;
+    if (a.fabHidden) {
+      return '<button class="ai-fab-mini" data-act="ai-fab-show" aria-label="展开 AI 助手入口" title="展开 AI 助手入口"><span class="ai-fab-orb">✦</span></button>';
+    }
+    return '<div class="ai-fab-pill">' +
+      '<button class="ai-fab-main" data-act="open-assistant" aria-label="打开 AI 助手" title="打开 AI 助手"><span class="ai-fab-orb">✦</span><span class="ai-fab-label">AI 助手</span></button>' +
+      '<button class="ai-fab-dismiss" data-act="ai-fab-hide" aria-label="收起 AI 助手入口" title="收起">×</button>' +
+      '</div>';
   }
 
   function agentOpenSettings() {
@@ -753,7 +777,11 @@
     var a = state.assistant;
     var ex = Logic.agentExamples ? Logic.agentExamples(a.mode) : [];
     var modeLine = a.mode === 'operate' ? '改数据前都会先问你。' : a.mode === 'teach' ? '只教你怎么做，不会改你的数据。' : '只查资料回答问题，不会改数据。';
+    var hello = Logic.agentWelcomeText
+      ? Logic.agentWelcomeText(aiName())
+      : '你好，我是你的' + aiName() + '，可以帮你导入记录、整理内容、管理待办，不会操作直接问我。';
     var html = '<div class="assistant-welcome">' +
+      '<p class="agent-hello">' + esc(hello) + '</p>' +
       '<h3>今天想一起做点什么？</h3>' +
       '<p class="muted small">' + esc(modeLine) + '</p>' +
       '<div class="agent-examples">' + ex.map(function (t) {
@@ -842,17 +870,142 @@
     return '<div class="notice danger agent-error"><div class="grow">' + esc(text) + '</div>' + btn + '</div>';
   }
 
+  // ------------------------------------------------------------ 语音（阶段 4）
+  function voiceBridge() {
+    return (window.DailyMindAndroid && typeof window.DailyMindAndroid.voiceState === 'function')
+      ? window.DailyMindAndroid : null;
+  }
+
+  function refreshVoiceCapability() {
+    var v = state.voice;
+    var bridge = voiceBridge();
+    if (!bridge) { v.recognizerAvailable = false; v.ttsAvailable = false; return; }
+    try {
+      var info = JSON.parse(bridge.voiceState() || '{}');
+      v.recognizerAvailable = info.recognizer !== false;
+      v.ttsAvailable = info.tts === true;
+      if (info.permission) v.permission = info.permission;
+    } catch (e) { /* 保留旧值 */ }
+  }
+
+  function speakIfEnabled(text) {
+    var v = state.voice;
+    var bridge = voiceBridge();
+    if (!bridge || typeof bridge.speak !== 'function') return;
+    if (!v.speakEnabled || !v.ttsAvailable) return;
+    var spoken = Logic.voiceSpeakText ? Logic.voiceSpeakText(text) : String(text || '');
+    if (!spoken) return;
+    try { bridge.speak(spoken); } catch (e) { /* ignore */ }
+  }
+
+  function stopSpeakNow() {
+    var bridge = voiceBridge();
+    if (bridge && typeof bridge.stopSpeak === 'function') {
+      try { bridge.stopSpeak(); } catch (e) { /* ignore */ }
+    }
+    state.voice.speaking = false;
+  }
+
+  function openVoiceAppSettings() {
+    var bridge = voiceBridge();
+    if (bridge && typeof bridge.openAppSettings === 'function') {
+      try { bridge.openAppSettings(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function agentToggleMic() {
+    var v = state.voice;
+    var bridge = voiceBridge();
+    if (v.micState === 'listening' || v.micState === 'recognizing') {
+      if (bridge && typeof bridge.voiceStop === 'function') { try { bridge.voiceStop(); } catch (e) { /* ignore */ } }
+      return;
+    }
+    if (state.assistant.pending) { toast('请先确认或取消上面的操作'); return; }
+    if (!bridge) {
+      v.recognizerAvailable = false;
+      toast('这台手机没有可用的语音功能，请直接打字', true);
+      render();
+      return;
+    }
+    if (!v.recognizerAvailable) { toast('这台手机没有可用的语音识别服务，请直接打字', true); return; }
+    if (v.permission === 'denied-forever') {
+      toast('麦克风权限没开，去设置里打开才能用语音', true);
+      openVoiceAppSettings();
+      return;
+    }
+    var blocked = aiBlock();
+    if (blocked) { toast(blocked.message, true); return; }
+    stopSpeakNow();
+    try { bridge.voiceStart(); } catch (e) { /* ignore */ }
+  }
+
+  function agentToggleSpeak() {
+    var v = state.voice;
+    v.speakEnabled = !v.speakEnabled;
+    try { localStorage.setItem(AGENT_SPEAK_KEY, v.speakEnabled ? '1' : '0'); } catch (e) { /* ignore */ }
+    if (!v.speakEnabled) {
+      stopSpeakNow();
+    } else {
+      var bridge = voiceBridge();
+      if (bridge && typeof bridge.ensureTts === 'function' && !v.ttsAvailable) {
+        try { bridge.ensureTts(); } catch (e) { /* ignore */ }
+      }
+    }
+    render();
+    toast(v.speakEnabled ? '已开启语音播报' : '已关闭语音播报');
+  }
+
+  function agentStopSpeak() {
+    stopSpeakNow();
+    render();
+  }
+
+  function setAiFabHidden(hidden) {
+    state.assistant.fabHidden = !!hidden;
+    try { localStorage.setItem(AGENT_FAB_KEY, hidden ? '1' : '0'); } catch (e) { /* ignore */ }
+    render();
+  }
+
+  function micSvgHtml() {
+    return '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>';
+  }
+
+  function voiceBarHtml() {
+    var v = state.voice;
+    if (!voiceBridge()) return '';
+    var html = '<div class="assistant-voicebar">';
+    if (v.micState === 'listening') html += '<span class="agent-voice-status listening">正在听，说完了点麦克风结束</span>';
+    else if (v.micState === 'recognizing') html += '<span class="agent-voice-status">正在识别…</span>';
+    html += '<button class="agent-speak-toggle' + (v.speakEnabled ? ' on' : '') + '" data-act="agent-speak-toggle" aria-pressed="' + (v.speakEnabled ? 'true' : 'false') + '" title="' + (v.speakEnabled ? '关闭语音播报' : '开启语音播报') + '">' +
+      (v.speakEnabled ? '🔊 播报开' : '🔇 播报关') + '</button>';
+    if (v.speaking) html += '<button class="agent-speak-stop" data-act="agent-speak-stop">■ 停止播报</button>';
+    if (v.permission === 'denied-forever') html += '<button class="btn-link agent-voice-settings" data-act="agent-open-app-settings">打开麦克风权限</button>';
+    html += '</div>';
+    return html;
+  }
+
   function assistantComposerHtml() {
     var a = state.assistant;
     if (!agentModelReady() || aiBlock()) return '';
+    var v = state.voice;
     var disabled = a.loading || !!a.pending;
     var placeholder = a.pending ? '请先确认或取消上面的操作' : '问点什么，或说说想做什么…';
     var btn = a.loading && !a.pending
       ? '<button class="agent-send stop" data-act="agent-stop" aria-label="停止">■</button>'
       : '<button class="agent-send" data-act="agent-send" aria-label="发送"' + (a.pending ? ' disabled' : '') + '>↑</button>';
+    var listening = v.micState === 'listening' || v.micState === 'recognizing';
+    var micTitle = !v.recognizerAvailable
+      ? '这台手机没有可用的语音识别，请打字'
+      : (listening ? '正在听，点一下结束' : '点一下说话');
+    var micDisabled = !v.recognizerAvailable || a.pending;
+    var micHtml = '<button class="agent-mic' + (listening ? ' listening' : '') + (v.recognizerAvailable ? '' : ' unavailable') + '" data-act="agent-mic" aria-label="语音输入" title="' + micTitle + '"' + (micDisabled ? ' disabled' : '') + '>' +
+      (listening ? '<span class="agent-mic-stop">■</span>' : micSvgHtml()) +
+      '</button>';
     return '<div class="assistant-composer">' +
+      micHtml +
       '<textarea id="agent-input" rows="1" maxlength="4000" placeholder="' + esc(placeholder) + '"' + (a.pending ? ' disabled' : '') + '>' + esc(a.input || '') + '</textarea>' +
       btn + '</div>' +
+      voiceBarHtml() +
       '<p class="tiny muted agent-composer-hint">对话和查到的相关记录会发给你配置的模型服务；对话只保存在这台手机。</p>';
   }
 
@@ -940,6 +1093,7 @@
     a.input = '';
     var inputEl = document.getElementById('agent-input');
     if (inputEl) inputEl.value = '';
+    stopSpeakNow();
     a.loading = true; a.sending = true; a.error = ''; a.errorKind = '';
     a.stick = true; a.cancelRequested = false;
     var seq = (a.reqSeq || 0) + 1;
@@ -965,11 +1119,14 @@
         a.stick = true;
         render();
         applyAgentUiActions(runs);
+        if (res.pending) speakIfEnabled('这个操作需要你确认，请看屏幕。');
+        else if (res.reply) speakIfEnabled(res.reply);
       } else {
         if (res.toolRuns && res.toolRuns.length) a.messages.push({ role: 'assistant', content: '', tools: res.toolRuns });
         a.error = res.error || ''; a.errorKind = res.errorKind || '';
         if (res.errorKind === 'unsupported-tools' && a.capability) a.capability.supported = false;
         render();
+        if (!res.pending) speakIfEnabled('这次没成功，请看屏幕上的说明。');
       }
     } catch (e) {
       if (seq !== a.reqSeq) return;
@@ -984,6 +1141,7 @@
     var a = state.assistant;
     if (!a.pending || a.loading) return;
     var pid = a.pending.id;
+    stopSpeakNow();
     a.loading = true; a.error = ''; a.errorKind = ''; a.stick = true;
     render();
     try {
@@ -998,9 +1156,12 @@
         a.stick = true;
         render();
         applyAgentUiActions(runs);
+        if (res.pending) speakIfEnabled('这个操作需要你确认，请看屏幕。');
+        else if (res.reply) speakIfEnabled(res.reply);
       } else {
         a.error = res.error || ''; a.errorKind = res.errorKind || '';
         render();
+        speakIfEnabled('这次没成功，请看屏幕上的说明。');
       }
     } catch (e) {
       a.loading = false; a.pending = null;
@@ -1012,6 +1173,7 @@
   async function doAgentStop() {
     var a = state.assistant;
     if (!a.loading) return;
+    stopSpeakNow();
     a.cancelRequested = true;
     a.reqSeq = (a.reqSeq || 0) + 1;
     try {
@@ -1817,6 +1979,12 @@
     if (agentRoot) {
       agentRoot.className = 'assistant-root' + (state.assistant.open ? ' open' : '');
       agentRoot.innerHTML = state.assistant.open ? assistantHtml() : '';
+    }
+    var fabRoot = document.getElementById('ai-fab-root');
+    if (fabRoot) {
+      var showFab = !state.assistant.open;
+      fabRoot.style.display = showFab ? '' : 'none';
+      if (showFab) fabRoot.innerHTML = aiFabHtml();
     }
     state._renderedSheetKey = sheetKey;
     state._renderedTab = state.tab;
@@ -3514,6 +3682,12 @@
     if (act === 'agent-clear-ask') { state.assistant.clearConfirm = true; state.assistant.delConfirm = ''; render(); return; }
     if (act === 'agent-clear-cancel') { state.assistant.clearConfirm = false; render(); return; }
     if (act === 'agent-clear-confirm') { doAgentClearConversations(true); return; }
+    if (act === 'agent-mic') { agentToggleMic(); return; }
+    if (act === 'agent-speak-toggle') { agentToggleSpeak(); return; }
+    if (act === 'agent-speak-stop') { agentStopSpeak(); return; }
+    if (act === 'agent-open-app-settings') { openVoiceAppSettings(); return; }
+    if (act === 'ai-fab-hide') { setAiFabHidden(true); return; }
+    if (act === 'ai-fab-show') { setAiFabHidden(false); return; }
     if (act === 'open-add') { openSheet({ type: 'add' }); return; }
     if (act === 'open-settings') { state.modelTest = null; openSheet({ type: 'settings' }); loadModel(); return; }
     if (act === 'refresh-today') { loadToday(); return; }
@@ -3973,7 +4147,14 @@
   } catch (e) { /* ignore */ }
 
   document.addEventListener('visibilitychange', function () {
-    if (document.hidden) return;
+    if (document.hidden) {
+      stopSpeakNow();
+      var bridge = voiceBridge();
+      if (bridge && typeof bridge.voiceCancel === 'function') {
+        try { bridge.voiceCancel(); } catch (e) { /* ignore */ }
+      }
+      return;
+    }
     consumeNativeShares();
     refreshCurrent();
   });
@@ -3982,10 +4163,65 @@
     updateChipFade();
   }
 
-  var origRender = null;
+  function initVoice() {
+    window.__dmVoice = {
+      onState: function (s) {
+        var v = state.voice;
+        if (s === 'speaking') { v.speaking = true; render(); return; }
+        if (s === 'tts-ready') { refreshVoiceCapability(); render(); return; }
+        if (s === 'unavailable') { v.recognizerAvailable = false; v.micState = 'unavailable'; render(); return; }
+        if (s === 'listening') v.micState = 'listening';
+        else if (s === 'recognizing') v.micState = 'recognizing';
+        else if (s === 'idle') v.micState = 'idle';
+        render();
+      },
+      onPartial: function (text) {
+        state.voice.micState = 'recognizing';
+        state.assistant.input = String(text == null ? '' : text);
+        var el = document.getElementById('agent-input');
+        if (el) el.value = state.assistant.input;
+      },
+      onResult: function (text) {
+        state.voice.micState = 'idle';
+        var t = String(text == null ? '' : text).trim();
+        if (!t) { toast('没听清，再说一次或直接打字', true); render(); return; }
+        state.assistant.input = t;
+        var el = document.getElementById('agent-input');
+        if (el) el.value = t;
+        var auto = Logic.voiceAutoSend ? Logic.voiceAutoSend(state.assistant.mode) : (state.assistant.mode === 'qa');
+        if (auto) doAgentSend(t);
+        else { toast('已识别，请确认内容后点发送'); render(); }
+      },
+      onError: function (code, message) {
+        state.voice.micState = 'idle';
+        var msg = message || (Logic.voiceErrorText ? Logic.voiceErrorText(code) : '语音识别出错了，请直接打字。');
+        toast(msg, true);
+        render();
+      },
+      onTtsDone: function () { state.voice.speaking = false; render(); },
+      onPermission: function (p) {
+        state.voice.permission = p || 'denied';
+        refreshVoiceCapability();
+        render();
+      }
+    };
+    var bridge = voiceBridge();
+    if (bridge && typeof bridge.ensureTts === 'function') {
+      try { bridge.ensureTts(); } catch (e) { /* ignore */ }
+    }
+    refreshVoiceCapability();
+  }
+
+  function loadVoicePrefs() {
+    try { state.voice.speakEnabled = localStorage.getItem(AGENT_SPEAK_KEY) !== '0'; } catch (e) { /* 默认开 */ }
+    try { state.assistant.fabHidden = localStorage.getItem(AGENT_FAB_KEY) === '1'; } catch (e) { /* 默认显示 */ }
+  }
+
   function init() {
     state.online = (typeof navigator === 'undefined' || navigator.onLine !== false);
     applyTheme();
+    loadVoicePrefs();
+    initVoice();
     render();
     onViewRendered();
     loadToday();

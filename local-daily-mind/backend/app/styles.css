@@ -565,6 +565,78 @@ details[open] summary::before { content: "▾"; }
   padding: 10px 12px; margin-top: 8px;
 }
 
+/* ---- 2026-12 阶段 4：语音输入 / 播报与悬浮 AI 助手入口 ---- */
+.agent-hello {
+  margin: 0 auto 10px; max-width: 440px;
+  font-size: 14.5px; line-height: 1.7; color: var(--ink-soft);
+}
+.assistant-composer {
+  display: flex; align-items: flex-end; gap: 8px;
+  padding: 8px 14px 4px; border-top: 1px solid var(--line); background: var(--bg);
+}
+.agent-mic {
+  flex: none; width: 44px; height: 44px; border-radius: 14px; border: 1px solid var(--line);
+  background: var(--card); color: var(--ink);
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.agent-mic:active { transform: scale(0.96); }
+.agent-mic.listening {
+  background: #c62828; border-color: #c62828; color: #fff;
+  animation: mic-pulse 1.1s ease-in-out infinite;
+}
+.agent-mic.listening .agent-mic-stop { font-size: 13px; }
+.agent-mic.unavailable { opacity: 0.45; }
+@keyframes mic-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(198, 40, 40, 0.35); }
+  50% { box-shadow: 0 0 0 8px rgba(198, 40, 40, 0); }
+}
+.assistant-voicebar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 0 14px 4px; background: var(--bg);
+}
+.agent-voice-status { font-size: 12px; color: var(--muted); }
+.agent-voice-status.listening { color: #c62828; font-weight: 600; }
+.agent-speak-toggle {
+  border: 1px solid var(--line); background: var(--card); color: var(--ink-soft);
+  border-radius: 999px; padding: 5px 11px; font-size: 12px; line-height: 1.4;
+}
+.agent-speak-toggle.on { background: var(--accent-soft); color: var(--accent); border-color: #b9aef0; }
+.agent-speak-stop {
+  border: 0; background: #4b5563; color: #fff; border-radius: 999px;
+  padding: 5px 11px; font-size: 12px; line-height: 1.4;
+}
+.agent-voice-settings { font-size: 12px; padding: 4px 2px; }
+
+.ai-fab-root { position: fixed; right: 14px; bottom: calc(74px + env(safe-area-inset-bottom)); z-index: 35; }
+.ai-fab-pill {
+  display: flex; align-items: center; gap: 0;
+  background: linear-gradient(135deg, #4a67a8, #5b4bd6);
+  border-radius: 999px; box-shadow: 0 8px 24px rgba(91, 75, 214, 0.32);
+  overflow: hidden;
+}
+.ai-fab-main {
+  border: 0; background: transparent; color: #fff;
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 0 6px 0 10px; height: 48px; font-size: 14px; font-weight: 600;
+}
+.ai-fab-orb {
+  width: 28px; height: 28px; border-radius: 50%; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 15px; color: #fff; background: rgba(255, 255, 255, 0.18);
+}
+.ai-fab-dismiss {
+  border: 0; background: rgba(255, 255, 255, 0.16); color: #fff;
+  width: 34px; height: 48px; font-size: 16px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.ai-fab-dismiss:active { background: rgba(255, 255, 255, 0.28); }
+.ai-fab-mini {
+  border: 0; width: 48px; height: 48px; border-radius: 50%;
+  background: linear-gradient(135deg, #4a67a8, #5b4bd6);
+  box-shadow: 0 8px 24px rgba(91, 75, 214, 0.32);
+  display: inline-flex; align-items: center; justify-content: center;
+}
+
 /* ---- 2026-12 阶段 5：主题、离线提示与数据管理 ---- */
 [data-theme="dark"] {
   --bg: #11151f;
