@@ -282,6 +282,187 @@
     return '你好，我是你的' + (name || 'AI 助手') + '，可以帮你导入记录、整理内容、管理待办，不会操作直接问我。';
   }
 
+  // ------------------------------------------------------------ 模型服务商预置（选服务商 → 选模型 → 填 Key）
+  // 说明：模型列表是常用清单，不是全集；需要别的模型时可选「自定义」手填接口地址和模型名。
+  function modelProviderList() {
+    return [
+      {
+        id: 'deepseek',
+        name: 'DeepSeek',
+        baseUrl: 'https://api.deepseek.com/v1',
+        models: ['deepseek-flash', 'deepseek-chat', 'deepseek-reasoner'],
+        keyHint: '去 platform.deepseek.com 注册登录 →「API keys」创建一个 Key。'
+      },
+      {
+        id: 'dashscope',
+        name: '通义千问',
+        baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        models: ['qwen-plus', 'qwen-max', 'qwen-turbo'],
+        keyHint: '去阿里云百炼 bailian.console.aliyun.com →「API-KEY」创建一个 Key。'
+      },
+      {
+        id: 'moonshot',
+        name: 'Kimi',
+        baseUrl: 'https://api.moonshot.cn/v1',
+        models: ['kimi-latest', 'kimi-k2-0905-preview', 'kimi-k2-turbo-preview', 'moonshot-v1-8k', 'moonshot-v1-32k', 'moonshot-v1-128k'],
+        keyHint: '去 platform.moonshot.cn →「API Key 管理」创建一个 Key。'
+      },
+      {
+        id: 'zhipu',
+        name: '智谱 GLM',
+        baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+        models: ['glm-4.5', 'glm-4.5-air', 'glm-4-plus', 'glm-4-flash', 'glm-4-long'],
+        keyHint: '去 open.bigmodel.cn →「API 密钥」创建一个 Key。'
+      },
+      {
+        id: 'siliconflow',
+        name: '硅基流动',
+        baseUrl: 'https://api.siliconflow.cn/v1',
+        models: ['deepseek-ai/DeepSeek-V3', 'deepseek-ai/DeepSeek-R1', 'Qwen/Qwen3-8B', 'Qwen/Qwen2.5-72B-Instruct'],
+        keyHint: '去 cloud.siliconflow.cn →「API 密钥」创建一个 Key。'
+      },
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        baseUrl: 'https://api.openai.com/v1',
+        models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'gpt-4.1', 'o4-mini'],
+        keyHint: '去 platform.openai.com →「API keys」创建一个 Key（需要能访问该服务）。'
+      },
+      {
+        id: 'custom',
+        name: '自定义',
+        baseUrl: '',
+        models: [],
+        keyHint: '按你的模型服务商要求填写；不需要 Key 的本机模型可以留空。'
+      }
+    ];
+  }
+
+  function normalizeBaseUrl(url) {
+    var s = String(url == null ? '' : url).trim().replace(/\s+/g, '');
+    if (!s) return '';
+    while (s.length > 1 && s.charAt(s.length - 1) === '/') s = s.slice(0, -1);
+    return s;
+  }
+
+  // 按接口地址识别服务商：空地址按默认 DeepSeek；匹配不到返回 custom。
+  function matchModelProvider(baseUrl) {
+    var raw = normalizeBaseUrl(baseUrl);
+    if (!raw) return 'deepseek';
+    var lower = raw.toLowerCase();
+    var list = modelProviderList();
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i];
+      if (p.id === 'custom') continue;
+      if (normalizeBaseUrl(p.baseUrl).toLowerCase() === lower) return p.id;
+    }
+    // 容错：只填了服务商的域名（如 https://api.deepseek.com），也算识别到
+    var m = /^https?:\/\/([^\/]+)(\/.*)?$/i.exec(lower);
+    if (!m) return 'custom';
+    var host = m[1];
+    var path = (m[2] || '').replace(/\/+$/, '');
+    for (var j = 0; j < list.length; j++) {
+      var q = list[j];
+      if (q.id === 'custom') continue;
+      var qm = /^https?:\/\/([^\/]+)(\/.*)?$/i.exec(normalizeBaseUrl(q.baseUrl).toLowerCase());
+      if (!qm || qm[1] !== host) continue;
+      var qpath = (qm[2] || '').replace(/\/+$/, '');
+      if (!path || path === qpath || (qpath && qpath.indexOf(path + '/') === 0)) return q.id;
+    }
+    return 'custom';
+  }
+
+  function modelProviderById(id) {
+    var key = String(id == null ? '' : id).trim().toLowerCase();
+    var list = modelProviderList();
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === key) return list[i];
+    }
+    for (var j = 0; j < list.length; j++) {
+      if (list[j].id === 'custom') return list[j];
+    }
+    return list[list.length - 1];
+  }
+
+  // 模型下拉选项：预置常用模型；当前模型不在清单里时保留在最前面，避免保存时丢模型名。
+  function modelNameOptions(providerId, currentName) {
+    var p = modelProviderById(providerId);
+    var names = (p.models || []).slice();
+    var cur = String(currentName == null ? '' : currentName).trim();
+    if (cur && names.indexOf(cur) === -1) names.unshift(cur);
+    return names;
+  }
+
+  function modelKeyHint(providerId) {
+    var p = modelProviderById(providerId);
+    return p.keyHint || '';
+  }
+
+  // ------------------------------------------------------------ 悬浮球拖动/吸附几何（纯计算）
+  function parseAiFabPos(raw) {
+    var data = raw;
+    if (typeof raw === 'string') {
+      try { data = JSON.parse(raw); } catch (e) { return null; }
+    }
+    if (!data || typeof data !== 'object') return null;
+    var x = Number(data.x);
+    var y = Number(data.y);
+    if (!isFinite(x) || !isFinite(y)) return null;
+    var side = data.side === 'left' ? 'left' : 'right';
+    return { x: x, y: y, side: side };
+  }
+
+  function fabBounds(vw, vh, fabW, fabH, insets, tabbarTop) {
+    var safe = insets || {};
+    var top = Number(safe.top) || 0;
+    var bottom = Number(safe.bottom) || 0;
+    var left = Number(safe.left) || 0;
+    var right = Number(safe.right) || 0;
+    vw = Number(vw) || 360;
+    vh = Number(vh) || 640;
+    fabW = Number(fabW) || 48;
+    fabH = Number(fabH) || 48;
+    var minX = left + 8;
+    var maxX = vw - right - fabW - 8;
+    if (maxX < minX) {
+      minX = Math.max(0, left + 4);
+      maxX = Math.max(minX, vw - right - fabW - 4);
+    }
+    var barTop = Number(tabbarTop);
+    if (!isFinite(barTop) || barTop <= 0) barTop = vh - 64 - bottom;
+    var minY = top + 8;
+    var maxY = barTop - fabH - 8;
+    if (maxY < minY) maxY = Math.max(minY, vh - bottom - fabH - 8);
+    return { minX: minX, maxX: maxX, minY: minY, maxY: maxY };
+  }
+
+  function clampFabPos(x, y, bounds) {
+    var b = bounds || {};
+    var minX = Number(b.minX) || 0;
+    var maxX = Number(b.maxX) || 0;
+    var minY = Number(b.minY) || 0;
+    var maxY = Number(b.maxY) || 0;
+    var px = Number(x);
+    var py = Number(y);
+    if (!isFinite(px)) px = minX;
+    if (!isFinite(py)) py = minY;
+    return {
+      x: Math.max(minX, Math.min(maxX, px)),
+      y: Math.max(minY, Math.min(maxY, py))
+    };
+  }
+
+  // 松手吸附：按悬浮球中心点离哪边近，吸到左/右边缘；纵向只做 clamp。
+  function snapFabPos(x, y, fabW, bounds, vw) {
+    var b = bounds || {};
+    var width = Number(fabW) || 48;
+    var viewW = Number(vw) || 360;
+    var p = clampFabPos(x, y, b);
+    var side = (p.x + width / 2) < (viewW / 2) ? 'left' : 'right';
+    var sx = side === 'left' ? (Number(b.minX) || 0) : (Number(b.maxX) || 0);
+    return { x: sx, y: p.y, side: side };
+  }
+
   return {
     buildShareItem: buildShareItem,
     backAction: backAction,
@@ -308,6 +489,16 @@
     voiceErrorText: voiceErrorText,
     voiceSpeakText: voiceSpeakText,
     voiceAutoSend: voiceAutoSend,
-    agentWelcomeText: agentWelcomeText
+    agentWelcomeText: agentWelcomeText,
+    modelProviderList: modelProviderList,
+    normalizeBaseUrl: normalizeBaseUrl,
+    matchModelProvider: matchModelProvider,
+    modelProviderById: modelProviderById,
+    modelNameOptions: modelNameOptions,
+    modelKeyHint: modelKeyHint,
+    parseAiFabPos: parseAiFabPos,
+    fabBounds: fabBounds,
+    clampFabPos: clampFabPos,
+    snapFabPos: snapFabPos
   };
 });

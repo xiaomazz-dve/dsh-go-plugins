@@ -93,6 +93,9 @@
       recognizerAvailable: true,
       permission: 'unknown'
     },
+    fabPos: null,
+    fabSuppressClick: false,
+    modelForm: null,
     showAllCandidates: false,
     showAllTodos: false,
     _renderedTab: '',
@@ -102,9 +105,11 @@
   var inboxSeq = 0;
   var searchTimer = null;
   var toastTimer = null;
+  var aiFabDrag = null;
   var AGENT_PILL_KEY = 'dm_agent_pill_behavior';
   var AGENT_SPEAK_KEY = 'dm_agent_speak_enabled';
   var AGENT_FAB_KEY = 'dm_agent_fab_hidden';
+  var AI_FAB_POS_KEY = 'dm_ai_fab_pos';
 
   // ------------------------------------------------------------ helpers
   function todayStr() {
@@ -569,6 +574,7 @@
 
   function agentOpenSettings() {
     state.modelTest = null;
+    state.modelForm = null;
     openSheet({ type: 'settings' });
     loadModel();
   }
@@ -970,6 +976,157 @@
     render();
   }
 
+  // 悬浮球可拖动：位置存 localStorage（dm_ai_fab_pos），松手吸附最近左右边缘，避开安全区和底部 tabbar
+  function saveAiFabPos() {
+    try {
+      if (state.fabPos) localStorage.setItem(AI_FAB_POS_KEY, JSON.stringify(state.fabPos));
+      else localStorage.removeItem(AI_FAB_POS_KEY);
+    } catch (e) { /* ignore */ }
+  }
+
+  function loadAiFabPos() {
+    try {
+      var raw = localStorage.getItem(AI_FAB_POS_KEY) || '';
+      state.fabPos = Logic.parseAiFabPos ? Logic.parseAiFabPos(raw) : null;
+    } catch (e) { state.fabPos = null; }
+  }
+
+  function safeAreaInsets() {
+    var probe = document.getElementById('dm-safe-probe');
+    if (!probe) {
+      probe = document.createElement('div');
+      probe.id = 'dm-safe-probe';
+      probe.setAttribute('aria-hidden', 'true');
+      probe.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);';
+      document.body.appendChild(probe);
+    }
+    var cs = window.getComputedStyle ? window.getComputedStyle(probe) : null;
+    var num = function (v) { var n = parseFloat(v); return isNaN(n) ? 0 : n; };
+    return cs
+      ? { top: num(cs.paddingTop), right: num(cs.paddingRight), bottom: num(cs.paddingBottom), left: num(cs.paddingLeft) }
+      : { top: 0, right: 0, bottom: 0, left: 0 };
+  }
+
+  function aiFabBounds() {
+    var vw = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 360;
+    var vh = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 640;
+    var insets = safeAreaInsets();
+    var root = document.getElementById('ai-fab-root');
+    var rect = root && root.getBoundingClientRect ? root.getBoundingClientRect() : null;
+    var w = rect && rect.width > 0 ? rect.width : 48;
+    var h = rect && rect.height > 0 ? rect.height : 48;
+    var tabbar = document.querySelector('.tabbar');
+    var tabbarTop = tabbar && tabbar.getBoundingClientRect ? tabbar.getBoundingClientRect().top : 0;
+    if (Logic.fabBounds) return Logic.fabBounds(vw, vh, w, h, insets, tabbarTop);
+    return { minX: 8, maxX: Math.max(8, vw - w - 8), minY: 8, maxY: Math.max(8, (tabbarTop || vh - 64) - h - 8) };
+  }
+
+  function applyAiFabPosition(persist) {
+    var root = document.getElementById('ai-fab-root');
+    if (!root || !state.fabPos || root.style.display === 'none') return;
+    var b = aiFabBounds();
+    var pos = state.fabPos;
+    var side = pos.side === 'left' ? 'left' : 'right';
+    var x = side === 'left' ? b.minX : b.maxX;
+    var clamped = Logic.clampFabPos ? Logic.clampFabPos(x, pos.y, b) : { x: x, y: pos.y };
+    root.style.left = clamped.x + 'px';
+    root.style.top = clamped.y + 'px';
+    root.style.right = 'auto';
+    root.style.bottom = 'auto';
+    var changed = (pos.x !== clamped.x || pos.y !== clamped.y || pos.side !== side);
+    state.fabPos = { x: clamped.x, y: clamped.y, side: side };
+    if (persist && changed) saveAiFabPos();
+  }
+
+  function onAiFabPointerDown(e) {
+    state.fabSuppressClick = false;
+    if (aiFabDrag) return;
+    if (e.button !== undefined && e.button !== 0) return;
+    var root = document.getElementById('ai-fab-root');
+    if (!root || root.style.display === 'none') return;
+    var rect = root.getBoundingClientRect();
+    if (!rect || !rect.width) return;
+    aiFabDrag = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startLeft: rect.left,
+      startTop: rect.top,
+      width: rect.width,
+      height: rect.height,
+      lastX: rect.left,
+      lastY: rect.top,
+      moved: false
+    };
+    window.addEventListener('pointermove', onAiFabPointerMove);
+    window.addEventListener('pointerup', onAiFabPointerEnd);
+    window.addEventListener('pointercancel', onAiFabPointerEnd);
+    window.addEventListener('blur', onAiFabPointerEnd);
+  }
+
+  function onAiFabPointerMove(e) {
+    if (!aiFabDrag) return;
+    if (aiFabDrag.pointerId != null && e.pointerId != null && e.pointerId !== aiFabDrag.pointerId) return;
+    var dx = e.clientX - aiFabDrag.startX;
+    var dy = e.clientY - aiFabDrag.startY;
+    if (!aiFabDrag.moved) {
+      if (dx * dx + dy * dy <= 36) return; // 位移不超过约 6px：仍当作普通点击
+      aiFabDrag.moved = true;
+      var r = document.getElementById('ai-fab-root');
+      if (r) r.classList.add('dragging');
+    }
+    var root = document.getElementById('ai-fab-root');
+    if (!root) return;
+    var b = aiFabBounds();
+    var rawX = aiFabDrag.startLeft + dx;
+    var rawY = aiFabDrag.startTop + dy;
+    var p = Logic.clampFabPos ? Logic.clampFabPos(rawX, rawY, b) : { x: rawX, y: rawY };
+    aiFabDrag.lastX = p.x;
+    aiFabDrag.lastY = p.y;
+    root.style.left = p.x + 'px';
+    root.style.top = p.y + 'px';
+    root.style.right = 'auto';
+    root.style.bottom = 'auto';
+    if (e.cancelable) { try { e.preventDefault(); } catch (err) { /* ignore */ } }
+  }
+
+  function onAiFabPointerEnd(e) {
+    if (!aiFabDrag) return;
+    if (e && e.pointerId != null && aiFabDrag.pointerId != null && e.pointerId !== aiFabDrag.pointerId) return;
+    var drag = aiFabDrag;
+    aiFabDrag = null;
+    window.removeEventListener('pointermove', onAiFabPointerMove);
+    window.removeEventListener('pointerup', onAiFabPointerEnd);
+    window.removeEventListener('pointercancel', onAiFabPointerEnd);
+    window.removeEventListener('blur', onAiFabPointerEnd);
+    var root = document.getElementById('ai-fab-root');
+    if (root) root.classList.remove('dragging');
+    if (!drag.moved) return; // 没拖动：交给 click 正常处理（打开助手/收起/展开）
+    // 拖动过：吞掉随后那次 click，避免松手时误触打开助手或收起
+    state.fabSuppressClick = true;
+    setTimeout(function () { state.fabSuppressClick = false; }, 400);
+    if (!root) return;
+    var b = aiFabBounds();
+    var vw = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 360;
+    var snapped = Logic.snapFabPos
+      ? Logic.snapFabPos(drag.lastX, drag.lastY, drag.width || 48, b, vw)
+      : { x: drag.lastX, y: drag.lastY, side: 'right' };
+    state.fabPos = snapped;
+    root.style.left = snapped.x + 'px';
+    root.style.top = snapped.y + 'px';
+    root.style.right = 'auto';
+    root.style.bottom = 'auto';
+    saveAiFabPos();
+  }
+
+  function initAiFabDrag() {
+    var root = document.getElementById('ai-fab-root');
+    if (!root) return;
+    root.addEventListener('pointerdown', onAiFabPointerDown);
+    window.addEventListener('resize', function () { if (state.fabPos) applyAiFabPosition(true); });
+    window.addEventListener('orientationchange', function () { if (state.fabPos) applyAiFabPosition(true); });
+  }
+
   function micSvgHtml() {
     return '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>';
   }
@@ -1065,7 +1222,7 @@
       if (page === 'assistant') return;
       a.open = false;
       if (page === 'item') { render(); openItem(action.itemId || ''); return; }
-      if (page === 'settings') { render(); state.modelTest = null; openSheet({ type: 'settings' }); loadModel(); return; }
+      if (page === 'settings') { render(); state.modelTest = null; state.modelForm = null; openSheet({ type: 'settings' }); loadModel(); return; }
       if (page === 'sources') { render(); openSheet({ type: 'sources' }); loadSources(); return; }
       if (page === 'import') { render(); openImportWizard(); return; }
       if (page === 'learning' || page === 'action') { switchTab('action'); return; }
@@ -1329,6 +1486,7 @@
     state.thinkMode = 'followup';
     state.thinkLoading = false;
     state.summarizeLoading = false;
+    state.modelForm = null;
     render();
     if (state.assistant && state.assistant.open) loadAssistantMeta();
   }
@@ -1861,7 +2019,9 @@
     try {
       var res = await api('/model', { method: 'POST', body: payload });
       state.model = res.model;
+      state.modelForm = null;
       state.modelTest = withTest ? { loading: true } : null;
+      state.skipInputRestore = true; // 保存后按新配置重新渲染（已保存的 Key 不再显示在输入框里）
       render();
       if (withTest) {
         try {
@@ -1993,7 +2153,17 @@
     if (fabRoot) {
       var showFab = !state.assistant.open;
       fabRoot.style.display = showFab ? '' : 'none';
-      if (showFab) fabRoot.innerHTML = aiFabHtml();
+      if (showFab) {
+        fabRoot.innerHTML = aiFabHtml();
+        if (state.fabPos) {
+          applyAiFabPosition(false);
+        } else {
+          fabRoot.style.left = '';
+          fabRoot.style.top = '';
+          fabRoot.style.right = '';
+          fabRoot.style.bottom = '';
+        }
+      }
     }
     state._renderedSheetKey = sheetKey;
     state._renderedTab = state.tab;
@@ -2568,9 +2738,63 @@
       '<button class="btn primary block" data-act="topic-add-save">加入想学</button>';
   }
 
+  var FALLBACK_MODEL_PROVIDER = {
+    id: 'custom',
+    name: '自定义',
+    baseUrl: '',
+    models: [],
+    keyHint: '按你的模型服务商要求填写；不需要 Key 的本机模型可以留空。'
+  };
+
+  // 模型设置表单：先选服务商 → 再选模型 → 最后填 API Key；打开时按已保存 baseUrl 自动识别服务商
+  function modelForm() {
+    if (!state.modelForm) {
+      var m = state.model || {};
+      var provider = Logic.matchModelProvider ? Logic.matchModelProvider(m.baseUrl) : 'custom';
+      var info = Logic.modelProviderById ? Logic.modelProviderById(provider) : FALLBACK_MODEL_PROVIDER;
+      if (!info) info = FALLBACK_MODEL_PROVIDER;
+      var baseUrl = String(m.baseUrl || '').trim();
+      if (!baseUrl && info.id !== 'custom') baseUrl = info.baseUrl || '';
+      var name = String(m.name || '').trim();
+      if (!name && info.models && info.models.length) name = info.models[0];
+      state.modelForm = { provider: info.id, baseUrl: baseUrl, name: name };
+    }
+    return state.modelForm;
+  }
+
+  function chooseModelProvider(id) {
+    var info = Logic.modelProviderById ? Logic.modelProviderById(id) : FALLBACK_MODEL_PROVIDER;
+    if (!info) info = FALLBACK_MODEL_PROVIDER;
+    if (!state.modelForm) modelForm();
+    if (state.modelForm && state.modelForm.provider === info.id) return; // 点的就是当前服务商
+    var keyEl = document.getElementById('set-key');
+    var keyVal = keyEl ? keyEl.value : '';
+    var saved = state.model || {};
+    var baseUrl = info.id === 'custom' ? '' : String(info.baseUrl || '');
+    var name = (info.models && info.models.length) ? String(info.models[0]) : '';
+    // 当前保存的地址正是这家服务商时，保留已保存的接口地址和模型（例如用户自己改过）
+    if (info.id !== 'custom' && saved.baseUrl && Logic.matchModelProvider &&
+        Logic.matchModelProvider(saved.baseUrl) === info.id) {
+      baseUrl = String(saved.baseUrl || '').trim() || baseUrl;
+      name = String(saved.name || '').trim() || name;
+    }
+    state.modelTest = null;
+    state.modelForm = { provider: info.id, baseUrl: baseUrl, name: name };
+    state.skipInputRestore = true; // 让新服务商的默认地址/模型生效，不被旧输入覆盖
+    render();
+    var afterKey = document.getElementById('set-key');
+    if (afterKey && keyVal) afterKey.value = keyVal; // 换服务商时保留已经填好的 Key
+  }
+
   function settingsSheetHtml() {
     var m = state.model;
     if (!m) return sheetHeader('模型设置') + '<div class="empty"><span class="loading"></span> <span class="muted small">正在读取模型配置…</span></div>';
+    var form = modelForm();
+    var providers = Logic.modelProviderList ? Logic.modelProviderList() : [FALLBACK_MODEL_PROVIDER];
+    var providerInfo = Logic.modelProviderById ? Logic.modelProviderById(form.provider) : FALLBACK_MODEL_PROVIDER;
+    if (!providerInfo) providerInfo = FALLBACK_MODEL_PROVIDER;
+    var isCustom = providerInfo.id === 'custom';
+    var modelNames = Logic.modelNameOptions ? Logic.modelNameOptions(form.provider, form.name) : (form.name ? [form.name] : []);
     var authOptions = isStandalone()
       ? [['bearer', '只用 API Key'], ['none', '不认证（本机模型）']]
       : [['auto', '自动（优先复用 DSH 登录）'], ['dsh-account', '只复用 DSH 账号'], ['bearer', '只用 API Key'], ['none', '不认证（本机模型）']];
@@ -2590,18 +2814,40 @@
     var dataNotice = isStandalone()
       ? '数据保存在应用私有目录，其它应用读不到。'
       : '数据默认保存在共享目录 /sdcard/Download/DSH-Go/DailyMind，其他能读这个目录的应用也可能看到你的记录。';
+    var providerField = '<div class="field"><label>服务商</label><div class="chips wrap" id="model-provider-chips" role="group" aria-label="模型服务商">' +
+      providers.map(function (p) {
+        var on = form.provider === p.id;
+        return '<button type="button" class="chip' + (on ? ' active' : '') + '" data-act="model-provider" data-id="' + esc(p.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(p.name) + '</button>';
+      }).join('') + '</div>' +
+      '<div class="hint">选服务商 → 选模型 → 填 Key；选完自动带出接口地址和常用模型。</div></div>';
+    var modelField = '';
+    var baseField = '';
+    var nameField = '';
+    if (isCustom) {
+      modelField = '<div class="field"><label>接口地址</label><input id="set-base" type="text" value="' + esc(form.baseUrl || '') + '" placeholder="https://api.example.com/v1" inputmode="url"></div>' +
+        '<div class="field"><label>模型名</label><input id="set-name" type="text" value="' + esc(form.name || '') + '" placeholder="例如 deepseek-chat"></div>';
+    } else {
+      modelField = '<div class="field"><label>模型</label><select id="set-model-select">' +
+        modelNames.map(function (n) {
+          return '<option value="' + esc(n) + '"' + (n === form.name ? ' selected' : '') + '>' + esc(n) + '</option>';
+        }).join('') + '</select>' +
+        '<div class="hint">常用模型都在这里；要用别的模型，可在「高级」里手填模型名，或选「自定义」。</div></div>';
+      baseField = '<div class="field"><label>接口地址</label><input id="set-base" type="text" value="' + esc(form.baseUrl || '') + '" placeholder="' + esc(providerInfo.baseUrl || '') + '" inputmode="url"></div>';
+      nameField = '<div class="field"><label>模型名（手填可覆盖上面的下拉）</label><input id="set-name" type="text" value="' + esc(form.name || '') + '" placeholder="' + esc((providerInfo.models && providerInfo.models[0]) || '') + '"></div>';
+    }
     return sheetHeader('模型设置') +
       '<div class="notice ' + (m.dshAvailable ? 'good' : 'warn') + '"><div class="grow">' +
       (isStandalone() ? '独立版用你自己的 API Key，不依赖 DSH 账号；生成总结、报告、计划或深入思考前需要填写 API Key。' : (m.dshAvailable ? '检测到本机 DSH 已登录，' + (m.effectiveAuth === 'dsh-account' ? '当前优先复用 DSH 账号。' : '可在下面选择复用。') : '没有检测到可用的 DSH 登录；生成总结、报告、计划或深入思考前需要填写 API Key。')) + '</div></div>' +
       '<button class="btn block mt-8" data-act="pin-shortcut">＋ 添加到主屏幕</button>' +
-      '<div class="field"><label>接口地址</label><input id="set-base" type="text" value="' + esc(m.baseUrl || '') + '" placeholder="https://api.deepseek.com/v1" inputmode="url"></div>' +
-      '<div class="field"><label>模型名</label><input id="set-name" type="text" value="' + esc(m.name || '') + '" placeholder="deepseek-chat"></div>' +
-      '<div class="field"><label>API Key</label><input id="set-key" type="password" placeholder="' + (m.hasApiKey ? '已保存 ' + esc(m.apiKeyHint) + '，留空不改' : '填写 API Key') + '" autocomplete="off"><div class="hint">' + keyHint + '</div></div>' +
+      providerField +
+      modelField +
+      '<div class="field"><label>API Key</label><input id="set-key" type="password" placeholder="' + (m.hasApiKey ? '已保存 ' + esc(m.apiKeyHint) + '，留空不改' : '粘贴你的 API Key') + '" autocomplete="off"><div class="hint">' + esc(providerInfo.keyHint || '') + '<br>' + keyHint + '</div></div>' +
       '<div class="switch-row"><span class="small">清除已保存的 API Key</span><input id="set-clear" type="checkbox"></div>' +
+      '<details class="adv"><summary>高级：接口地址、认证方式与生成参数</summary>' +
+      baseField + nameField +
       '<div class="field"><label>认证方式</label><select id="set-auth">' + authOptions.map(function (pair) {
         return '<option value="' + pair[0] + '" ' + (m.auth === pair[0] ? 'selected' : '') + '>' + pair[1] + '</option>';
       }).join('') + '</select><div class="hint">当前实际使用：' + esc(authLabel(m.effectiveAuth)) + '</div></div>' +
-      '<details class="adv"><summary>高级</summary>' +
       '<div class="field"><label>max_tokens</label><input id="set-maxtokens" type="number" min="64" max="16000" value="' + (Number(m.maxTokens) || 2000) + '"></div>' +
       '<div class="field"><label>temperature</label><input id="set-temp" type="number" min="0" max="2" step="0.1" value="' + tempDisplay + '"><div class="hint">填 0 可以保存。</div></div>' +
       '<div class="switch-row"><span class="small">关闭思考模式（disableThinking）</span><input id="set-thinking" type="checkbox" ' + (m.disableThinking ? 'checked' : '') + '></div>' +
@@ -3124,6 +3370,9 @@
       await api('/data/clear', { method: 'POST', body: { confirm: true } });
       try { localStorage.removeItem('dm_pending_shares'); } catch (e) { /* ignore */ }
       try { localStorage.removeItem(AGENT_PILL_KEY); } catch (e) { /* ignore */ }
+      try { localStorage.removeItem(AI_FAB_POS_KEY); } catch (e) { /* ignore */ }
+      state.fabPos = null;
+      state.modelForm = null;
       try {
         if (window.DailyMindAndroid && typeof window.DailyMindAndroid.commitShares === 'function') {
           window.DailyMindAndroid.commitShares('[]');
@@ -3659,6 +3908,11 @@
   document.addEventListener('click', function (e) {
     var el = e.target.closest ? e.target.closest('[data-act]') : null;
     if (!el) return;
+    // 悬浮球刚被拖动过：吞掉这次松手产生的 click，避免误触打开助手/收起/展开
+    if (state.fabSuppressClick && el.closest && el.closest('#ai-fab-root')) {
+      state.fabSuppressClick = false;
+      return;
+    }
     var act = el.dataset.act;
     if (act === 'sheet-backdrop' && e.target !== el) return;
     if (act === 'tab') { switchTab(el.dataset.tab); return; }
@@ -3698,7 +3952,7 @@
     if (act === 'ai-fab-hide') { setAiFabHidden(true); return; }
     if (act === 'ai-fab-show') { setAiFabHidden(false); return; }
     if (act === 'open-add') { openSheet({ type: 'add' }); return; }
-    if (act === 'open-settings') { state.modelTest = null; openSheet({ type: 'settings' }); loadModel(); return; }
+    if (act === 'open-settings') { state.modelTest = null; state.modelForm = null; openSheet({ type: 'settings' }); loadModel(); return; }
     if (act === 'refresh-today') { loadToday(); return; }
     if (act === 'gen-today') { generateDaily(); return; }
     if (act === 'copy-error') { copyText(sanitizeError(el.dataset.text)); return; }
@@ -3798,6 +4052,7 @@
     if (act === 'item-delete') { deleteItemAsk(el.dataset.id, el.dataset.title); return; }
     if (act === 'item-want') { toggleWant(el.dataset.id, el.dataset.want === '1'); return; }
     if (act === 'item-want-sheet') { toggleWant(el.dataset.id, el.dataset.want === '1'); return; }
+    if (act === 'model-provider') { chooseModelProvider(el.dataset.id || ''); return; }
     if (act === 'settings-save') { saveSettings(false); return; }
     if (act === 'settings-test') { saveSettings(true); return; }
     if (act === 'pin-shortcut') {
@@ -4079,6 +4334,11 @@
       fetchReport(state.reportType, e.target.value);
     } else if (id === 'ask-question') {
       state.ask.question = e.target.value;
+    } else if (id === 'set-model-select') {
+      // 模型下拉切换时，同步到「高级」里的模型名输入（保存时以模型名为准）
+      var modelNameEl = document.getElementById('set-name');
+      if (modelNameEl) modelNameEl.value = e.target.value;
+      if (state.modelForm) state.modelForm.name = e.target.value;
     }
   });
 
@@ -4224,6 +4484,7 @@
   function loadVoicePrefs() {
     try { state.voice.speakEnabled = localStorage.getItem(AGENT_SPEAK_KEY) !== '0'; } catch (e) { /* 默认开 */ }
     try { state.assistant.fabHidden = localStorage.getItem(AGENT_FAB_KEY) === '1'; } catch (e) { /* 默认显示 */ }
+    loadAiFabPos();
   }
 
   function init() {
@@ -4231,6 +4492,7 @@
     applyTheme();
     loadVoicePrefs();
     initVoice();
+    initAiFabDrag();
     render();
     onViewRendered();
     loadToday();
