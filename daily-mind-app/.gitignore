@@ -4,3 +4,8 @@ dist/
 *.apk
 *.keystore
 *.pass
+
+# Gradle / Chaquopy spike
+.gradle/
+app/build/
+local.properties
