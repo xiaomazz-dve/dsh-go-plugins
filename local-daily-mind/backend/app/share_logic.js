@@ -118,6 +118,93 @@
     return m ? m[1] : '';
   }
 
+  // ------------------------------------------------------------ AI 助手纯逻辑
+  function agentModeMeta(mode) {
+    var map = {
+      qa: { label: '问答', hint: '问它问题，它查给你看', write: false },
+      operate: { label: '帮我操作', hint: '让它帮你把事做了，做之前会问你', write: true },
+      teach: { label: '教我使用', hint: '一步步教你怎么用', write: false }
+    };
+    return map[mode] || map.qa;
+  }
+
+  function agentModeAllowed(mode, capabilitySupported) {
+    if (mode === 'qa') return true;
+    return capabilitySupported !== false;
+  }
+
+  function agentReadyFromModel(model) {
+    if (!model) return false;
+    if (!model.baseUrl) return false;
+    if (model.hasApiKey) return true;
+    return !!(model.effectiveAuth && model.effectiveAuth !== 'none');
+  }
+
+  function agentExamples(mode) {
+    var map = {
+      qa: ['今天收了哪些？', '我最近记过关于什么？', '帮我看看哪个来源失败了'],
+      operate: ['帮我记一条：今天想到的一个点子', '把今天待办里的第一条标为完成', '重新生成今天的总结'],
+      teach: ['怎么添加一个学习计划？', '怎么导入聊天记录？', '怎么添加一个导入来源？']
+    };
+    return (map[mode] || map.qa).slice();
+  }
+
+  function agentErrorText(kind, message) {
+    var map = {
+      'model-missing': '还没连接 AI 助手。连接后就能继续对话。',
+      'unsupported-tools': '当前模型只支持问答，不能帮你改数据或操作 App；可以在设置里换一个支持工具调用的模型。',
+      'network': '没连上模型服务。请检查网络或接口地址后再试一次。',
+      'http': '模型服务现在有点忙，过一会儿再试。',
+      'format': '模型返回的内容格式不对，请换一个模型试试。',
+      'busy': '上一条还在处理，请稍等。',
+      'pending': '上一个操作还在等你确认，请先点「同意」或「取消」。',
+      'pending-missing': '这个操作已经过期或不存在，请重新说一次。'
+    };
+    if (map[kind]) return map[kind];
+    var msg = String(message || '').trim();
+    if (!msg || msg.indexOf('{"error"') !== -1) return '这次没处理成功，可以换个说法再试一次。';
+    return msg;
+  }
+
+  function agentToolsSummary(tools) {
+    var rows = Array.isArray(tools) ? tools : [];
+    var read = 0, write = 0, failed = 0, cancelled = 0;
+    for (var i = 0; i < rows.length; i++) {
+      var t = rows[i] || {};
+      if (t.level === 2) write++; else read++;
+      if (t.status === 'error') failed++;
+      if (t.status === 'cancelled') cancelled++;
+    }
+    var parts = [];
+    if (read) parts.push('已查看 ' + read + ' 项信息');
+    if (write) parts.push('已处理 ' + write + ' 项操作');
+    if (failed) parts.push(failed + ' 项没成功');
+    if (cancelled) parts.push(cancelled + ' 项已取消');
+    return { read: read, write: write, failed: failed, cancelled: cancelled, text: parts.join('，') || '已处理' };
+  }
+
+  function agentPendingView(pending) {
+    if (!pending || !pending.id) return null;
+    return {
+      heading: '需要你确认',
+      title: String(pending.title || '执行操作'),
+      detail: String(pending.detail || ''),
+      consequences: Array.isArray(pending.consequences) ? pending.consequences.slice(0, 5) : [],
+      validity: '2 分钟内有效',
+      confirmLabel: '同意',
+      cancelLabel: '取消'
+    };
+  }
+
+  function agentPageContext(tab, sheetType, sheetItemId) {
+    if (sheetType === 'item' && sheetItemId) return { page: 'item', pageItemId: sheetItemId };
+    if (sheetType === 'settings') return { page: 'settings', pageItemId: '' };
+    if (sheetType === 'sources' || sheetType === 'source-add') return { page: 'sources', pageItemId: '' };
+    if (sheetType === 'import') return { page: 'import', pageItemId: '' };
+    var map = { today: 'today', inbox: 'inbox', reports: 'reports', action: 'action' };
+    return { page: map[tab] || 'today', pageItemId: '' };
+  }
+
   return {
     buildShareItem: buildShareItem,
     backAction: backAction,
@@ -128,6 +215,14 @@
     restoreInputs: restoreInputs,
     parseConversation: parseConversation,
     conversationSnippet: conversationSnippet,
-    dayKey: dayKey
+    dayKey: dayKey,
+    agentModeMeta: agentModeMeta,
+    agentModeAllowed: agentModeAllowed,
+    agentReadyFromModel: agentReadyFromModel,
+    agentExamples: agentExamples,
+    agentErrorText: agentErrorText,
+    agentToolsSummary: agentToolsSummary,
+    agentPendingView: agentPendingView,
+    agentPageContext: agentPageContext
   };
 });

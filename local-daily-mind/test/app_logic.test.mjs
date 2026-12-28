@@ -88,3 +88,67 @@ test('对话解析：我/助手 分开，摘要取第一句用户消息', () => 
   assert.equal(turns[1].role, 'assistant')
   assert.equal(Logic.conversationSnippet({ text: '【用户】今天学什么\n【助手】可以学 Python' }), '今天学什么')
 })
+
+test('AI 助手：三种模式的名称、说明与工具能力限制', () => {
+  assert.equal(Logic.agentModeMeta('qa').label, '问答')
+  assert.equal(Logic.agentModeMeta('operate').label, '帮我操作')
+  assert.equal(Logic.agentModeMeta('teach').label, '教我使用')
+  assert.equal(Logic.agentModeMeta('operate').write, true)
+  assert.equal(Logic.agentModeMeta('qa').write, false)
+  assert.equal(Logic.agentModeMeta('unknown').label, '问答')
+  // 不支持工具调用的模型只能用问答
+  assert.equal(Logic.agentModeAllowed('qa', false), true)
+  assert.equal(Logic.agentModeAllowed('operate', false), false)
+  assert.equal(Logic.agentModeAllowed('teach', false), false)
+  assert.equal(Logic.agentModeAllowed('operate', true), true)
+  assert.equal(Logic.agentModeAllowed('operate', 'unknown'), true)
+})
+
+test('AI 助手：模型是否可用（无 Key 时本地功能照常）', () => {
+  assert.equal(Logic.agentReadyFromModel(null), false)
+  assert.equal(Logic.agentReadyFromModel({ baseUrl: '', hasApiKey: true, effectiveAuth: 'bearer' }), false)
+  assert.equal(Logic.agentReadyFromModel({ baseUrl: 'https://x/v1', hasApiKey: true, effectiveAuth: 'bearer' }), true)
+  assert.equal(Logic.agentReadyFromModel({ baseUrl: 'http://127.0.0.1:8080/v1', hasApiKey: false, effectiveAuth: 'none' }), false)
+  assert.equal(Logic.agentReadyFromModel({ baseUrl: 'https://x/v1', hasApiKey: false, effectiveAuth: 'dsh-account' }), true)
+})
+
+test('AI 助手：确认卡文案统一为 需要你确认 / 同意 / 取消', () => {
+  const view = Logic.agentPendingView({ id: 'p-1', title: '保存这条记录：测试', detail: '会写入收件库', consequences: ['会写入收件库'] })
+  assert.equal(view.heading, '需要你确认')
+  assert.equal(view.confirmLabel, '同意')
+  assert.equal(view.cancelLabel, '取消')
+  assert.equal(view.title, '保存这条记录：测试')
+  assert.equal(view.validity, '2 分钟内有效')
+  assert.equal(Logic.agentPendingView(null), null)
+  assert.equal(Logic.agentPendingView({}), null)
+})
+
+test('AI 助手：工具步骤摘要与错误文案', () => {
+  const s = Logic.agentToolsSummary([
+    { level: 1, status: 'ok' },
+    { level: 1, status: 'error' },
+    { level: 2, status: 'ok' },
+    { level: 2, status: 'cancelled' }
+  ])
+  assert.equal(s.read, 2)
+  assert.equal(s.write, 2)
+  assert.equal(s.failed, 1)
+  assert.equal(s.cancelled, 1)
+  assert.ok(s.text.includes('已查看 2 项信息'))
+  assert.ok(s.text.includes('已处理 2 项操作'))
+  assert.equal(Logic.agentToolsSummary([]).text, '已处理')
+  assert.equal(Logic.agentErrorText('model-missing', ''), '还没连接 AI 助手。连接后就能继续对话。')
+  assert.equal(Logic.agentErrorText('unsupported-tools', '').includes('只支持问答'), true)
+  assert.equal(Logic.agentErrorText('', '{"error":"x"}'), '这次没处理成功，可以换个说法再试一次。')
+  assert.equal(Logic.agentErrorText('', '没查到'), '没查到')
+})
+
+test('AI 助手：当前页面上下文（用于提问时带上）', () => {
+  assert.deepEqual(Logic.agentPageContext('today', null, ''), { page: 'today', pageItemId: '' })
+  assert.deepEqual(Logic.agentPageContext('inbox', 'item', 'abc'), { page: 'item', pageItemId: 'abc' })
+  assert.deepEqual(Logic.agentPageContext('action', 'settings', ''), { page: 'settings', pageItemId: '' })
+  assert.deepEqual(Logic.agentPageContext('reports', 'import', ''), { page: 'import', pageItemId: '' })
+  assert.deepEqual(Logic.agentPageContext('action', 'sources', ''), { page: 'sources', pageItemId: '' })
+  assert.deepEqual(Logic.agentExamples('operate').length > 0, true)
+  assert.equal(Logic.agentExamples('teach').length, 3)
+})

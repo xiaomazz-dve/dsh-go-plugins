@@ -2342,11 +2342,38 @@ def apply_action(cfg: dict, key: str, action: str, days: int = 3, payload: dict 
 
 def todos_payload(cfg: dict, days: int = 14) -> list[dict]:
     states = read_actions().get("items") or {}
+    by_key = entry_index(days)
     rows = []
-    for entry in entry_index(days).values():
+    for entry in by_key.values():
         if entry.get("kind") != "todo":
             continue
         rows.append({**entry, "state": dict(states.get(entry["key"]) or {})})
+    # 手动创建的待办（不在日报里的）也列出来，方便 AI 助手「新建待办」后能在行动页看到。
+    for key, state in states.items():
+        if not isinstance(state, dict) or key in by_key:
+            continue
+        if str(state.get("kind") or "") != "todo":
+            continue
+        title = str(state.get("title") or "").strip()
+        if not title:
+            continue
+        day = str(state.get("day") or "")
+        rows.append(
+            {
+                "key": key,
+                "kind": "todo",
+                "sectionKey": str(state.get("sectionKey") or "manual"),
+                "sectionTitle": str(state.get("sectionTitle") or "待办"),
+                "day": day,
+                "latestDay": day,
+                "title": title[:160],
+                "summary": str(state.get("summary") or ""),
+                "action": "",
+                "origins": [],
+                "firstDay": day,
+                "state": dict(state),
+            }
+        )
     rows.sort(
         key=lambda row: (
             1 if row["state"].get("status") in {"done", "dismissed"} else 0,
@@ -3513,6 +3540,42 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200 if found else 404, found or {"error": "没有找到这个学习计划"})
             elif url.path == "/sources":
                 self._json(200, build_sources_payload())
+            elif url.path == "/source-logs":
+                import agent_tools as agent_tools_mod
+
+                source = (q.get("source") or [""])[0]
+                try:
+                    limit = int((q.get("limit") or ["20"])[0])
+                except (TypeError, ValueError):
+                    limit = 20
+                lines = agent_tools_mod.read_source_logs(source, limit)
+                self._json(200, {"ok": True, "source": source, "lines": lines})
+            elif url.path == "/agent/capability":
+                import agent
+
+                self._json(200, agent.get_capability(cfg))
+            elif url.path == "/agent/conversations":
+                import agent
+
+                self._json(200, {"ok": True, "conversations": agent.list_conversations(cfg)})
+            elif url.path == "/agent/conversation":
+                import agent
+
+                cid = (q.get("id") or [""])[0]
+                try:
+                    conv = agent.get_conversation(cfg, cid)
+                except ValueError as exc:
+                    self._json(404, {"error": str(exc)})
+                    return
+                self._json(200, {"ok": True, "conversation": conv})
+            elif url.path == "/agent/logs":
+                import agent
+
+                try:
+                    limit = int((q.get("limit") or ["50"])[0])
+                except (TypeError, ValueError):
+                    limit = 50
+                self._json(200, {"ok": True, "logs": agent.list_logs(cfg, limit)})
             else:
                 self._json(404, {"error": "没有这个接口"})
         except Exception as exc:  # noqa: BLE001
@@ -3543,7 +3606,16 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/model":
                 self._json(200, {"ok": True, "model": save_model_config(body)})
             elif url.path == "/model/test":
-                self._json(200, test_model_config(cfg))
+                result = test_model_config(cfg)
+                if result.get("ok"):
+                    try:
+                        import agent
+
+                        cap = agent.capability_check(cfg)
+                        result["toolsSupported"] = cap.get("supported")
+                    except Exception:  # noqa: BLE001
+                        result["toolsSupported"] = "unknown"
+                self._json(200, result)
             elif url.path == "/collect":
                 only = body.get("only")
                 with run_guard():
@@ -3644,6 +3716,49 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "plan": update_plan(cfg, body)})
             elif url.path == "/plan/delete":
                 self._json(200, delete_plan(cfg, body))
+            elif url.path == "/agent/chat":
+                import agent
+
+                result = agent.chat(
+                    cfg,
+                    str(body.get("message") or ""),
+                    body.get("conversationId"),
+                    mode=str(body.get("mode") or "qa"),
+                    page=str(body.get("page") or ""),
+                    page_item_id=str(body.get("pageItemId") or ""),
+                )
+                self._json(200, result)
+            elif url.path == "/agent/confirm":
+                import agent
+
+                result = agent.confirm(
+                    cfg,
+                    str(body.get("pendingId") or ""),
+                    bool(body.get("approve")),
+                )
+                self._json(200, result)
+            elif url.path == "/agent/cancel":
+                import agent
+
+                result = agent.cancel(
+                    cfg,
+                    conversation_id=str(body.get("conversationId") or ""),
+                    pending_id=str(body.get("pendingId") or ""),
+                )
+                self._json(200, result)
+            elif url.path == "/agent/capability/check":
+                import agent
+
+                self._json(200, agent.capability_check(cfg))
+            elif url.path == "/agent/conversation/delete":
+                import agent
+
+                result = agent.delete_conversation(
+                    cfg,
+                    str(body.get("id") or ""),
+                    clear_all=bool(body.get("all")),
+                )
+                self._json(200, result)
             else:
                 self._json(404, {"error": "没有这个接口"})
         except ValueError as exc:

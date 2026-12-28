@@ -49,6 +49,28 @@
     thinkLoading: false,
     model: null,
     modelTest: null,
+    assistant: {
+      open: false,
+      mode: 'qa',
+      conversationId: '',
+      messages: [],
+      input: '',
+      loading: false,
+      sending: false,
+      pending: null,
+      error: '',
+      errorKind: '',
+      capability: null,
+      conversations: [],
+      showHistory: false,
+      delConfirm: '',
+      clearConfirm: false,
+      lastUserMessage: '',
+      stick: false,
+      cancelRequested: false,
+      logs: [],
+      reqSeq: 0
+    },
     showAllCandidates: false,
     showAllTodos: false,
     _renderedTab: '',
@@ -343,6 +365,490 @@
     render();
   }
 
+  // ------------------------------------------------------------ AI 助手
+  function agentMeta(mode) {
+    return Logic.agentModeMeta ? Logic.agentModeMeta(mode) : { label: mode || '问答', hint: '', write: false };
+  }
+
+  function agentModelReady() {
+    if (Logic.agentReadyFromModel) return Logic.agentReadyFromModel(state.model);
+    var m = state.model;
+    return !!(m && m.baseUrl && (m.hasApiKey || (m.effectiveAuth && m.effectiveAuth !== 'none')));
+  }
+
+  function agentDecisionLabel(decision) {
+    var map = { auto: '自动', approved: '已同意', denied: '已取消', expired: '已过期', cancelled: '已取消', blocked: '未执行' };
+    return map[decision] || decision || '';
+  }
+
+  function agentModeAllowed(mode) {
+    if (!Logic.agentModeAllowed) return true;
+    var cap = state.assistant.capability;
+    return Logic.agentModeAllowed(mode, cap ? cap.supported : 'unknown');
+  }
+
+  function agentPageContext() {
+    var sheetType = state.sheet ? state.sheet.type : '';
+    var itemId = state.sheet && state.sheet.type === 'item' ? (state.sheet.id || '') : '';
+    if (Logic.agentPageContext) return Logic.agentPageContext(state.tab, sheetType, itemId);
+    return { page: state.tab || 'today', pageItemId: '' };
+  }
+
+  async function loadAssistantMeta() {
+    var a = state.assistant;
+    try { state.model = await api('/model'); } catch (e) { /* 保留上次结果 */ }
+    try { a.capability = await api('/agent/capability'); } catch (e) { a.capability = null; }
+    try {
+      var res = await api('/agent/conversations');
+      a.conversations = (res && res.conversations) || [];
+    } catch (e) { /* 保留上次结果 */ }
+    try {
+      var lr = await api('/agent/logs?limit=8');
+      a.logs = (lr && lr.logs) || [];
+    } catch (e) { /* 保留上次结果 */ }
+    render();
+  }
+
+  function openAssistant() {
+    var a = state.assistant;
+    a.open = true;
+    a.showHistory = false;
+    a.delConfirm = '';
+    a.clearConfirm = false;
+    a.stick = true;
+    render();
+    loadAssistantMeta();
+  }
+
+  function closeAssistant() {
+    state.assistant.open = false;
+    state.assistant.showHistory = false;
+    state.assistant.delConfirm = '';
+    state.assistant.clearConfirm = false;
+    render();
+  }
+
+  function agentOpenSettings() {
+    state.modelTest = null;
+    openSheet({ type: 'settings' });
+    loadModel();
+  }
+
+  function assistantHtml() {
+    var a = state.assistant;
+    var meta = agentMeta(a.mode);
+    var html = '<div class="assistant-panel">';
+    html += '<header class="assistant-head">' +
+      '<button class="icon-btn" data-act="agent-close" aria-label="关闭 AI 助手">←</button>' +
+      '<div class="grow"><h2>' + (a.showHistory ? '历史对话' : 'AI 助手 · ' + esc(meta.label)) + '</h2>' +
+      '<p class="tiny muted">' + esc(a.showHistory ? '只保存在这台手机上' : meta.hint) + '</p></div>' +
+      (a.messages.length && !a.showHistory ? '<button class="btn small ghost" data-act="agent-new">＋ 新对话</button>' : '') +
+      '<button class="btn small ghost" data-act="agent-history">' + (a.showHistory ? '返回' : '历史') + '</button>' +
+      '</header>';
+    if (a.showHistory) {
+      html += assistantHistoryHtml();
+    } else {
+      html += '<div class="assistant-body">' + assistantBodyHtml() + '</div>';
+      html += assistantComposerHtml();
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function assistantBodyHtml() {
+    var a = state.assistant;
+    var html = '';
+    if (!agentModelReady()) {
+      return assistantNoModelHtml();
+    }
+    html += assistantModeHtml();
+    if (!a.messages.length) {
+      html += assistantWelcomeHtml();
+    } else {
+      html += assistantMessagesHtml();
+    }
+    if (a.error) html += assistantErrorHtml();
+    return html;
+  }
+
+  function assistantModeHtml() {
+    var a = state.assistant;
+    var modes = ['qa', 'operate', 'teach'];
+    var html = '<div class="segmented assistant-modes" role="tablist" aria-label="选择 AI 模式">';
+    for (var i = 0; i < modes.length; i++) {
+      var m = modes[i];
+      var on = a.mode === m;
+      var allowed = agentModeAllowed(m);
+      html += '<button type="button" role="tab" aria-selected="' + (on ? 'true' : 'false') + '" class="' + (on ? 'active' : '') + '" data-act="agent-mode" data-mode="' + m + '"' +
+        (allowed ? '' : ' disabled aria-disabled="true" title="当前模型只支持问答"') + '>' + esc(agentMeta(m).label) + '</button>';
+    }
+    html += '</div>';
+    if (a.capability && a.capability.supported === false) {
+      html += '<div class="notice warn"><div class="grow">当前模型只支持问答，不能帮你改待办、学习计划或操作 App。<button class="btn-link" data-act="agent-open-settings">去换模型</button></div></div>';
+    }
+    html += '<p class="agent-mode-hint tiny muted">' + esc(agentMeta(a.mode).hint) + '</p>';
+    return html;
+  }
+
+  function assistantNoModelHtml() {
+    return '<div class="assistant-welcome">' +
+      '<div class="assistant-orb" aria-hidden="true">✦</div>' +
+      '<h3>先连接一个 AI 助手</h3>' +
+      '<p class="muted">连接后，它能帮你查记录、整理小结、改待办、制定学习计划；改数据前一定会先问你。<br>不连接也可以记录、查看和整理（本地功能照常）。</p>' +
+      '<button class="btn primary block" data-act="agent-open-settings">去配置模型</button>' +
+      '<p class="tiny muted mt-8">模型密钥只保存在这台手机上。</p>' +
+      '</div>';
+  }
+
+  function assistantWelcomeHtml() {
+    var a = state.assistant;
+    var ex = Logic.agentExamples ? Logic.agentExamples(a.mode) : [];
+    var modeLine = a.mode === 'operate' ? '改数据前都会先问你。' : a.mode === 'teach' ? '只教你怎么做，不会改你的数据。' : '只查资料回答问题，不会改数据。';
+    var html = '<div class="assistant-welcome">' +
+      '<h3>今天想一起做点什么？</h3>' +
+      '<p class="muted small">' + esc(modeLine) + '</p>' +
+      '<div class="agent-examples">' + ex.map(function (t) {
+        return '<button class="agent-example" data-act="agent-example" data-text="' + esc(t) + '">' + esc(t) + '</button>';
+      }).join('') + '</div>';
+    if (a.conversations && a.conversations.length) {
+      html += '<div class="section-label"><h3>最近对话</h3><button class="btn-link" data-act="agent-history">查看全部</button></div>';
+      html += a.conversations.slice(0, 4).map(function (c) {
+        return '<button class="agent-conv-row" data-act="agent-open-conv" data-id="' + esc(c.id) + '">' +
+          '<span class="badge accent">' + esc(agentMeta(c.mode).label) + '</span>' +
+          '<span class="grow agent-conv-title">' + esc(c.title || '新对话') + '</span>' +
+          '<span class="tiny muted">' + esc(fmtTime(c.updatedAt)) + '</span></button>';
+      }).join('');
+    }
+    html += '<p class="tiny muted agent-privacy">对话和查到的相关记录会发给你配置的模型服务；对话只保存在这台手机。</p>';
+    if (a.logs && a.logs.length) {
+      html += '<details class="agent-tools agent-logs"><summary>助手最近做过的操作</summary><div class="agent-tool-list">' +
+        a.logs.slice(0, 6).map(function (l) {
+          return '<div class="agent-tool-item"><span class="grow">' + esc(l.title || l.tool || '操作') + '</span>' +
+            '<span class="tiny muted">' + esc(fmtTime(l.at)) + ' · ' + esc(agentDecisionLabel(l.decision)) + '</span></div>';
+        }).join('') + '</div></details>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function assistantMessagesHtml() {
+    var a = state.assistant;
+    var html = '';
+    (a.messages || []).forEach(function (m) {
+      if (!m) return;
+      if (m.role === 'user') {
+        html += '<div class="agent-msg user"><div class="agent-bubble">' + esc(m.content || '') + '</div></div>';
+        return;
+      }
+      html += '<div class="agent-msg assistant"><div class="agent-role">AI 助手</div>';
+      if (m.tools && m.tools.length) html += assistantToolsHtml(m.tools);
+      if (m.content) html += '<div class="agent-bubble">' + esc(m.content) + '</div>';
+      html += '</div>';
+    });
+    if (a.loading) {
+      html += '<div class="agent-msg assistant"><div class="agent-role">AI 助手</div><div class="agent-bubble"><span class="loading"></span> ' + (a.pending ? '正在处理…' : '正在思考…') + '</div></div>';
+    }
+    if (a.pending) html += assistantPendingHtml(a.pending);
+    return html;
+  }
+
+  function assistantToolsHtml(tools) {
+    var s = Logic.agentToolsSummary ? Logic.agentToolsSummary(tools) : { text: '已处理' };
+    var items = (tools || []).map(function (t) {
+      var mark = t.status === 'ok' ? '✓' : (t.status === 'cancelled' ? '·' : '!');
+      return '<div class="agent-tool-item"><span class="agent-tool-mark ' + esc(t.status || '') + '">' + esc(mark) + '</span>' +
+        '<span class="grow">' + esc(t.title || t.tool || '操作') + '</span></div>';
+    }).join('');
+    return '<details class="agent-tools"><summary>' + esc(s.text) + '</summary><div class="agent-tool-list">' + items + '</div></details>';
+  }
+
+  function assistantPendingHtml(pending) {
+    var v = Logic.agentPendingView ? Logic.agentPendingView(pending) : null;
+    if (!v) return '';
+    var busy = !!state.assistant.loading;
+    var cons = v.consequences.length
+      ? '<ul class="agent-cons">' + v.consequences.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>'
+      : '';
+    return '<div class="agent-confirm" role="group" aria-label="需要你确认">' +
+      '<div class="agent-confirm-head">🔒 ' + esc(v.heading) + '</div>' +
+      '<div class="agent-confirm-title">' + esc(v.title) + '</div>' +
+      (v.detail ? '<div class="agent-confirm-detail">' + esc(v.detail) + '</div>' : '') +
+      cons +
+      '<div class="tiny muted">' + esc(v.validity) + '</div>' +
+      '<div class="row" style="gap:8px;margin-top:8px">' +
+      '<button class="btn grow" data-act="agent-deny"' + (busy ? ' disabled' : '') + '>' + esc(v.cancelLabel) + '</button>' +
+      '<button class="btn primary grow" data-act="agent-confirm"' + (busy ? ' disabled' : '') + '>' + esc(v.confirmLabel) + '</button>' +
+      '</div></div>';
+  }
+
+  function assistantErrorHtml() {
+    var a = state.assistant;
+    var text = Logic.agentErrorText ? Logic.agentErrorText(a.errorKind, a.error) : (a.error || '这次没处理成功');
+    var btn = '';
+    if (a.errorKind === 'model-missing') {
+      btn = '<button class="btn small primary" data-act="agent-open-settings">去配置模型</button>';
+    } else if (a.lastUserMessage && !a.loading && !a.pending) {
+      btn = '<button class="btn small" data-act="agent-retry">重试</button>';
+    }
+    return '<div class="notice danger agent-error"><div class="grow">' + esc(text) + '</div>' + btn + '</div>';
+  }
+
+  function assistantComposerHtml() {
+    var a = state.assistant;
+    if (!agentModelReady()) return '';
+    var disabled = a.loading || !!a.pending;
+    var placeholder = a.pending ? '请先确认或取消上面的操作' : '问点什么，或说说想做什么…';
+    var btn = a.loading && !a.pending
+      ? '<button class="agent-send stop" data-act="agent-stop" aria-label="停止">■</button>'
+      : '<button class="agent-send" data-act="agent-send" aria-label="发送"' + (a.pending ? ' disabled' : '') + '>↑</button>';
+    return '<div class="assistant-composer">' +
+      '<textarea id="agent-input" rows="1" maxlength="4000" placeholder="' + esc(placeholder) + '"' + (a.pending ? ' disabled' : '') + '>' + esc(a.input || '') + '</textarea>' +
+      btn + '</div>' +
+      '<p class="tiny muted agent-composer-hint">对话和查到的相关记录会发给你配置的模型服务；对话只保存在这台手机。</p>';
+  }
+
+  function assistantHistoryHtml() {
+    var a = state.assistant;
+    var list = a.conversations || [];
+    var html = '<div class="assistant-body"><div class="agent-history">';
+    if (!list.length) {
+      html += '<div class="empty"><div class="empty-icon">🗂️</div><div class="empty-title">还没有对话</div><div class="empty-text">和 AI 助手聊过之后，记录会出现在这里，只保存在这台手机上。</div></div>';
+    } else {
+      html += list.map(function (c) {
+        var del = a.delConfirm === c.id;
+        return '<div class="agent-history-row' + (c.id === a.conversationId ? ' current' : '') + '">' +
+          '<button class="agent-history-open" data-act="agent-open-conv" data-id="' + esc(c.id) + '">' +
+          '<span class="badge accent">' + esc(agentMeta(c.mode).label) + '</span>' +
+          '<span class="agent-history-title">' + esc(c.title || '新对话') + '</span>' +
+          '<span class="tiny muted">' + esc(fmtTime(c.updatedAt)) + '</span></button>' +
+          (del
+            ? '<div class="agent-history-confirm"><span class="small">删除这段对话？</span><button class="btn small" data-act="agent-del-cancel">取消</button><button class="btn small danger" data-act="agent-del-confirm" data-id="' + esc(c.id) + '">删除</button></div>'
+            : '<button class="btn small ghost" data-act="agent-del-conv" data-id="' + esc(c.id) + '" aria-label="删除这段对话">删除</button>') +
+          '</div>';
+      }).join('');
+    }
+    html += '</div>';
+    if (list.length) {
+      if (a.clearConfirm) {
+        html += '<div class="agent-clear-confirm"><div class="small">清空全部历史对话？只删除对话记录，不会删你的记录和报告。</div>' +
+          '<div class="row" style="gap:8px;margin-top:8px"><button class="btn small grow" data-act="agent-clear-cancel">取消</button><button class="btn small danger grow" data-act="agent-clear-confirm">清空</button></div></div>';
+      } else {
+        html += '<button class="btn block danger mt-8" data-act="agent-clear-ask">清空历史对话</button>';
+      }
+    }
+    html += '<p class="tiny muted mt-8">历史对话只保存在这台手机上。</p>';
+    html += '</div>';
+    return html;
+  }
+
+  function applyAgentUiActions(runs) {
+    var action = null;
+    (runs || []).forEach(function (r) {
+      if (!action && r && r.uiAction) action = r.uiAction;
+    });
+    if (!action) return;
+    var a = state.assistant;
+    if (action.type === 'open_import') {
+      a.open = false;
+      render();
+      openImportWizard();
+      return;
+    }
+    if (action.type === 'open_page') {
+      var page = action.page;
+      if (page === 'assistant') return;
+      a.open = false;
+      if (page === 'item') { render(); openItem(action.itemId || ''); return; }
+      if (page === 'settings') { render(); state.modelTest = null; openSheet({ type: 'settings' }); loadModel(); return; }
+      if (page === 'sources') { render(); openSheet({ type: 'sources' }); loadSources(); return; }
+      if (page === 'import') { render(); openImportWizard(); return; }
+      if (page === 'learning' || page === 'action') { switchTab('action'); return; }
+      if (page === 'today' || page === 'inbox' || page === 'reports') { switchTab(page); return; }
+      render();
+    }
+  }
+
+  async function doAgentSend(text, isRetry) {
+    var a = state.assistant;
+    var content = String(text == null ? a.input : text) || '';
+    content = content.trim();
+    if (!content || a.loading || a.sending) return;
+    if (a.pending) { toast('请先确认或取消上面的操作'); return; }
+    if (content.length > 4000) { toast('内容太长了，请分成几次发', true); return; }
+    if (!agentModelReady()) {
+      a.error = '还没连接 AI 助手。'; a.errorKind = 'model-missing';
+      render();
+      return;
+    }
+    if (!isRetry) a.messages.push({ role: 'user', content: content });
+    a.lastUserMessage = content;
+    a.input = '';
+    var inputEl = document.getElementById('agent-input');
+    if (inputEl) inputEl.value = '';
+    a.loading = true; a.sending = true; a.error = ''; a.errorKind = '';
+    a.stick = true; a.cancelRequested = false;
+    var seq = (a.reqSeq || 0) + 1;
+    a.reqSeq = seq;
+    render();
+    var payload = { message: content, mode: a.mode };
+    if (a.conversationId) payload.conversationId = a.conversationId;
+    var ctx = agentPageContext();
+    if (ctx && ctx.page) payload.page = ctx.page;
+    if (ctx && ctx.pageItemId) payload.pageItemId = ctx.pageItemId;
+    try {
+      var res = await api('/agent/chat', { method: 'POST', body: payload });
+      if (seq !== a.reqSeq) return;
+      a.loading = false; a.sending = false;
+      if (a.cancelRequested) { a.cancelRequested = false; render(); return; }
+      if (res.conversationId) a.conversationId = res.conversationId;
+      if (res.mode) a.mode = res.mode;
+      if (res.ok) {
+        var runs = res.toolRuns || [];
+        if (res.reply || runs.length) a.messages.push({ role: 'assistant', content: res.reply || '', tools: runs });
+        a.pending = res.pending || null;
+        a.error = ''; a.errorKind = '';
+        a.stick = true;
+        render();
+        applyAgentUiActions(runs);
+      } else {
+        if (res.toolRuns && res.toolRuns.length) a.messages.push({ role: 'assistant', content: '', tools: res.toolRuns });
+        a.error = res.error || ''; a.errorKind = res.errorKind || '';
+        if (res.errorKind === 'unsupported-tools' && a.capability) a.capability.supported = false;
+        render();
+      }
+    } catch (e) {
+      if (seq !== a.reqSeq) return;
+      a.loading = false; a.sending = false;
+      if (a.cancelRequested) { a.cancelRequested = false; render(); return; }
+      a.error = e.message || ''; a.errorKind = e.kind || '';
+      render();
+    }
+  }
+
+  async function doAgentConfirm(approve) {
+    var a = state.assistant;
+    if (!a.pending || a.loading) return;
+    var pid = a.pending.id;
+    a.loading = true; a.error = ''; a.errorKind = ''; a.stick = true;
+    render();
+    try {
+      var res = await api('/agent/confirm', { method: 'POST', body: { pendingId: pid, approve: !!approve } });
+      a.loading = false;
+      a.pending = null;
+      if (res.conversationId) a.conversationId = res.conversationId;
+      if (res.ok) {
+        var runs = res.toolRuns || [];
+        if (res.reply || runs.length) a.messages.push({ role: 'assistant', content: res.reply || '', tools: runs });
+        if (res.pending) a.pending = res.pending;
+        a.stick = true;
+        render();
+        applyAgentUiActions(runs);
+      } else {
+        a.error = res.error || ''; a.errorKind = res.errorKind || '';
+        render();
+      }
+    } catch (e) {
+      a.loading = false; a.pending = null;
+      a.error = e.message || ''; a.errorKind = e.kind || '';
+      render();
+    }
+  }
+
+  async function doAgentStop() {
+    var a = state.assistant;
+    if (!a.loading) return;
+    a.cancelRequested = true;
+    a.reqSeq = (a.reqSeq || 0) + 1;
+    try {
+      await api('/agent/cancel', { method: 'POST', body: { conversationId: a.conversationId || '' } });
+    } catch (e) { /* 忽略取消失败 */ }
+    a.loading = false; a.sending = false; a.pending = null;
+    a.error = ''; a.errorKind = '';
+    render();
+  }
+
+  function doAgentNew() {
+    var a = state.assistant;
+    if (a.loading) return;
+    if (a.pending) { toast('请先确认或取消上面的操作'); return; }
+    a.conversationId = ''; a.messages = []; a.pending = null;
+    a.error = ''; a.errorKind = ''; a.mode = 'qa'; a.input = '';
+    a.showHistory = false; a.lastUserMessage = ''; a.stick = true;
+    render();
+    loadAssistantMeta();
+    toast('已开始新对话');
+  }
+
+  function doAgentSetMode(mode) {
+    var a = state.assistant;
+    if (a.loading) return;
+    if (!agentModeAllowed(mode)) {
+      toast('当前模型只支持问答；去设置里换一个支持工具调用的模型', true);
+      return;
+    }
+    if (a.pending) { toast('请先确认或取消上面的操作'); return; }
+    if (a.mode === mode) return;
+    a.mode = mode;
+    render();
+  }
+
+  async function doAgentOpenConversation(id) {
+    var a = state.assistant;
+    if (!id || a.loading) return;
+    a.loading = true; a.showHistory = false; a.error = ''; a.errorKind = '';
+    a.delConfirm = ''; a.clearConfirm = false; a.stick = true;
+    render();
+    try {
+      var res = await api('/agent/conversation?id=' + encodeURIComponent(id));
+      var conv = (res && res.conversation) || {};
+      a.conversationId = conv.id || id;
+      a.mode = conv.mode || 'qa';
+      a.messages = (conv.messages || []).map(function (m) { return { role: m.role, content: m.content || '' }; });
+      if (!agentModeAllowed(a.mode)) a.mode = 'qa';
+      a.pending = null;
+    } catch (e) {
+      a.error = e.message || '历史对话加载失败';
+      a.errorKind = '';
+    }
+    a.loading = false;
+    render();
+  }
+
+  async function doAgentDeleteConversation(id, confirmed) {
+    var a = state.assistant;
+    if (!id || a.loading) return;
+    if (!confirmed) { a.delConfirm = id; a.clearConfirm = false; render(); return; }
+    a.delConfirm = '';
+    try {
+      await api('/agent/conversation/delete', { method: 'POST', body: { id: id } });
+      if (a.conversationId === id) {
+        a.conversationId = ''; a.messages = []; a.pending = null; a.mode = 'qa';
+      }
+      a.conversations = (a.conversations || []).filter(function (c) { return c.id !== id; });
+      toast('已删除这段对话');
+      render();
+      loadAssistantMeta();
+    } catch (e) {
+      toast(e.message || '删除失败', true);
+    }
+  }
+
+  async function doAgentClearConversations(confirmed) {
+    var a = state.assistant;
+    if (!confirmed) { a.clearConfirm = true; a.delConfirm = ''; render(); return; }
+    a.clearConfirm = false;
+    try {
+      await api('/agent/conversation/delete', { method: 'POST', body: { all: true } });
+      a.conversations = [];
+      a.conversationId = ''; a.messages = []; a.pending = null; a.mode = 'qa';
+      toast('已清空历史对话');
+      render();
+      loadAssistantMeta();
+    } catch (e) {
+      toast(e.message || '清空失败', true);
+    }
+  }
+
   async function loadTab(tab) {
     if (tab === 'today') return loadToday();
     if (tab === 'inbox') return loadInbox(true);
@@ -378,6 +884,7 @@
     state.thinkLoading = false;
     state.summarizeLoading = false;
     render();
+    if (state.assistant && state.assistant.open) loadAssistantMeta();
   }
 
   function confirmAction(title, text, confirmLabel, onConfirm) {
@@ -901,6 +1408,7 @@
       } else {
         toast('模型设置已保存');
       }
+      if (state.assistant && state.assistant.open) loadAssistantMeta();
     } catch (e) {
       toast('保存失败：' + e.message, true);
     }
@@ -985,6 +1493,8 @@
     var prevSheetKey = state._renderedSheetKey;
     var oldSheet = document.querySelector('.sheet');
     var oldSheetScroll = oldSheet ? oldSheet.scrollTop : 0;
+    var oldAgentBody = document.querySelector('.assistant-body');
+    var oldAgentScroll = oldAgentBody ? oldAgentBody.scrollTop : null;
 
     var sub = document.getElementById('header-sub');
     if (sub) sub.textContent = headerSubtitle();
@@ -996,6 +1506,11 @@
     view.innerHTML = viewHtml();
     var sheetKey = state.sheet ? sheetKeyOf(state.sheet) : '';
     sheetRoot.innerHTML = state.sheet ? sheetHtml() : '';
+    var agentRoot = document.getElementById('assistant-root');
+    if (agentRoot) {
+      agentRoot.className = 'assistant-root' + (state.assistant.open ? ' open' : '');
+      agentRoot.innerHTML = state.assistant.open ? assistantHtml() : '';
+    }
     state._renderedSheetKey = sheetKey;
     state._renderedTab = state.tab;
 
@@ -1004,6 +1519,17 @@
 
     var newSheet = document.querySelector('.sheet');
     if (newSheet && sheetKey && sheetKey === prevSheetKey) newSheet.scrollTop = oldSheetScroll;
+    if (state.assistant.open) {
+      var newAgentBody = document.querySelector('.assistant-body');
+      if (newAgentBody) {
+        if (state.assistant.stick) {
+          newAgentBody.scrollTop = newAgentBody.scrollHeight;
+          state.assistant.stick = false;
+        } else if (oldAgentScroll != null) {
+          newAgentBody.scrollTop = oldAgentScroll;
+        }
+      }
+    }
     if (prevTab === state.tab) window.scrollTo(0, scrollY);
     else window.scrollTo(0, 0);
 
@@ -1179,7 +1705,7 @@
 
   function askCardHtml() {
     var a = state.ask;
-    var html = '<div class="card"><div class="card-head"><div><h3 class="card-title">问今天</h3><p class="card-sub">基于今天的日报和记录回答，只引用已有的内容</p></div></div>';
+    var html = '<div class="card"><div class="card-head"><div><h3 class="card-title">问今天</h3><p class="card-sub">基于今天的日报和记录回答，只引用已有的内容</p></div><button class="btn small soft" data-act="open-assistant">AI 助手</button></div>';
     html += '<div class="row" style="gap:8px"><input id="ask-question" type="text" placeholder="例如：今天我主要在学什么？" value="' + esc(a.question) + '">' +
       '<button class="btn primary" data-act="ask-submit" ' + (a.loading ? 'disabled' : '') + '>' + (a.loading ? '…' : '问') + '</button></div>';
     if (a.error) {
@@ -1547,8 +2073,11 @@
     var test = state.modelTest;
     var testHtml = '';
     if (test) {
+      var capLine = '';
+      if (test.ok && test.toolsSupported === true) capLine = '<br>支持 AI 助手操作（可以帮你查、帮你改，改前会确认）。';
+      else if (test.ok && test.toolsSupported === false) capLine = '<br>仅支持问答：可以聊天和查资料，不能帮你改待办、学习计划或操作 App。';
       testHtml = '<div class="notice ' + (test.loading ? 'info' : test.ok ? 'good' : 'danger') + '"><div class="grow">' +
-        (test.loading ? '正在测试连接…' : test.ok ? '连接正常：' + esc(test.reply || '') : '连接失败：' + esc(test.error || '')) + '</div></div>';
+        (test.loading ? '正在测试连接…' : test.ok ? '连接正常：' + esc(test.reply || '') + capLine : '连接失败：' + esc(test.error || '')) + '</div></div>';
     }
     var tempDisplay = (m.temperature === null || m.temperature === undefined || m.temperature === '') ? 0.3 : m.temperature;
     var keyHint = isStandalone()
@@ -2061,6 +2590,32 @@
     if (act === 'sheet-backdrop' && e.target !== el) return;
     if (act === 'tab') { switchTab(el.dataset.tab); return; }
     if (act === 'sheet-backdrop' || act === 'close-sheet' || act === 'plan-discard' || act === 'confirm-cancel') { closeSheet(); return; }
+    if (act === 'open-assistant') { openAssistant(); return; }
+    if (act === 'agent-close') { closeAssistant(); return; }
+    if (act === 'agent-history') {
+      state.assistant.showHistory = !state.assistant.showHistory;
+      state.assistant.delConfirm = '';
+      state.assistant.clearConfirm = false;
+      render();
+      if (state.assistant.showHistory) loadAssistantMeta();
+      return;
+    }
+    if (act === 'agent-new') { doAgentNew(); return; }
+    if (act === 'agent-mode') { doAgentSetMode(el.dataset.mode); return; }
+    if (act === 'agent-example') { doAgentSend(el.dataset.text || ''); return; }
+    if (act === 'agent-send') { doAgentSend(); return; }
+    if (act === 'agent-stop') { doAgentStop(); return; }
+    if (act === 'agent-confirm') { doAgentConfirm(true); return; }
+    if (act === 'agent-deny') { doAgentConfirm(false); return; }
+    if (act === 'agent-retry') { doAgentSend(state.assistant.lastUserMessage || '', true); return; }
+    if (act === 'agent-open-settings') { agentOpenSettings(); return; }
+    if (act === 'agent-open-conv') { doAgentOpenConversation(el.dataset.id); return; }
+    if (act === 'agent-del-conv') { doAgentDeleteConversation(el.dataset.id, false); return; }
+    if (act === 'agent-del-confirm') { doAgentDeleteConversation(el.dataset.id, true); return; }
+    if (act === 'agent-del-cancel') { state.assistant.delConfirm = ''; render(); return; }
+    if (act === 'agent-clear-ask') { state.assistant.clearConfirm = true; state.assistant.delConfirm = ''; render(); return; }
+    if (act === 'agent-clear-cancel') { state.assistant.clearConfirm = false; render(); return; }
+    if (act === 'agent-clear-confirm') { doAgentClearConversations(true); return; }
     if (act === 'open-add') { openSheet({ type: 'add' }); return; }
     if (act === 'open-settings') { state.modelTest = null; openSheet({ type: 'settings' }); loadModel(); return; }
     if (act === 'refresh-today') { loadToday(); return; }
@@ -2233,6 +2788,16 @@
     if (id === 'inbox-search') onSearchInput(e.target.value);
     else if (id === 'think-text') state.thinkText = e.target.value;
     else if (id === 'ask-question') state.ask.question = e.target.value;
+    else if (id === 'agent-input') state.assistant.input = e.target.value;
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (!e || e.key !== 'Enter') return;
+    var t = e.target;
+    if (!t || t.id !== 'agent-input') return;
+    if (e.shiftKey) return;
+    e.preventDefault();
+    doAgentSend();
   });
 
   var chipScrollEl = null;
@@ -2243,6 +2808,16 @@
 
   // ------------------------------------------------------------ lifecycle
   window.handleBack = function () {
+    if (state.sheet) { closeSheet(); return true; }
+    if (state.assistant.open) {
+      if (state.assistant.showHistory) {
+        state.assistant.showHistory = false;
+        render();
+        return true;
+      }
+      closeAssistant();
+      return true;
+    }
     var result = Logic.backAction ? Logic.backAction({ sheetOpen: !!state.sheet, tab: state.tab }) : 'exit';
     if (result === 'close-sheet') { closeSheet(); return true; }
     if (result === 'switch-today') { switchTab('today'); return true; }

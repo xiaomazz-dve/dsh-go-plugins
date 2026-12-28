@@ -1,16 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" role="img" aria-label="今日大脑 自适应图标单色层（Android 13 主题图标）">
-  <!-- 单色层：只用单一颜色（黑），系统按主题着色；保持与前景层同一图形与安全区 -->
-  <g transform="translate(54,54) scale(0.17) translate(-270,-268)" fill="#000000">
-    <g fill="none" stroke="#000000" stroke-width="24" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M256 140 C202 136 152 156 138 200 C122 248 128 296 152 330 C168 352 170 378 156 402 C142 424 156 442 186 442 C216 442 238 428 246 404 C250 392 252 388 256 388"/>
-      <path d="M256 140 C310 136 360 156 374 200 C390 248 384 296 360 330 C344 352 342 378 356 402 C370 424 356 442 326 442 C296 442 274 428 266 404 C262 392 260 388 256 388"/>
-      <path d="M256 168 C250 236 250 284 256 352"/>
+  <!-- 单色层：只用单一颜色（黑），系统按主题着色；与前景层同一图形与安全区 -->
+  <g transform="translate(54,54) scale(0.155) translate(-256,-256)" fill="#000000">
+    <g fill="none" stroke="#000000" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="256" cy="256" r="186" stroke-width="16"/>
+      <path stroke-width="14" d="M256 126 C216 122 178 136 158 164 C142 188 140 214 148 238 C152 246 158 250 166 252"/>
+      <path stroke-width="14" d="M256 126 C296 122 334 136 354 164 C370 188 372 214 364 238 C360 246 354 250 346 252"/>
+      <path stroke-width="12" d="M256 126 L256 366"/>
+      <path stroke-width="12" d="M184 162 C170 172 166 186 170 198"/>
+      <path stroke-width="12" d="M168 210 C156 220 156 234 164 244"/>
+      <path stroke-width="12" d="M328 162 C342 172 346 186 342 198"/>
+      <path stroke-width="12" d="M344 210 C356 220 356 234 348 244"/>
+      <path stroke-width="14" d="M256 264 C212 270 176 288 156 316 C146 330 148 344 160 350 C204 362 232 364 256 366"/>
+      <path stroke-width="14" d="M256 264 C300 270 336 288 356 316 C366 330 364 344 352 350 C308 362 280 364 256 366"/>
+      <path stroke-width="10" d="M186 322 L220 326"/>
+      <path stroke-width="10" d="M182 340 L216 344"/>
+      <path stroke-width="10" d="M326 322 L292 326"/>
+      <path stroke-width="10" d="M330 340 L296 344"/>
     </g>
-    <path d="M392 94 L398 114 L418 120 L398 126 L392 146 L386 126 L366 120 L386 114 Z"/>
-    <circle cx="140" cy="196" r="18"/>
-    <circle cx="372" cy="196" r="18"/>
-    <circle cx="158" cy="330" r="16"/>
-    <circle cx="354" cy="330" r="16"/>
-    <circle cx="256" cy="388" r="16"/>
   </g>
 </svg>
