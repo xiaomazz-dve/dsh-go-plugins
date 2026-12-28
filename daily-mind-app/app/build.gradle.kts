@@ -69,6 +69,14 @@ tasks.register("syncBackend") {
     }
 }
 
+// syncBackend 生成 src/main/python 与 src/main/assets/app，让消费这些输出的任务显式依赖它，
+// 避免 Gradle 8 的 implicit dependency 校验报错。
+tasks.matching {
+    it.name.startsWith("merge") &&
+        (it.name.contains("PythonSources") || it.name.contains("Assets"))
+}.configureEach {
+    dependsOn("syncBackend")
+}
 tasks.named("preBuild") {
     dependsOn("syncBackend")
 }
