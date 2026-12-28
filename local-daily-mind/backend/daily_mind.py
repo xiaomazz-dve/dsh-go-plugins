@@ -25,8 +25,10 @@ import urllib.request
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import backup as backup_mod
@@ -413,7 +415,7 @@ def normalize_item(item: dict, cfg: dict) -> dict:
     captured = iso(now_local(cfg))
     created = str(item.get("createdAt") or captured)
     uid = str(item.get("id") or make_id(source, item.get("url") or "", text or title))
-    text_limit = 20000 if kind == "conversation" else 8000
+    text_limit = 20000 if kind in {"conversation", "link"} else 8000
     return {
         "id": uid,
         "source": source,
@@ -1271,6 +1273,251 @@ def test_model_config(cfg: dict) -> dict:
         return {"ok": False, "reply": "", "error": str(exc)[:500]}
 
 
+# ------------------------------------------------------------------ 链接 / 网页抓取
+LINK_TIMEOUT = 20
+LINK_MAX_BYTES = 2 * 1024 * 1024
+LINK_MAX_TEXT = 20000
+LINK_MIN_TEXT = 20
+LINK_USER_AGENT = (
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+)
+
+
+class _LinkTextExtractor(HTMLParser):
+    """从 HTML 提取标题、meta 描述与正文文本；脚本/样式等非正文内容跳过。"""
+
+    SKIP_TAGS = {"script", "style", "noscript", "svg", "template"}
+    BLOCK_TAGS = {
+        "p", "div", "section", "article", "main", "header", "footer", "aside",
+        "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote",
+        "pre", "table", "tr", "td", "th", "hr", "br",
+    }
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.title_parts: list[str] = []
+        self.og_title = ""
+        self.description = ""
+        self.og_description = ""
+        self.parts: list[str] = []
+        self._skip: list[str] = []
+        self._in_title = False
+
+    def handle_starttag(self, tag, attrs):
+        t = str(tag or "").lower()
+        if t in self.SKIP_TAGS:
+            self._skip.append(t)
+            return
+        if self._skip:
+            return
+        if t == "meta":
+            data = {str(k or "").lower(): str(v or "") for k, v in attrs}
+            content = data.get("content", "").strip()
+            if content:
+                name = data.get("name", "").strip().lower()
+                prop = data.get("property", "").strip().lower()
+                if name == "description" and not self.description:
+                    self.description = content
+                if prop == "og:description" and not self.og_description:
+                    self.og_description = content
+                if prop == "og:title" and not self.og_title:
+                    self.og_title = content
+            return
+        if t == "title":
+            self._in_title = True
+            return
+        if t in self.BLOCK_TAGS:
+            self.parts.append("\n")
+
+    def handle_startendtag(self, tag, attrs):
+        t = str(tag or "").lower()
+        if t in self.SKIP_TAGS:
+            return
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        t = str(tag or "").lower()
+        if self._skip:
+            if t == self._skip[-1]:
+                self._skip.pop()
+            return
+        if t == "title":
+            self._in_title = False
+            return
+        if t in self.BLOCK_TAGS:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if self._skip:
+            return
+        if self._in_title:
+            self.title_parts.append(data)
+            return
+        self.parts.append(data)
+
+
+def _normalize_link_text(text, limit: int = LINK_MAX_TEXT) -> str:
+    s = str(text or "")
+    s = s.replace("\xa0", " ").replace("\r\n", "\n").replace("\r", "\n")
+    s = re.sub(r"[ \t\f\v]+", " ", s)
+    lines = [line.strip() for line in s.split("\n")]
+    lines = [line for line in lines if line]
+    s = "\n".join(lines)
+    if limit and len(s) > limit:
+        s = s[:limit]
+    return s.strip()
+
+
+def _decode_link_body(raw: bytes, content_type: str) -> str:
+    """按 header / meta charset 解码；找不到或未知编码时按 utf-8 replace 兜底。"""
+    charset = ""
+    m = re.search(r"charset\s*=\s*[\"']?([A-Za-z0-9_\-]+)", content_type or "", re.I)
+    if m:
+        charset = m.group(1)
+    if not charset:
+        head = raw[:4096].decode("ascii", "ignore")
+        m2 = re.search(r"<meta[^>]+charset\s*=\s*[\"']?\s*([A-Za-z0-9_\-]+)", head, re.I)
+        if m2:
+            charset = m2.group(1)
+    if charset:
+        try:
+            return raw.decode(charset, "replace")
+        except LookupError:
+            pass
+    return raw.decode("utf-8", "replace")
+
+
+def fetch_link(url: str) -> dict:
+    """只读取解析一个链接（不改数据）：返回 {ok,url,title,text,site,error}。"""
+    raw_url = str(url or "").strip()
+    result = {"ok": False, "url": raw_url, "title": "", "text": "", "site": "", "error": ""}
+    if not raw_url:
+        result["error"] = "先粘贴一个网页链接"
+        return result
+    try:
+        parsed = urlparse(raw_url)
+        site = (parsed.hostname or parsed.netloc or "").strip()
+        scheme = parsed.scheme.lower()
+    except ValueError:
+        result["error"] = "这个网址格式不对，请检查后再试"
+        return result
+    result["site"] = site
+    if scheme not in {"http", "https"} or not site:
+        result["error"] = "只支持 http:// 或 https:// 开头的网页链接"
+        return result
+    req = urllib.request.Request(
+        raw_url,
+        headers={
+            "User-Agent": LINK_USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.6",
+            "Accept-Encoding": "identity",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=LINK_TIMEOUT) as resp:
+            try:
+                raw = resp.read(LINK_MAX_BYTES + 1)
+            except TypeError:
+                raw = resp.read()
+            headers = getattr(resp, "headers", None)
+            content_type = ""
+            if headers is not None:
+                try:
+                    content_type = str(headers.get("Content-Type") or headers.get("content-type") or "")
+                except Exception:  # noqa: BLE001
+                    content_type = ""
+            final_url = raw_url
+            try:
+                got = resp.geturl()
+                if got:
+                    final_url = str(got)
+            except Exception:  # noqa: BLE001
+                pass
+    except urllib.error.HTTPError as exc:
+        code = int(getattr(exc, "code", 0) or 0)
+        if code in (401, 403):
+            result["error"] = "这个链接需要登录或拒绝访问，抓不到正文；可以直接把文字贴进来"
+        elif code == 404:
+            result["error"] = "这个链接打不开（404），请检查网址后再试"
+        else:
+            result["error"] = f"网页返回错误 {code}，抓不到正文；可以直接把文字贴进来"
+        return result
+    except urllib.error.URLError as exc:
+        reason = getattr(exc, "reason", "")
+        if isinstance(reason, TimeoutError) or "timed out" in str(reason).lower():
+            result["error"] = "打开网页超时了，请稍后再试，或直接把文字贴进来"
+        else:
+            result["error"] = "现在没网，或打不开这个链接；请检查网络或网址后再试"
+        return result
+    except TimeoutError:
+        result["error"] = "打开网页超时了，请稍后再试，或直接把文字贴进来"
+        return result
+    except Exception:  # noqa: BLE001
+        result["error"] = "抓不到这个链接的内容，可以直接把文字贴进来"
+        return result
+    if isinstance(raw, str):
+        raw = raw.encode("utf-8", "replace")
+    if len(raw) > LINK_MAX_BYTES:
+        raw = raw[:LINK_MAX_BYTES]
+    if not raw:
+        result["error"] = "这个链接没有返回内容，可以直接把文字贴进来"
+        return result
+    try:
+        final_parsed = urlparse(final_url)
+        final_site = (final_parsed.hostname or final_parsed.netloc or site).strip()
+    except ValueError:
+        final_site = site
+    result["url"] = final_url
+    result["site"] = final_site
+    ctype = content_type.lower()
+    is_html = (not ctype) or ("html" in ctype) or ("xhtml" in ctype)
+    is_text = (not is_html) and (
+        ctype.startswith("text/")
+        or "json" in ctype
+        or "xml" in ctype
+        or "javascript" in ctype
+    )
+    if ctype and not is_html and not is_text:
+        result["error"] = "这个链接不是网页或纯文本（可能是文件、图片或视频），可以直接把文字贴进来"
+        return result
+    decoded = _decode_link_body(raw, content_type)
+    if not is_html:
+        text = _normalize_link_text(decoded)
+        if len(text) < LINK_MIN_TEXT:
+            result["error"] = "这个链接抓不到正文（可能是视频或需要登录），可以直接把文字贴进来"
+            return result
+        result["title"] = text.splitlines()[0][:80] if text else ""
+        result["text"] = text[:LINK_MAX_TEXT]
+        result["ok"] = True
+        return result
+    parser = _LinkTextExtractor()
+    try:
+        parser.feed(decoded)
+        parser.close()
+    except Exception:  # noqa: BLE001
+        pass
+    body = _normalize_link_text("".join(parser.parts))
+    if len(body) < LINK_MIN_TEXT:
+        result["error"] = "这个链接抓不到正文（可能是视频或需要登录），可以直接把文字贴进来"
+        return result
+    title = _normalize_link_text("".join(parser.title_parts), 200)
+    if not title:
+        title = _normalize_link_text(parser.og_title, 200)
+    description = _normalize_link_text(parser.og_description or parser.description, 500)
+    text = body
+    if description and description not in body:
+        text = _normalize_link_text(description + "\n" + body)
+    if not title:
+        title = text.splitlines()[0][:80] if text else (result["site"] or result["url"])
+    result["title"] = title
+    result["text"] = text[:LINK_MAX_TEXT]
+    result["ok"] = True
+    return result
+
+
 def list_model_options(cfg: dict, payload: dict | None = None) -> dict:
     """向模型服务商（OpenAI 兼容 GET /models）获取可用模型列表；失败也不抛异常。"""
     payload = payload or {}
@@ -2095,6 +2342,7 @@ def source_name(source) -> str:
         "grok": "Grok",
         "manual": "手动记录",
         "share": "系统分享",
+        "link": "链接导入",
         "douyin": "抖音（历史）",
         "unknown": "未知来源",
     }
@@ -3136,7 +3384,7 @@ def update_item_inbox(cfg: dict, item_id: str, payload: dict) -> dict:
                 item["title"] = title[:200]
             if "text" in payload:
                 text = str(payload.get("text") or "").strip()
-                limit = 20000 if item.get("kind") == "conversation" else 8000
+                limit = 20000 if item.get("kind") in {"conversation", "link"} else 8000
                 item["text"] = text[:limit]
             meta = item.get("meta")
             if not isinstance(meta, dict):
@@ -3253,6 +3501,62 @@ def summarize_item(cfg: dict, item_id: str, force: bool = False) -> dict:
             "summary": reply,
         }
     return {"ok": True, "itemId": str(item_id), "summary": reply}
+
+
+def import_link(cfg: dict, url: str, summarize: bool = True) -> dict:
+    """抓取链接并保存为收件箱记录（source=link）；summarize 为真时用用户自己的模型总结。"""
+    raw_url = str(url or "").strip()
+    fetched = fetch_link(raw_url)
+    if not fetched.get("ok"):
+        return {
+            "ok": False,
+            "item": None,
+            "summary": "",
+            "error": str(fetched.get("error") or "这个链接抓不到正文（可能是视频或需要登录），可以直接把文字贴进来"),
+            "errorKind": "fetch",
+        }
+    text = str(fetched.get("text") or "").strip()
+    site = str(fetched.get("site") or "").strip()
+    title = str(fetched.get("title") or "").strip() or site or "网页链接"
+    link_url = str(fetched.get("url") or raw_url).strip()
+    item = normalize_item(
+        {
+            "id": make_id("link", link_url),
+            "source": "link",
+            "kind": "link",
+            "title": title,
+            "text": text,
+            "url": link_url,
+            "meta": {"site": site, "fetchedAt": iso(now_local(cfg))},
+        },
+        cfg,
+    )
+    append_items([item], cfg)
+    stored = find_item(item["id"]) or item
+    result = {"ok": True, "item": stored, "summary": "", "error": "", "errorKind": ""}
+    if not summarize:
+        return result
+    gate = personalize.ai_gate(cfg)
+    if gate:
+        result["error"] = str(gate.get("error") or "还没确认 AI 数据使用，记录已保存，未总结")
+        result["errorKind"] = str(gate.get("errorKind") or "consent-required")
+        return result
+    try:
+        summary = summarize_item(cfg, item["id"], force=True)
+    except Exception as exc:  # noqa: BLE001
+        friendly = friendly_model_error(exc)
+        result["error"] = str(friendly.get("error") or "总结没成功")
+        result["errorKind"] = str(friendly.get("errorKind") or "unknown")
+        return result
+    if summary.get("ok"):
+        result["summary"] = str(summary.get("summary") or "")
+        stored2 = find_item(item["id"])
+        if stored2:
+            result["item"] = stored2
+    else:
+        result["error"] = str(summary.get("error") or "总结没成功")
+        result["errorKind"] = str(summary.get("errorKind") or "unknown")
+    return result
 
 
 def summarize_new_conversations(cfg: dict, cap: int = 3) -> dict:
@@ -3859,6 +4163,16 @@ class Handler(BaseHTTPRequestHandler):
                 items = body.get("items")
                 result = import_commit(items if isinstance(items, list) else [], cfg)
                 self._json(200, result)
+            elif url.path == "/link/fetch":
+                self._json(200, fetch_link(str(body.get("url") or "")))
+            elif url.path == "/link/import":
+                summarize = body.get("summarize")
+                if isinstance(summarize, str):
+                    summarize = summarize.strip().lower() in {"1", "true", "yes", "on"}
+                self._json(
+                    200,
+                    import_link(cfg, str(body.get("url") or ""), summarize=bool(summarize)),
+                )
             elif url.path == "/weekly":
                 days = int(body.get("days", 7))
                 with run_guard():

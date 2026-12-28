@@ -442,5 +442,152 @@ class AppBackendTest(unittest.TestCase):
         self.assertEqual(result["skipped"], "model-missing")
 
 
+    def test_fetch_link_html_text_and_errors(self) -> None:
+        class _Resp:
+            def __init__(self, body, content_type="text/html; charset=utf-8", url=""):
+                self._body = body if isinstance(body, bytes) else body.encode("utf-8")
+                self.headers = {"Content-Type": content_type}
+                self._url = url
+
+            def read(self, size=-1):
+                if size is None or size < 0:
+                    return self._body
+                return self._body[:size]
+
+            def geturl(self):
+                return self._url
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        html = (
+            "<!doctype html><html><head><meta charset='utf-8'><title>示例文章标题</title>"
+            "<meta name='description' content='页面描述文字'>"
+            "<meta property='og:description' content='og 描述文字'>"
+            "<script>var scriptSecret = 1;</script><style>.x { color: red; }</style></head>"
+            "<body><h1>大标题</h1><p>这是网页的正文第一段，包含足够的文字。</p>"
+            "<p>这是第二段，用来测试正文提取和空白压缩效果。</p>"
+            "<noscript>无脚本提示</noscript><svg><text>svg 里的字</text></svg></body></html>"
+        )
+        calls = []
+
+        def fake_urlopen(req, timeout=0):
+            calls.append((req, timeout))
+            return _Resp(html, url="https://example.com/article")
+
+        with mock.patch.object(self.dm.urllib.request, "urlopen", side_effect=fake_urlopen):
+            res = self.dm.fetch_link(" https://example.com/article ")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["title"], "示例文章标题")
+        self.assertEqual(res["url"], "https://example.com/article")
+        self.assertEqual(res["site"], "example.com")
+        self.assertIn("这是网页的正文第一段", res["text"])
+        self.assertIn("这是第二段", res["text"])
+        self.assertIn("og 描述文字", res["text"])
+        self.assertNotIn("scriptSecret", res["text"])
+        self.assertNotIn("color: red", res["text"])
+        self.assertNotIn("无脚本提示", res["text"])
+        self.assertNotIn("svg 里的字", res["text"])
+        req, timeout = calls[0]
+        self.assertEqual(timeout, 20)
+        self.assertIn("Mozilla", req.get_header("User-agent") or "")
+
+        # 非 HTML（text/plain）直接用文本
+        plain = "这是一段纯文本的网页正文内容，用来测试纯文本抓取。\n第二行内容。"
+        with mock.patch.object(
+            self.dm.urllib.request,
+            "urlopen",
+            side_effect=lambda *a, **k: _Resp(plain, content_type="text/plain; charset=utf-8"),
+        ):
+            text_res = self.dm.fetch_link("https://example.com/plain.txt")
+        self.assertTrue(text_res["ok"])
+        self.assertIn("纯文本的网页正文内容", text_res["text"])
+        self.assertIn("第二行内容", text_res["text"])
+        self.assertEqual(text_res["title"], "这是一段纯文本的网页正文内容，用来测试纯文本抓取。")
+
+        # 非 http/https：不联网，直接拒绝；空地址也直接提示
+        with mock.patch.object(self.dm.urllib.request, "urlopen", side_effect=AssertionError("不应联网")):
+            bad = self.dm.fetch_link("ftp://example.com/file")
+            empty = self.dm.fetch_link("")
+        self.assertFalse(bad["ok"])
+        self.assertIn("只支持", bad["error"])
+        self.assertFalse(empty["ok"])
+        self.assertIn("粘贴", empty["error"])
+
+        # 抓不到正文（只有标题和脚本）
+        empty_html = "<html><head><title>只有标题</title></head><body><script>var a=1;</script></body></html>"
+        with mock.patch.object(self.dm.urllib.request, "urlopen", return_value=_Resp(empty_html)):
+            no_body = self.dm.fetch_link("https://example.com/empty")
+        self.assertFalse(no_body["ok"])
+        self.assertEqual(no_body["error"], "这个链接抓不到正文（可能是视频或需要登录），可以直接把文字贴进来")
+
+    def test_link_import_saves_item_and_attaches_summary(self) -> None:
+        text = "这是一篇网页的正文内容，包含足够多的文字，方便后续用模型做总结。" * 2
+        fetched = {
+            "ok": True,
+            "url": "https://example.com/a",
+            "title": "示例文章",
+            "text": text,
+            "site": "example.com",
+            "error": "",
+        }
+        with mock.patch.object(self.dm, "fetch_link", return_value=dict(fetched)):
+            with mock.patch.object(self.dm, "llm_chat", return_value="**重点**：这是一段总结"):
+                res = self.dm.import_link(self.cfg, "https://example.com/a", summarize=True)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["summary"], "**重点**：这是一段总结")
+        item = res["item"]
+        self.assertEqual(item["source"], "link")
+        self.assertEqual(item["kind"], "link")
+        self.assertEqual(item["title"], "示例文章")
+        self.assertEqual(item["url"], "https://example.com/a")
+        self.assertEqual(item["meta"]["site"], "example.com")
+        stored = self.dm.find_item(item["id"])
+        self.assertIsNotNone(stored)
+        self.assertEqual(stored["meta"]["aiSummary"]["text"], "**重点**：这是一段总结")
+        self.assertIn("网页的正文内容", stored["text"])
+        self.assertEqual(self.dm.source_name("link"), "链接导入")
+
+        # summarize=False 时不再调用模型（同一链接已存在，不会丢失已保存记录）
+        with mock.patch.object(self.dm, "fetch_link", return_value=dict(fetched)):
+            with mock.patch.object(self.dm, "llm_chat", side_effect=AssertionError("不应调用模型")):
+                saved_only = self.dm.import_link(self.cfg, "https://example.com/a", summarize=False)
+        self.assertTrue(saved_only["ok"])
+        self.assertEqual(saved_only["summary"], "")
+        self.assertEqual(saved_only["item"]["source"], "link")
+
+        # 抓取失败：给中文错误，不写数据
+        before = len(self.dm.load_inbox())
+        with mock.patch.object(
+            self.dm,
+            "fetch_link",
+            return_value={
+                "ok": False,
+                "url": "https://bad.example.com/x",
+                "title": "",
+                "text": "",
+                "site": "bad.example.com",
+                "error": "这个链接抓不到正文（可能是视频或需要登录），可以直接把文字贴进来",
+            },
+        ):
+            failed = self.dm.import_link(self.cfg, "https://bad.example.com/x", summarize=True)
+        self.assertFalse(failed["ok"])
+        self.assertIn("抓不到正文", failed["error"])
+        self.assertEqual(len(self.dm.load_inbox()), before)
+
+        # AI 关闭时：记录仍保存，但不调用模型，返回原因
+        cfg_off = json.loads(json.dumps(self.cfg))
+        cfg_off["privacy"] = {"aiEnabled": False, "aiConsent": True, "aiAccess": {}}
+        with mock.patch.object(self.dm, "fetch_link", return_value=dict(fetched, url="https://example.com/off")):
+            with mock.patch.object(self.dm, "llm_chat", side_effect=AssertionError("AI 关闭不应调用模型")):
+                gated = self.dm.import_link(cfg_off, "https://example.com/off", summarize=True)
+        self.assertTrue(gated["ok"])
+        self.assertIn("AI", gated["error"])
+        self.assertNotIn("aiSummary", self.dm.find_item(gated["item"]["id"])["meta"])
+
+
 if __name__ == "__main__":
     unittest.main()

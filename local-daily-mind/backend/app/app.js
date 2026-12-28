@@ -11,6 +11,7 @@
     grok: 'Grok',
     manual: '手动记录',
     share: '系统分享',
+    link: '链接导入',
     douyin: '抖音（历史）',
     unknown: '未知来源'
   };
@@ -2805,7 +2806,9 @@
     return sheetHeader('记一条') +
       '<div class="field"><label>内容</label><textarea id="add-text" placeholder="想法、看到的一句话、想查的问题…"></textarea></div>' +
       '<div class="field"><label>标题（可选）</label><input id="add-title" type="text" placeholder="不填会自动取开头"></div>' +
-      '<div class="field"><label>链接（可选）</label><input id="add-url" type="text" placeholder="https://…" inputmode="url"></div>' +
+      '<div class="field"><label>链接（可选）</label><input id="add-url" type="text" placeholder="https://…" inputmode="url">' +
+      '<button type="button" class="btn small block mt-8" data-act="add-link-open">读取链接并用模型总结</button>' +
+      '<div class="hint">会先读取标题和正文给你预览，确认后才保存并总结；如果已经写了内容，请直接点下面的「存进收件箱」。</div></div>' +
       '<button class="btn primary block" data-act="add-save">存进收件箱</button>';
   }
 
@@ -3840,8 +3843,20 @@
   }
 
   // ------------------------------------------------------------ import wizard
+  function newLinkState() {
+    return { url: '', title: '', text: '', site: '', error: '', summary: '', summaryError: '', item: null };
+  }
+
+  function ensureLinkState(w) {
+    if (!w.link) w.link = newLinkState();
+    return w.link;
+  }
+
   function openImportWizard() {
-    state.sheet = { type: 'import', step: 'source', source: '', text: '', zip: '', items: [], result: null, loading: false, error: '', fileName: '' };
+    state.sheet = {
+      type: 'import', step: 'source', source: '', text: '', zip: '', items: [], result: null, loading: false, error: '', fileName: '',
+      link: newLinkState(), linkLoading: false, linkSaving: false
+    };
     render();
   }
 
@@ -3868,17 +3883,68 @@
   function importWizardHtml() {
     var w = state.sheet;
     var stepIndex = { source: 0, guide: 1, input: 2, preview: 3, result: 4 };
-    var titles = { source: '导入聊天记录', guide: '怎么导出', input: '选择文件', preview: '预览', result: '导入完成' };
+    var titles = {
+      source: '导入聊天记录', guide: '怎么导出', input: '选择文件', preview: '预览', result: '导入完成',
+      link: '导入链接 / 网页', linkpreview: '预览链接', linkresult: '已保存'
+    };
+    var isLink = w.step === 'link' || w.step === 'linkpreview' || w.step === 'linkresult';
     var idx = stepIndex[w.step] || 0;
-    var html = sheetHeader(titles[w.step] || '导入聊天记录',
-      '<div class="row" style="gap:6px;margin-bottom:10px">' + [0, 1, 2, 3, 4].map(function (i) {
+    var headerExtra = isLink
+      ? '<p class="tiny muted" style="margin:0 0 8px">读取网页正文，用你自己的模型总结；原文会保存在收件箱。</p>'
+      : '<div class="row" style="gap:6px;margin-bottom:10px">' + [0, 1, 2, 3, 4].map(function (i) {
         return '<span class="badge ' + (i <= idx ? 'accent' : '') + '">' + (i + 1) + '</span>';
-      }).join('') + '</div>');
+      }).join('') + '</div>';
+    var html = sheetHeader(titles[w.step] || '导入聊天记录', headerExtra);
+    if (w.step === 'link') {
+      var link = ensureLinkState(w);
+      html += '<p class="small muted">粘贴一个文章或网页链接（http / https），先读取标题和正文，确认后再保存；读取本身不会改动你的记录。</p>' +
+        '<div class="field"><label>网页链接</label><input id="link-url" type="text" value="' + esc(link.url || '') + '" placeholder="https://example.com/article" inputmode="url" autocomplete="off"></div>' +
+        (link.error ? '<div class="notice danger" role="alert"><div class="grow">' + esc(link.error) + '</div></div>' : '') +
+        '<button type="button" class="btn primary block mt-8" data-act="link-fetch"' + (w.linkLoading ? ' disabled' : '') + '>' + (w.linkLoading ? '正在读取网页…' : '读取链接') + '</button>' +
+        '<p class="tiny muted mt-4">只支持普通文章网页；视频页、需要登录或不让抓取的页面可能读不到，读不到时可以把文字贴进「记一条」。</p>' +
+        '<button type="button" class="btn ghost block mt-8" data-act="link-back">← 返回</button>';
+      return html;
+    }
+    if (w.step === 'linkpreview') {
+      var linkPreview = ensureLinkState(w);
+      var chars = linkPreview.text ? String(linkPreview.text).length : 0;
+      var previewText = Logic.linkSnippet ? Logic.linkSnippet(linkPreview.text || '', 1200) : String(linkPreview.text || '').slice(0, 1200);
+      html += '<div class="card"><div class="card-head"><div><h3 class="card-title">' + esc(linkPreview.title || '未命名网页') + '</h3>' +
+        '<p class="card-sub">' + esc(linkPreview.site || '') + ' · 正文约 ' + chars + ' 字</p></div></div>' +
+        '<p class="small muted link-url">' + esc(linkPreview.url || '') + '</p>' +
+        '<div class="link-preview-box">' + esc(previewText) + '</div></div>' +
+        (w.error ? '<div class="notice danger" role="alert"><div class="grow">' + esc(w.error) + '</div></div>' : '') +
+        '<div class="notice info"><div class="grow">保存时会重新抓取全文并存入收件箱；「保存并总结」会把网页正文发给你配置的模型，总结附在记录上，原文保留。</div></div>' +
+        '<button type="button" class="btn primary block mt-8" data-act="link-save" data-summarize="1" ' + (w.linkSaving ? 'disabled' : '') + '>' + (w.linkSaving ? '正在保存…' : '保存并总结') + '</button>' +
+        '<button type="button" class="btn block mt-8" data-act="link-save" data-summarize="0" ' + (w.linkSaving ? 'disabled' : '') + '>' + (w.linkSaving ? '请稍候…' : '只保存，不总结') + '</button>' +
+        '<button type="button" class="btn ghost block mt-8" data-act="link-back">← 换一个链接</button>';
+      return html;
+    }
+    if (w.step === 'linkresult') {
+      var linkDone = w.link || newLinkState();
+      var doneItem = linkDone.item || {};
+      var summary = String(linkDone.summary || '');
+      var summaryError = String(linkDone.summaryError || '');
+      html += '<div class="empty" style="padding:14px 4px 8px"><div class="empty-icon">' + (summary ? '✨' : '✅') + '</div>' +
+        '<div class="empty-title">' + (summary ? '已保存并总结' : '已保存到收件箱') + '</div>' +
+        '<div class="empty-text">' + (summary ? '总结已附在这条记录上，原文保留。' : (summaryError ? '记录已保存，但总结没成功。' : '之后也可以在记录里再点「总结这条记录」。')) + '</div></div>';
+      html += '<div class="card"><div class="card-head"><div><h3 class="card-title">' + esc(doneItem.title || linkDone.title || '网页记录') + '</h3>' +
+        '<p class="card-sub">链接导入' + (linkDone.site ? ' · ' + esc(linkDone.site) : '') + '</p></div></div>' +
+        (summary ? '<div class="ai-summary">' + md(summary) + '</div>' : '') +
+        (summaryError ? '<div class="notice warn mt-8"><div class="grow">总结没成功：' + esc(summaryError) + '。记录已保存，可以到收件箱里点「总结这条记录」再试。</div></div>' : '') +
+        (doneItem.id ? '<button type="button" class="btn small mt-8" data-act="link-open-item" data-id="' + esc(doneItem.id) + '">查看这条记录</button>' : '') +
+        '</div>' +
+        '<button type="button" class="btn primary block" data-act="link-again">再导入一个链接</button>' +
+        '<button type="button" class="btn ghost block mt-8" data-act="close-sheet">完成</button>';
+      return html;
+    }
     if (w.step === 'source') {
       html += '<p class="small muted">选要导入哪个 App 的聊天记录。</p>' +
         '<div class="row" style="gap:8px"><button class="btn primary grow" data-act="import-source" data-source="deepseek">DeepSeek</button>' +
         '<button class="btn primary grow" data-act="import-source" data-source="grok">Grok</button></div>' +
         '<p class="tiny muted mt-8">一次选一个。导出后在这里选文件，会自动区分新增和重复，重复的可以一键跳过。</p>' +
+        '<button type="button" class="btn block mt-8" data-act="import-link-start">链接 / 网页</button>' +
+        '<p class="tiny muted mt-4">或者粘贴一篇网页 / 文章链接，用自己的模型读取正文并总结。</p>' +
         '<button class="btn ghost block mt-8" data-act="close-sheet">取消</button>';
       return html;
     }
@@ -4013,6 +4079,93 @@
     render();
     loadToday();
     loadSources();
+  }
+
+  async function fetchLinkPreview() {
+    var w = state.sheet;
+    if (!w || w.type !== 'import' || w.linkLoading) return;
+    var link = ensureLinkState(w);
+    var input = document.getElementById('link-url');
+    var raw = input ? input.value : (link.url || '');
+    var normalized = Logic.normalizeLinkUrl ? Logic.normalizeLinkUrl(raw) : String(raw || '').trim();
+    link.url = normalized;
+    link.error = '';
+    if (!normalized) {
+      link.error = '先粘贴一个网页链接';
+      render();
+      return;
+    }
+    if (Logic.isHttpLink && !Logic.isHttpLink(normalized)) {
+      link.error = '只支持 http:// 或 https:// 开头的网页链接';
+      render();
+      return;
+    }
+    w.linkLoading = true;
+    render();
+    try {
+      var res = await api('/link/fetch', { method: 'POST', body: { url: normalized } });
+      if (state.sheet !== w) return;
+      w.linkLoading = false;
+      if (res && res.ok) {
+        w.link = {
+          url: res.url || normalized,
+          title: res.title || '',
+          text: res.text || '',
+          site: res.site || '',
+          error: '', summary: '', summaryError: '', item: null
+        };
+        w.error = '';
+        w.step = 'linkpreview';
+      } else {
+        ensureLinkState(w).error = (res && res.error) || '这个链接抓不到正文（可能是视频或需要登录），可以直接把文字贴进来';
+      }
+    } catch (e) {
+      if (state.sheet !== w) return;
+      w.linkLoading = false;
+      ensureLinkState(w).error = (e && e.message) ? e.message : '读取链接失败，请稍后再试';
+    }
+    render();
+  }
+
+  async function saveLinkImport(withSummary) {
+    var w = state.sheet;
+    if (!w || w.type !== 'import' || w.linkSaving) return;
+    var link = ensureLinkState(w);
+    if (!link.url) {
+      w.step = 'link';
+      link.error = '先粘贴并读取一个链接';
+      render();
+      return;
+    }
+    w.linkSaving = true;
+    w.error = '';
+    render();
+    try {
+      var res = await api('/link/import', { method: 'POST', body: { url: link.url, summarize: !!withSummary } });
+      if (state.sheet !== w) return;
+      w.linkSaving = false;
+      if (res && res.ok) {
+        w.link.item = res.item || null;
+        if (w.link.item && w.link.item.title) w.link.title = w.link.item.title;
+        w.link.summary = String(res.summary || '');
+        w.link.summaryError = String(res.error || '');
+        w.link.error = '';
+        w.error = '';
+        w.step = 'linkresult';
+        render();
+        loadToday();
+        if (state.tab === 'inbox') loadInbox(true);
+        else if (state.inbox && state.inbox.loaded) loadInbox(true);
+      } else {
+        w.error = (res && res.error) || '保存失败，请稍后再试';
+        render();
+      }
+    } catch (e) {
+      if (state.sheet !== w) return;
+      w.linkSaving = false;
+      w.error = (e && e.message) ? e.message : '保存失败，请稍后再试';
+      render();
+    }
   }
 
   function runImportAuto(sourceType) {
@@ -4327,6 +4480,19 @@
     }
     if (act === 'report-chip') { fetchReport(state.reportType, el.dataset.date); return; }
     if (act === 'report-gen' || act === 'gen-report-inline') { generateReport(); return; }
+    if (act === 'add-link-open') {
+      var addUrlEl = document.getElementById('add-url');
+      var addRaw = addUrlEl ? addUrlEl.value : '';
+      var addUrl = Logic.normalizeLinkUrl ? Logic.normalizeLinkUrl(addRaw) : String(addRaw || '').trim();
+      if (!addUrl) { toast('先在链接框里粘贴一个网页地址', true); return; }
+      state.sheet = {
+        type: 'import', step: 'link', source: '', text: '', zip: '', items: [], result: null, loading: false, error: '', fileName: '',
+        link: Object.assign(newLinkState(), { url: addUrl }), linkLoading: false, linkSaving: false
+      };
+      render();
+      fetchLinkPreview();
+      return;
+    }
     if (act === 'add-save') { submitManualAdd(); return; }
     if (act === 'ask-submit') { askToday(); return; }
     if (act === 'collect-one') { collectSource(el.dataset.id); return; }
@@ -4367,6 +4533,45 @@
       }
       return;
     }
+    if (act === 'import-link-start') {
+      if (state.sheet && state.sheet.type === 'import') {
+        state.sheet.link = newLinkState();
+        state.sheet.linkLoading = false;
+        state.sheet.linkSaving = false;
+        state.sheet.error = '';
+        state.sheet.step = 'link';
+        render();
+      }
+      return;
+    }
+    if (act === 'link-fetch') { fetchLinkPreview(); return; }
+    if (act === 'link-save') { saveLinkImport(el.dataset.summarize === '1'); return; }
+    if (act === 'link-back') {
+      if (state.sheet && state.sheet.type === 'import') {
+        if (state.sheet.step === 'linkpreview') {
+          state.sheet.step = 'link';
+          state.sheet.error = '';
+          if (state.sheet.link) state.sheet.link.error = '';
+        } else {
+          state.sheet.step = 'source';
+          state.sheet.error = '';
+        }
+        render();
+      }
+      return;
+    }
+    if (act === 'link-again') {
+      if (state.sheet && state.sheet.type === 'import') {
+        state.sheet.link = newLinkState();
+        state.sheet.linkLoading = false;
+        state.sheet.linkSaving = false;
+        state.sheet.error = '';
+        state.sheet.step = 'link';
+        render();
+      }
+      return;
+    }
+    if (act === 'link-open-item') { openItem(el.dataset.id || ''); return; }
     if (act === 'scroll-summary') {
       var summaryEl = document.getElementById('today-summary');
       if (summaryEl && typeof summaryEl.scrollIntoView === 'function') {

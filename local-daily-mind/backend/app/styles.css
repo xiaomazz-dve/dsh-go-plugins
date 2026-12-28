@@ -412,6 +412,14 @@ details[open] summary::before { content: "▾"; }
 
 /* 记录总结 */
 .ai-summary { background: #f7f2e6; border-radius: 12px; padding: 12px 13px; font-size: 14px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
+.link-preview-box {
+  background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  padding: 10px 12px; font-size: 13.5px; line-height: 1.65;
+  white-space: pre-wrap; word-break: break-word;
+  max-height: 280px; overflow-y: auto;
+}
+.link-url { word-break: break-all; margin: 0 0 8px; }
+[data-theme="dark"] .ai-summary { background: #222a3f; }
 
 /* 报告日期 */
 .date-controls { display: flex; align-items: center; gap: 6px; margin: 8px 0; flex-wrap: wrap; }

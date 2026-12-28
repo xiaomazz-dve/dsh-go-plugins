@@ -567,6 +567,29 @@
     return { x: sx, y: p.y, side: side };
   }
 
+  // ------------------------------------------------------------ 链接导入纯逻辑
+  // 用户只粘贴域名/路径时默认补 https://；其它情况原样返回，交给后端/校验处理。
+  function normalizeLinkUrl(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (!s) return '';
+    if (/^https?:\/\//i.test(s)) return s;
+    if (/^[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?::\d+)?(?:\/[^\s]*)?$/.test(s)) return 'https://' + s;
+    return s;
+  }
+
+  function isHttpLink(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    return /^https?:\/\/[^\s\/]+(?:\/[^\s]*)?$/i.test(s);
+  }
+
+  // 链接预览用的正文摘要：压缩空白并截断，超长加省略号。
+  function linkSnippet(text, limit) {
+    var s = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+    var n = Number(limit) > 0 ? Math.floor(Number(limit)) : 600;
+    if (s.length <= n) return s;
+    return s.slice(0, n) + '…';
+  }
+
   // 把 AI 回复里的轻量 Markdown 转成安全 HTML：先整体转义，再只转换少量安全标记。
   function mdLite(text) {
     var s = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
@@ -587,6 +610,9 @@
 
   return {
     mdLite: mdLite,
+    normalizeLinkUrl: normalizeLinkUrl,
+    isHttpLink: isHttpLink,
+    linkSnippet: linkSnippet,
     buildShareItem: buildShareItem,
     backAction: backAction,
     parseTemperature: parseTemperature,

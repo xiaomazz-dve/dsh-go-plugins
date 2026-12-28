@@ -450,6 +450,30 @@ test('悬浮球位置：解析、边界、clamp 与左右吸附', () => {
   assert.equal(b2.maxY, 664)
 })
 
+test('链接导入：网址补全/校验与正文摘要截取', () => {
+  assert.equal(Logic.normalizeLinkUrl('  https://example.com/a  '), 'https://example.com/a')
+  assert.equal(Logic.normalizeLinkUrl('http://example.com'), 'http://example.com')
+  assert.equal(Logic.normalizeLinkUrl('example.com/article'), 'https://example.com/article')
+  assert.equal(Logic.normalizeLinkUrl('sub.example.com'), 'https://sub.example.com')
+  assert.equal(Logic.normalizeLinkUrl(''), '')
+  assert.equal(Logic.normalizeLinkUrl(null), '')
+
+  assert.equal(Logic.isHttpLink('https://example.com/a'), true)
+  assert.equal(Logic.isHttpLink('http://example.com'), true)
+  assert.equal(Logic.isHttpLink('example.com/article'), false)
+  assert.equal(Logic.isHttpLink('ftp://example.com/a'), false)
+  assert.equal(Logic.isHttpLink('javascript:alert(1)'), false)
+  assert.equal(Logic.isHttpLink(''), false)
+
+  assert.equal(Logic.linkSnippet('  a\n\nb   c  ', 100), 'a b c')
+  assert.equal(Logic.linkSnippet('abcdef', 3), 'abc…')
+  assert.equal(Logic.linkSnippet('abcdef', 6), 'abcdef')
+  assert.equal(Logic.linkSnippet(null, 10), '')
+  const long = Logic.linkSnippet('x'.repeat(1200), 100)
+  assert.equal(long.length, 101)
+  assert.equal(long.slice(-1), '…')
+})
+
 test('AI 回复 Markdown 渲染（** 加粗等）', () => {
   assert.equal(Logic.mdLite('**你好**'), '<strong>你好</strong>')
   assert.equal(Logic.mdLite('第一行\n第二行'), '第一行<br>第二行')
