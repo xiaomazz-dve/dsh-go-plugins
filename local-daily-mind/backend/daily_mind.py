@@ -3731,10 +3731,13 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/agent/confirm":
                 import agent
 
+                approve = body.get("approve")
+                if isinstance(approve, str):
+                    approve = approve.strip().lower() in {"1", "true", "yes", "on"}
                 result = agent.confirm(
                     cfg,
                     str(body.get("pendingId") or ""),
-                    bool(body.get("approve")),
+                    bool(approve),
                 )
                 self._json(200, result)
             elif url.path == "/agent/cancel":
@@ -3753,10 +3756,13 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/agent/conversation/delete":
                 import agent
 
+                clear_all = body.get("all")
+                if isinstance(clear_all, str):
+                    clear_all = clear_all.strip().lower() in {"1", "true", "yes", "on"}
                 result = agent.delete_conversation(
                     cfg,
                     str(body.get("id") or ""),
-                    clear_all=bool(body.get("all")),
+                    clear_all=bool(clear_all),
                 )
                 self._json(200, result)
             else:

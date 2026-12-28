@@ -2795,6 +2795,7 @@
     if (!e || e.key !== 'Enter') return;
     var t = e.target;
     if (!t || t.id !== 'agent-input') return;
+    if (e.isComposing || e.keyCode === 229) return; // 中文输入法正在选字，不发送
     if (e.shiftKey) return;
     e.preventDefault();
     doAgentSend();

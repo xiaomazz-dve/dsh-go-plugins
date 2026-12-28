@@ -171,9 +171,14 @@
     var read = 0, write = 0, failed = 0, cancelled = 0;
     for (var i = 0; i < rows.length; i++) {
       var t = rows[i] || {};
-      if (t.level === 2) write++; else read++;
+      if (t.status === 'cancelled') {
+        cancelled++;
+      } else if (t.level === 2) {
+        write++;
+      } else {
+        read++;
+      }
       if (t.status === 'error') failed++;
-      if (t.status === 'cancelled') cancelled++;
     }
     var parts = [];
     if (read) parts.push('已查看 ' + read + ' 项信息');

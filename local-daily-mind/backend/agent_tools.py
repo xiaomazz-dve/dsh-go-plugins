@@ -571,6 +571,47 @@ def h_list_reports(cfg: dict, args: dict) -> dict:
     }
 
 
+def h_get_report(cfg: dict, args: dict) -> dict:
+    kind = str(args.get("type") or "weekly").strip().lower()
+    if kind not in {"weekly", "monthly"}:
+        raise ValueError("报告类型只能是 weekly（每周）或 monthly（每月）")
+    date = str(args.get("date") or "").strip()
+    date = _date_arg(cfg, args) if date else None
+    report_id = str(args.get("reportId") or "").strip()
+    if report_id and not re.match(r"^\d{4}-\d{2}-\d{2}-\d+d$", report_id):
+        raise ValueError("报告标识不对，请先用 list_reports 查看")
+    try:
+        days = int(args.get("days") or (30 if kind == "monthly" else 7))
+    except (TypeError, ValueError):
+        days = 30 if kind == "monthly" else 7
+    days = max(1, min(90, days))
+    data = dm.read_report(kind, date, report_id or None, days)
+    if not data:
+        return {"ok": True, "exists": False, "message": "还没有这份报告，可以先用 generate_weekly_report 生成。"}
+    themes = []
+    for theme in data.get("themes") if isinstance(data.get("themes"), list) else []:
+        if isinstance(theme, dict):
+            themes.append(
+                {
+                    "theme": str(theme.get("theme") or "")[:80],
+                    "summary": str(theme.get("summary") or "")[:300],
+                }
+            )
+    return {
+        "ok": True,
+        "exists": True,
+        "type": kind,
+        "days": data.get("days", days),
+        "summary": str(data.get("summary") or "")[:1200],
+        "themes": themes[:8],
+        "patterns": [str(x)[:200] for x in (data.get("patterns") or [])][:5],
+        "progress": [str(x)[:200] for x in (data.get("progress") or [])][:5],
+        "next": [str(x)[:200] for x in (data.get("next") or [])][:5],
+        "itemCount": data.get("itemCount", 0),
+        "error": redact_text(data.get("error") or "", 200),
+    }
+
+
 def h_generate_weekly_report(cfg: dict, args: dict) -> dict:
     kind = str(args.get("type") or "weekly").strip().lower()
     if kind not in {"weekly", "monthly"}:
@@ -1398,6 +1439,22 @@ TOOLS: list[dict] = [
         1,
         "查看报告列表",
         h_list_reports,
+    ),
+    _tool(
+        "get_report",
+        "读取已经生成的周报或月报（摘要、主题、反复出现、进展、下一步）。不传 date 时取最近一次对应日期的报告。",
+        _obj(
+            {
+                "type": _s("报告类型", enum=["weekly", "monthly"]),
+                "date": _s("结束日期 YYYY-MM-DD；不传就是今天", min_length=10, max_length=10),
+                "days": _i("报告覆盖天数，1-90；不传则周报 7 天、月报 30 天", minimum=1, maximum=90),
+                "reportId": _s("报告标识（list_reports 返回的 id），可不传", max_length=40),
+            },
+            ["type"],
+        ),
+        1,
+        "查看周报/月报",
+        h_get_report,
     ),
     _tool(
         "generate_weekly_report",

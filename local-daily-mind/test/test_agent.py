@@ -460,6 +460,37 @@ class AgentTest(unittest.TestCase):
         self.assertNotIn(API_KEY, dumped)
         self.assertTrue((self.dm.BASE_DIR / "agent_ops.db").exists())
 
+    def test_get_report_reads_weekly(self) -> None:
+        today = self.dm.now_local(self.cfg).strftime("%Y-%m-%d")
+        self.dm.WEEKLY_DIR.mkdir(parents=True, exist_ok=True)
+        (self.dm.WEEKLY_DIR / f"{today}-7d.json").write_text(
+            json.dumps(
+                {
+                    "days": 7,
+                    "summary": "周报总结",
+                    "themes": [{"theme": "主题一", "summary": "要点"}],
+                    "patterns": ["反复出现"],
+                    "progress": ["有进展"],
+                    "next": ["下一步"],
+                    "itemCount": 3,
+                    "error": "",
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        res = self.tools.call_handler(
+            self.cfg, self.tools.get_tool("get_report"), {"type": "weekly", "days": 7}
+        )
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(res["exists"])
+        self.assertEqual(res["summary"], "周报总结")
+        self.assertEqual(res["themes"][0]["theme"], "主题一")
+        missing = self.tools.call_handler(
+            self.cfg, self.tools.get_tool("get_report"), {"type": "monthly", "days": 30}
+        )
+        self.assertFalse(missing["exists"])
+
     def test_categories_update_and_validation(self) -> None:
         cat_tool = self.tools.get_tool("update_categories")
         res = self.tools.call_handler(
