@@ -1,5 +1,6 @@
 package com.xiaomazz.dailymind;
 
+import android.content.ContentResolver;
 import android.content.Context;
 import android.net.Uri;
 
@@ -135,7 +136,7 @@ public final class DataMigrator {
             DocumentFile root = DocumentFile.fromTreeUri(context, treeUri);
             if (root == null) throw new IllegalStateException("打不开选中的文件夹");
             int[] copied = {0};
-            copySafTree(root, staging, copied);
+            copySafTree(context.getContentResolver(), root, staging, copied);
 
             int inboxCount = countInbox(staging);
             List<String> relFiles = listRelativeFiles(staging);
@@ -174,18 +175,18 @@ public final class DataMigrator {
 
     // ---------------------------------------------------------------- helpers
 
-    private static void copySafTree(DocumentFile src, File dst, int[] copied) throws IOException {
+    private static void copySafTree(ContentResolver resolver, DocumentFile src, File dst, int[] copied) throws IOException {
         if (src.isDirectory()) {
             dst.mkdirs();
             DocumentFile[] children = src.listFiles();
             if (children != null) {
                 for (DocumentFile child : children) {
-                    copySafTree(child, new File(dst, child.getName() == null ? "f" : child.getName()), copied);
+                    copySafTree(resolver, child, new File(dst, child.getName() == null ? "f" : child.getName()), copied);
                 }
             }
         } else {
             dst.getParentFile().mkdirs();
-            try (InputStream in = openInputStream(src);
+            try (InputStream in = openInputStream(resolver, src);
                  OutputStream out = new FileOutputStream(dst)) {
                 if (in == null) return;
                 byte[] buf = new byte[64 * 1024];
@@ -196,11 +197,9 @@ public final class DataMigrator {
         }
     }
 
-    private static InputStream openInputStream(DocumentFile f) {
+    private static InputStream openInputStream(ContentResolver resolver, DocumentFile f) {
         try {
-            return f.getContext() != null
-                    ? f.getContext().getContentResolver().openInputStream(f.getUri())
-                    : null;
+            return resolver.openInputStream(f.getUri());
         } catch (Throwable t) {
             return null;
         }
