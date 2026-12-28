@@ -314,6 +314,7 @@ details[open] summary::before { content: "▾"; }
   animation: slide-up 0.22s ease;
   box-shadow: 0 -10px 40px rgba(15, 23, 42, 0.22);
 }
+.sheet.no-anim { animation: none; }
 .sheet-handle { width: 38px; height: 4px; border-radius: 999px; background: #d6d1c7; margin: 4px auto 12px; }
 .sheet-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
 .sheet-head h2 { margin: 0; font-size: 17px; line-height: 1.35; word-break: break-word; }

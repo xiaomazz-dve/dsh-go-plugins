@@ -330,7 +330,7 @@
         return { kind: 'ai-disabled', message: 'AI 助手已关闭。你仍然可以记录、查看和编辑本地内容；可在「设置」里重新打开。' };
       }
       if (pr.aiConsent === false) {
-        return { kind: 'consent-required', message: '使用 AI 前，请先在「设置 → 隐私与 AI」确认：记录内容会发给你配置的模型服务。' };
+        return { kind: 'consent-required', message: '使用 AI 前需要你先确认：今天的内容和你的问题会发给你配置的模型服务，不会上传整个数据库。点下面的按钮就能确认。' };
       }
     }
     if (state.model && !agentModelReady()) {
@@ -718,9 +718,13 @@
     var html = '';
     var block = aiBlock();
     if (block && block.kind !== 'model-missing') {
-      var settingsBtn = (block.kind === 'consent-required' || block.kind === 'ai-disabled')
-        ? '<button class="btn primary block" data-act="open-prefs">去设置</button>'
-        : '';
+      var settingsBtn = '';
+      if (block.kind === 'consent-required') {
+        settingsBtn = '<button class="btn primary block" data-act="prefs-consent">同意并启用</button>' +
+          '<button class="btn block mt-8" data-act="open-prefs">去设置看看</button>';
+      } else if (block.kind === 'ai-disabled') {
+        settingsBtn = '<button class="btn primary block" data-act="open-prefs">去设置</button>';
+      }
       var title = block.kind === 'offline' ? '现在没网' : block.kind === 'ai-disabled' ? 'AI 助手已关闭' : '先确认一下 AI 数据使用';
       return '<div class="assistant-welcome">' +
         '<div class="assistant-orb" aria-hidden="true">✦</div>' +
@@ -1971,6 +1975,11 @@
     view.innerHTML = viewHtml();
     var sheetKey = state.sheet ? sheetKeyOf(state.sheet) : '';
     sheetRoot.innerHTML = state.sheet ? sheetHtml() : '';
+    // 同一个弹层里的操作重绘时，不重播“滑上来”动画，否则屏幕会跳一下
+    if (state.sheet && sheetKey && sheetKey === prevSheetKey) {
+      var sameSheet = sheetRoot.querySelector('.sheet');
+      if (sameSheet) sameSheet.classList.add('no-anim');
+    }
     if (state.sheet && state.sheet.type === 'data' && state.sheet.view === 'clear') {
       var focusEl = document.getElementById(state.sheet.step === 'confirm2' ? 'bk-clear-cancel2' : 'bk-clear-cancel');
       if (focusEl) { try { focusEl.focus(); } catch (e) { /* ignore */ } }
@@ -2647,7 +2656,7 @@
       '<div class="switch-row"><span class="small">启用 AI 助手<div class="tiny muted">关闭后 AI 入口和 AI 接口不可用；记录、报告、行动照常使用。</div></span><input id="pf-ai-enabled-' + (pr.aiEnabled === false ? 'off' : 'on') + '" type="checkbox" data-act="prefs-toggle-ai" ' + (pr.aiEnabled === false ? '' : 'checked') + '></div>' +
       (pr.aiConsent === true
         ? '<div class="notice good"><div class="grow">已确认：使用 AI 时，记录内容会发给你配置的模型服务。<button class="btn-link" data-act="prefs-revoke-consent">收回确认</button></div></div>'
-        : '<div class="notice warn"><div class="grow">还没确认：使用 AI 时，今天的记录、你的问题等会发给你配置的模型服务；不会上传整个数据库。<button class="btn-link" data-act="prefs-consent">同意并启用</button></div></div>') +
+        : '<div class="notice warn"><div class="grow">还没确认：使用 AI 时，今天的记录、你的问题等会发给你配置的模型服务；不会上传整个数据库。<button class="btn small" data-act="prefs-consent">同意并启用</button></div></div>') +
       '<div class="field"><label>AI 名称（最多 12 个字）</label><input id="pf-name" type="text" maxlength="12" value="' + esc(p.aiName || 'AI 助手') + '"></div>' +
       '<div class="field"><label>AI 性格</label><div class="chips" id="pf-personality" role="group" aria-label="AI 性格">' + (meta.personalities || []).map(function (row) {
         var on = personality === row.key;
