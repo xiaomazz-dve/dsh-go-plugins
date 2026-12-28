@@ -517,14 +517,36 @@ class AgentTest(unittest.TestCase):
     def test_open_page_returns_ui_action(self) -> None:
         self._fake(
             [
-                self._call("open_page", {"page": "settings"}),
+                self._call("open_page", {"page": "settings"}, content="我准备打开模型设置页面。"),
                 self._text("已打开设置页。"),
             ]
         )
         res = self.agent.chat(self.cfg, "帮我打开模型设置", mode="teach")
         self.assertTrue(res["ok"], res)
-        self.assertEqual(res["toolRuns"][0]["uiAction"]["type"], "open_page")
-        self.assertEqual(res["toolRuns"][0]["uiAction"]["page"], "settings")
+        # 「先说再做」：打开页面这类操作也要先确认，确认前不能执行
+        self.assertIsNotNone(res["pending"], "打开页面前应该先让用户确认")
+        self.assertFalse(any(r.get("uiAction") for r in res["toolRuns"]))
+        done = self.agent.confirm(self.cfg, res["pending"]["id"], True)
+        self.assertTrue(done["ok"], done)
+        opened = [r for r in done["toolRuns"] if r.get("uiAction")]
+        self.assertTrue(opened, done["toolRuns"])
+        self.assertEqual(opened[0]["uiAction"]["type"], "open_page")
+        self.assertEqual(opened[0]["uiAction"]["page"], "settings")
+
+    def test_readonly_tools_still_run_without_confirm(self) -> None:
+        self._fake(
+            [
+                self._call("get_categories", {}),
+                self._call("open_page", {"page": "inbox"}, call_id="call_2"),
+                self._text("好的。"),
+            ]
+        )
+        res = self.agent.chat(self.cfg, "帮我看看分类，然后打开收件箱", mode="operate")
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["toolRuns"][0]["tool"], "get_categories")
+        self.assertEqual(res["toolRuns"][0]["status"], "ok")
+        self.assertIsNotNone(res["pending"])
+        self.assertEqual(res["pending"]["tool"], "open_page")
 
     def test_generate_summary_waits_for_confirmation_and_mentions_overwrite(self) -> None:
         today = self.dm.now_local(self.cfg).strftime("%Y-%m-%d")

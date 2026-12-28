@@ -1287,8 +1287,18 @@ def pv_update_categories(cfg: dict, args: dict) -> dict:
     )
 
 
+def pv_open_page(cfg: dict, args: dict) -> dict:
+    page = str(args.get("page") or "").strip()
+    label = OPEN_PAGES.get(page) or page or "页面"
+    return _pv(
+        f"打开「{label}」页面",
+        "只是切换到你指定的页面，不会修改任何数据。",
+        ["只是切换页面，不会改动数据"],
+    )
+
+
 # ------------------------------------------------------------------ registry
-def _tool(name: str, description: str, parameters: dict, level: int, title: str, handler, preview=None) -> dict:
+def _tool(name: str, description: str, parameters: dict, level: int, title: str, handler, preview=None, confirm: bool = False) -> dict:
     return {
         "name": name,
         "description": description,
@@ -1297,6 +1307,7 @@ def _tool(name: str, description: str, parameters: dict, level: int, title: str,
         "title": title,
         "handler": handler,
         "preview": preview,
+        "confirm": bool(confirm),
     }
 
 
@@ -1659,6 +1670,8 @@ TOOLS: list[dict] = [
         1,
         "打开页面",
         h_open_page,
+        pv_open_page,
+        True,
     ),
     _tool(
         "set_summary_time",
