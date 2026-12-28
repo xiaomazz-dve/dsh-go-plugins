@@ -46,6 +46,7 @@ public class MainActivity extends Activity {
     private String appBaseUrl;
     private boolean backendReady = false;
     private boolean allFilesRequested = false;
+    private boolean backendStarting = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -223,6 +224,8 @@ public class MainActivity extends Activity {
     }
 
     private void startBackendAndLoad() {
+        if (backendReady || backendStarting) return;
+        backendStarting = true;
         scheduleTick();
         final File dataDir = new File(getFilesDir(), "dailymind");
         new Thread(new Runnable() {
@@ -258,7 +261,7 @@ public class MainActivity extends Activity {
     private void copyAssetDir(String assetPath, File dest) {
         try {
             String[] children = getAssets().list(assetPath);
-            if (children == null) {
+            if (children == null || children.length == 0) {
                 // 是文件
                 dest.getParentFile().mkdirs();
                 try (java.io.InputStream in = getAssets().open(assetPath);
@@ -278,6 +281,7 @@ public class MainActivity extends Activity {
     }
 
     private void onBackendStarted(boolean ok) {
+        backendStarting = false;
         backendReady = ok;
         if (!ok) {
             webView.loadUrl("file:///android_asset/offline.html");
