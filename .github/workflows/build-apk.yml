@@ -23,6 +23,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Python 3.12 (for Chaquopy pip/tzdata)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
