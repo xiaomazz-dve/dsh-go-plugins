@@ -28,6 +28,8 @@ android {
 dependencies {
     implementation("androidx.work:work-runtime:2.9.1")
     implementation("androidx.documentfile:documentfile:1.0.1")
+    // 内置离线语音（sherpa-onnx，仅 arm64-v8a）
+    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.5")
 }
 
 chaquopy {

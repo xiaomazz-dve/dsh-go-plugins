@@ -45,6 +45,7 @@ public class MainActivity extends Activity {
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
     private VoiceController voiceController;
+    private OfflineTtsEngine offlineTts;
     private int port;
     private String token;
     private String appBaseUrl;
@@ -82,6 +83,21 @@ public class MainActivity extends Activity {
                     webView.evaluateJavascript(expression, null);
                 } catch (Throwable ignored) {
                 }
+            }
+        });
+        offlineTts = new OfflineTtsEngine(this, new OfflineTtsEngine.Listener() {
+            @Override
+            public void runJs(String expression) {
+                if (webView == null) return;
+                try {
+                    webView.evaluateJavascript(expression, null);
+                } catch (Throwable ignored) {
+                }
+            }
+        }, new OfflineTtsEngine.Fallback() {
+            @Override
+            public void speakSystem(String text) {
+                if (voiceController != null) voiceController.speak(text);
             }
         });
         webView.setWebChromeClient(new WebChromeClient() {
@@ -233,11 +249,13 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         if (voiceController != null) voiceController.onPause();
+        if (offlineTts != null) offlineTts.onPause();
     }
 
     @Override
     protected void onDestroy() {
         if (voiceController != null) voiceController.destroy();
+        if (offlineTts != null) offlineTts.destroy();
         super.onDestroy();
     }
 
@@ -680,6 +698,54 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void stopListening() {
             voiceStop();
+        }
+
+        // ---- 内置离线语音（sherpa-onnx 多说话人）----
+
+        /** 离线语音模型是否已加载好（"true"/"false"）。 */
+        @JavascriptInterface
+        public String packAvailable() {
+            return (offlineTts != null && offlineTts.isAvailable()) ? "true" : "false";
+        }
+
+        /** 返回 4 个推荐音色的 JSON 数组：[{id,name,sid,sampleRate}]。 */
+        @JavascriptInterface
+        public String voicePackList() {
+            return offlineTts != null ? offlineTts.voicePackList() : "[]";
+        }
+
+        /** 选中一个音色（id 来自 voicePackList）。 */
+        @JavascriptInterface
+        public void setVoicePack(final String id) {
+            if (offlineTts != null) offlineTts.setVoicePack(id);
+        }
+
+        /** 设置离线语音语速（0.5–2.0，字符串形式的浮点数）。 */
+        @JavascriptInterface
+        public void setVoiceSpeed(final String speed) {
+            if (offlineTts == null) return;
+            try {
+                offlineTts.setSpeed(Float.parseFloat(String.valueOf(speed).trim()));
+            } catch (Throwable ignored) {
+            }
+        }
+
+        /** 用离线语音朗读；没加载好 / 合成失败时自动回退系统 TextToSpeech。 */
+        @JavascriptInterface
+        public void speakPack(final String text) {
+            if (offlineTts != null) offlineTts.speak(text);
+        }
+
+        /** 停止离线语音播报。 */
+        @JavascriptInterface
+        public void stopPack() {
+            if (offlineTts != null) offlineTts.stopPack();
+        }
+
+        /** 试听某个音色（id 来自 voicePackList）。 */
+        @JavascriptInterface
+        public void previewPack(final String id) {
+            if (offlineTts != null) offlineTts.previewPack(id);
         }
     }
 }

@@ -204,6 +204,58 @@ class AppBackendTest(unittest.TestCase):
         self.assertFalse(cleared["hasApiKey"])
         self.assertNotIn("sk-local-test", self.dm.SECRET_PATH.read_text(encoding="utf-8"))
 
+    def test_model_list_success_and_errors(self) -> None:
+        class _Resp:
+            def __init__(self, payload: str) -> None:
+                self._payload = payload
+
+            def read(self) -> bytes:
+                return self._payload.encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        calls = []
+
+        def fake_urlopen(req, timeout=0):
+            calls.append(req)
+            return _Resp(json.dumps({"object": "list", "data": [{"id": "gpt-6"}, {"id": "gpt-5"}, {"id": "gpt-5"}]}))
+
+        with mock.patch.object(self.dm.urllib.request, "urlopen", side_effect=fake_urlopen):
+            res = self.dm.list_model_options(self.cfg, {"baseUrl": "https://api.example.com/v1", "apiKey": "sk-test-key"})
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["models"], ["gpt-5", "gpt-6"])
+        self.assertEqual(calls[0].full_url, "https://api.example.com/v1/models")
+        self.assertEqual(calls[0].get_header("Authorization"), "Bearer sk-test-key")
+
+        # 没有接口地址时不联网，直接给明确错误
+        res = self.dm.list_model_options({"model": {}}, {})
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["errorKind"], "model-missing")
+
+        with mock.patch.object(
+            self.dm.urllib.request,
+            "urlopen",
+            side_effect=self.dm.urllib.error.HTTPError("https://x/models", 401, "no", {}, None),
+        ):
+            res = self.dm.list_model_options(self.cfg, {"baseUrl": "https://x/v1", "apiKey": "sk-test-key"})
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["errorKind"], "model-missing")
+        self.assertNotIn("sk-test-key", json.dumps(res))
+
+        with mock.patch.object(self.dm.urllib.request, "urlopen", side_effect=self.dm.urllib.error.URLError("no net")):
+            res = self.dm.list_model_options(self.cfg, {"baseUrl": "https://x/v1", "apiKey": "sk-test-key"})
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["errorKind"], "network")
+
+        with mock.patch.object(self.dm.urllib.request, "urlopen", side_effect=lambda *a, **k: _Resp('{"data": []}')):
+            res = self.dm.list_model_options(self.cfg, {"baseUrl": "https://x/v1", "apiKey": "sk-test-key"})
+        self.assertFalse(res["ok"])
+        self.assertIn("空的", res["error"])
+
     def test_report_listing_and_date_reading(self) -> None:
         today = self.dm.now_local(self.cfg).strftime("%Y-%m-%d")
         self.dm.DAILY_DIR.mkdir(parents=True, exist_ok=True)

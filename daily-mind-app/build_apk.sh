@@ -1,5 +1,9 @@
 #!/bin/bash
 # 构建每日大脑独立安卓应用（WebView 壳，连接本机 127.0.0.1:8790 后台）
+# 注意：这是旧的手工 aapt2/javac 构建（构建 android/ 目录）。当前正式构建走 Gradle
+# （daily-mind-app/app 模块 + Chaquopy，CI 用 build-apk.yml）；内置离线语音依赖
+# sherpa-onnx（JitPack）与 app/src/main/assets/tts/ 模型，只能走 Gradle 构建，
+# 构建前先运行 `bash fetch_tts_model.sh` 拉取模型。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

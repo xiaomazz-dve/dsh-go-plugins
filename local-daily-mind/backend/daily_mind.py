@@ -1271,6 +1271,65 @@ def test_model_config(cfg: dict) -> dict:
         return {"ok": False, "reply": "", "error": str(exc)[:500]}
 
 
+def list_model_options(cfg: dict, payload: dict | None = None) -> dict:
+    """向模型服务商（OpenAI 兼容 GET /models）获取可用模型列表；失败也不抛异常。"""
+    payload = payload or {}
+    model = cfg.get("model", {}) or {}
+    base = str(payload.get("baseUrl") or model.get("baseUrl") or "").strip().rstrip("/")
+    if not base:
+        return {"ok": False, "models": [], "error": "还没有填写接口地址", "errorKind": "model-missing"}
+    api_key = str(payload.get("apiKey") or "").strip()
+    if api_key:
+        mode = "bearer"
+    else:
+        api_key = configured_model_key(cfg)
+        mode = _resolve_model_auth(cfg, model, base, api_key)
+    headers = {"User-Agent": "daily-mind", "Accept": "application/json"}
+    if mode == "bearer":
+        if not api_key:
+            return {"ok": False, "models": [], "error": "还没有填写 API Key", "errorKind": "model-missing"}
+        headers["Authorization"] = "Bearer " + api_key
+    elif mode == "dsh-account":
+        token = read_dsh_token()
+        if not token:
+            return {"ok": False, "models": [], "error": "还没有配置可用的模型", "errorKind": "model-missing"}
+        headers["x-dsh-auth-token"] = token
+    elif mode not in {"none", "local", ""}:
+        return {"ok": False, "models": [], "error": "当前认证方式不可用", "errorKind": "model-missing"}
+    req = urllib.request.Request(base + "/models", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            data = json.loads(raw)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401:
+            return {"ok": False, "models": [], "error": "服务拒绝访问（401），API Key 可能不对或已过期", "errorKind": "model-missing"}
+        if exc.code == 429:
+            return {"ok": False, "models": [], "error": "模型服务限流（429），请稍后再试", "errorKind": "http"}
+        if exc.code == 404:
+            return {"ok": False, "models": [], "error": "这个服务商不支持获取模型列表，可以手动填写模型名", "errorKind": "unsupported"}
+        return {"ok": False, "models": [], "error": f"模型服务返回错误 {exc.code}，可以手动填写模型名", "errorKind": "http"}
+    except urllib.error.URLError:
+        return {"ok": False, "models": [], "error": "现在没网，或连不上模型服务；请检查网络或接口地址后再试", "errorKind": "network"}
+    except ValueError:
+        return {"ok": False, "models": [], "error": "服务商返回的内容看不懂，可以手动填写模型名", "errorKind": "http"}
+    rows = []
+    if isinstance(data, dict):
+        rows = data.get("data") or data.get("models") or []
+    elif isinstance(data, list):
+        rows = data
+    ids: list[str] = []
+    if isinstance(rows, list):
+        for row in rows:
+            mid = str((row.get("id") or row.get("name") or "") if isinstance(row, dict) else row).strip()
+            if mid and mid not in ids:
+                ids.append(mid)
+    if not ids:
+        return {"ok": False, "models": [], "error": "服务商返回的模型列表是空的，可以手动填写模型名", "errorKind": "http"}
+    ids.sort()
+    return {"ok": True, "models": ids, "error": ""}
+
+
 class ModelError(RuntimeError):
     """模型调用失败，message 是对用户友好的中文说明，kind 供前端决定展示方式。"""
 
@@ -3757,6 +3816,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "added": added, "item": item if added else None})
             elif url.path == "/model":
                 self._json(200, {"ok": True, "model": save_model_config(body)})
+            elif url.path == "/model/list":
+                self._json(200, list_model_options(cfg, body))
             elif url.path == "/model/test":
                 result = test_model_config(cfg)
                 if result.get("ok"):

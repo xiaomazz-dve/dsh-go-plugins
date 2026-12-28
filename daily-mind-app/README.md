@@ -47,6 +47,23 @@ bash build_apk.sh
 
 `build_apk.sh` 会签名并校验，输出 `dist/dailymind.apk`。签名文件与密码只在本机，不提交。
 
+## 离线语音（内置语音包）
+
+2.0 起内置离线中文语音（[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) + `vits-icefall-zh-aishell3` 多说话人，约 175 发音人、8kHz 电话级），不联网、不产生 API 费用；合成失败或模型没加载好时自动回退系统 TextToSpeech。
+
+- 引擎依赖：JitPack 的 `com.github.k2-fsa:sherpa-onnx`（仅 arm64-v8a）；模型文件不进 git，在构建前下载解压到 `app/src/main/assets/tts/`（`model.onnx` / `lexicon.txt` / `tokens.txt` / `phone.fst` / `date.fst` / `number.fst`）。
+- 本地构建（Gradle）前先拉取模型：
+
+  ```sh
+  bash fetch_tts_model.sh   # 或 CI 已在 build-apk.yml 里自动执行
+  gradle --no-daemon assembleDebug
+  ```
+
+- 内置 4 个推荐音色（温柔女声 / 知性女声 / 沉稳男声 / 元气男声），设置页可逐个「试听」后切换；音色的发音人 id 见 `OfflineTtsEngine.java` 顶部常量，真机试听确认后如需调整直接改那两行常量。
+- 首次使用会把模型从 assets 拷到应用私有目录（约 30MB，后台线程完成），之后复用；「停止播报」对离线与系统语音都生效。
+
+> 说明：`build_apk.sh` 是旧的手工 aapt2/javac 构建（构建 `android/` 目录），不含 sherpa-onnx / Chaquopy 依赖；离线语音只能走 Gradle 构建（`daily-mind-app` 的 `app` 模块，CI 用的就是这条）。
+
 ## 数据与隐私
 
 - 数据目录保持 `DAILY_MIND_DIR`（默认 `/sdcard/Download/DSH-Go/DailyMind`）：
