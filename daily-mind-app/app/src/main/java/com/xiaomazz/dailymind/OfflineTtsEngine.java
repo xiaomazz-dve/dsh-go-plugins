@@ -185,22 +185,22 @@ public class OfflineTtsEngine {
                     if (!modelReady(dir)) {
                         copyAssets(dir);
                     }
-                    OfflineTtsVitsModelConfig vits = OfflineTtsVitsModelConfig.builder()
-                            .setModel(new File(dir, "model.onnx").getAbsolutePath())
-                            .setTokens(new File(dir, "tokens.txt").getAbsolutePath())
-                            .setLexicon(new File(dir, "lexicon.txt").getAbsolutePath())
-                            .build();
-                    OfflineTtsModelConfig modelConfig = OfflineTtsModelConfig.builder()
-                            .setVits(vits)
-                            .setNumThreads(2)
-                            .setDebug(false)
-                            .build();
-                    OfflineTtsConfig config = OfflineTtsConfig.builder()
-                            .setModel(modelConfig)
-                            .setRuleFsts(ruleFsts(dir))
-                            .build();
-                    OfflineTts t = new OfflineTts(config);
-                    if (t.getSampleRate() <= 0) {
+                    // 注意：Android 版 AAR 是 Kotlin API（data class，没有 Java builder）。
+                    // 所有字段都有默认值 → 可以用无参构造 + setter。
+                    OfflineTtsVitsModelConfig vits = new OfflineTtsVitsModelConfig();
+                    vits.setModel(new File(dir, "model.onnx").getAbsolutePath());
+                    vits.setTokens(new File(dir, "tokens.txt").getAbsolutePath());
+                    vits.setLexicon(new File(dir, "lexicon.txt").getAbsolutePath());
+                    OfflineTtsModelConfig modelConfig = new OfflineTtsModelConfig();
+                    modelConfig.setVits(vits);
+                    modelConfig.setNumThreads(2);
+                    modelConfig.setDebug(false);
+                    OfflineTtsConfig config = new OfflineTtsConfig();
+                    config.setModel(modelConfig);
+                    config.setRuleFsts(ruleFsts(dir));
+                    // Kotlin 构造：OfflineTts(assetManager, config)；传 null 表示用文件路径加载
+                    OfflineTts t = new OfflineTts(null, config);
+                    if (t.sampleRate() <= 0) {
                         try { t.release(); } catch (Throwable ignored) {}
                         throw new RuntimeException("sample rate is 0");
                     }
