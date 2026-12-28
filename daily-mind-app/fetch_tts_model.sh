@@ -17,8 +17,12 @@ echo "[1/2] 下载模型：$URL"
 curl -L --retry 3 -o "$TMP_TAR" "$URL"
 
 echo "[2/2] 解压到 $DEST"
+rm -rf "$DEST"
 mkdir -p "$DEST"
 tar xjf "$TMP_TAR" -C "$TMP_DIR"
-cp "$TMP_DIR"/vits-icefall-zh-aishell3/* "$DEST/"
+# 只拷贝 TTS 需要的文件；rule.far（约 180MB，多语言规则）用不到，不放进 APK
+for f in model.onnx lexicon.txt tokens.txt phone.fst date.fst number.fst; do
+  cp "$TMP_DIR/vits-icefall-zh-aishell3/$f" "$DEST/"
+done
 ls -lh "$DEST"
 echo "完成：离线语音模型已就绪（$DEST）"
