@@ -25,6 +25,7 @@
     sources: null,
     sourcesLoading: false,
     collecting: false,
+    collectingSource: '',
     collectResult: null,
     ask: { question: '', loading: false, result: null, error: '', errorKind: '' },
     inbox: { q: '', source: '', want: false, items: [], total: 0, totalAll: 0, totalWanted: 0, offset: 0, hasMore: false, sources: [], loaded: false, loading: false, error: '' },
@@ -75,6 +76,23 @@
     return SOURCE_NAMES[id] || id || '未知来源';
   }
 
+  function humanError(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    if (!s) return '';
+    var t = s.replace(/^(RuntimeError|ValueError|Exception|OSError|TypeError|KeyError)\s*:\s*/i, '').trim() || s;
+    if (/隐藏虚拟屏没有启动/.test(t)) return '没读到：隐藏虚拟屏（后台辅助屏）没启动';
+    if (/没有在虚拟屏前台/.test(t)) return '没读到：App 没在隐藏虚拟屏前台';
+    if (/没能打开.*侧边栏|打不开.*侧边栏/.test(t)) return '没读到：打不开历史对话列表';
+    if (/没读到.*历史对话标题/.test(t)) return '没读到：历史列表是空的，或没读出来';
+    if (/闪电猫/.test(t)) return '没读到：VPN（闪电猫）没连上，请手动连好再重试';
+    if (/getnote|得到大脑/.test(t)) return '没读到：得到大脑读取失败，稍后重试';
+    if (/zstandard/.test(t)) return '没读到：缺依赖，重启服务后再试';
+    if (/时间用尽|没来得及读/.test(t)) return '没读到：时间不够，只记了标题';
+    if (/没能打开对话页|页面结构变了|没读到对话正文/.test(t)) return '没读到对话正文，只记了标题';
+    if (/在历史列表里没找到/.test(t)) return '没读到：这条对话已不在历史里';
+    return t;
+  }
+
   function authLabel(value) {
     return ({ 'dsh-account': 'DSH 账号', bearer: 'API Key', none: '不认证', auto: '自动' })[value] || value || '';
   }
@@ -116,6 +134,38 @@
     el.className = 'toast show' + (isError ? ' error' : '');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { el.className = 'toast'; }, 2600);
+  }
+
+  function fallbackCopy(s) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = s;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) { return false; }
+  }
+
+  function copyText(text) {
+    var s = String(text == null ? '' : text);
+    function done() { toast('已复制'); }
+    function fail() { toast('复制失败，请长按手动复制', true); }
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(s).then(done, function () { fallbackCopy(s) ? done() : fail(); });
+    } else if (fallbackCopy(s)) {
+      done();
+    } else {
+      fail();
+    }
+  }
+
+  function sanitizeError(text) {
+    return String(text == null ? '' : text).replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[已脱敏]');
   }
 
   async function api(path, opts) {
@@ -162,7 +212,8 @@
     var btn = kind === 'model-missing'
       ? ' <button class="btn-link" data-act="open-settings">去设置</button>'
       : '';
-    return '<div class="notice warn"><div class="grow">' + esc(primary) + btn + '</div></div>' + (extra || '');
+    var copyBtn = ' <button class="btn-link" data-act="copy-error" data-text="' + esc(primary) + '">复制</button>';
+    return '<div class="notice warn"><div class="grow">' + esc(primary) + btn + copyBtn + '</div></div>' + (extra || '');
   }
 
   // ------------------------------------------------------------ loading
@@ -460,8 +511,21 @@
   async function collectSource(id) {
     if (state.collecting) return;
     state.collecting = true;
+    state.collectingSource = '';
     state.collectResult = null;
     render();
+    var pollTimer = setInterval(function () {
+      if (!state.collecting) { clearInterval(pollTimer); return; }
+      api('/status').then(function (st) {
+        if (st && st.collecting && state.collecting) {
+          var label = st.collecting.label || sourceLabel(st.collecting.source);
+          if (state.collectingSource !== label) {
+            state.collectingSource = label;
+            render();
+          }
+        }
+      }).catch(function () { /* ignore */ });
+    }, 1500);
     try {
       var body = id ? { only: [id] } : {};
       var res = await api('/collect', { method: 'POST', body: body });
@@ -469,19 +533,21 @@
       var lines = Object.keys(results).map(function (key) {
         var r = results[key] || {};
         return (r.ok ? '✓ ' : '✗ ') + sourceLabel(key) + '：' +
-          (r.ok ? '读 ' + (r.fetched || 0) + ' 条，新增 ' + (r.added || 0) : '失败（' + (r.error || '未知错误') + '）');
+          (r.ok ? '导入 ' + (r.fetched || 0) + ' 条，新增 ' + (r.added || 0) + ' 条' : (humanError(r.error) || '失败'));
       });
       state.collectResult = {
         ok: lines.every(function (l) { return l.indexOf('✓') === 0; }),
         lines: lines,
         summarized: res.summarized || null
       };
-      toast(lines.length ? (res.summarized && res.summarized.summarized ? '采集完成，并为 ' + res.summarized.summarized + ' 条对话生成了总结' : '采集完成') : '没有要采集的来源');
+      toast(lines.length ? (res.summarized && res.summarized.summarized ? '导入完成，并为 ' + res.summarized.summarized + ' 条对话生成了总结' : '导入完成') : '没有要导入的来源');
     } catch (e) {
-      state.collectResult = { ok: false, lines: ['采集失败：' + e.message], summarized: null };
-      toast('采集失败：' + e.message, true);
+      state.collectResult = { ok: false, lines: ['导入失败：' + (humanError(e.message) || e.message)], summarized: null };
+      toast('导入失败：' + (humanError(e.message) || e.message), true);
     }
+    clearInterval(pollTimer);
     state.collecting = false;
+    state.collectingSource = '';
     await loadToday();
     await loadSources();
   }
@@ -517,7 +583,7 @@
     });
     try {
       await api('/sources/save', { method: 'POST', body: payload });
-      toast('采集源已保存');
+      toast('导入来源已保存');
       await loadSources();
     } catch (e) {
       toast('保存失败：' + e.message, true);
@@ -527,10 +593,10 @@
   function deleteSourceAsk(id) {
     var src = sourceById(id);
     if (!src) return;
-    confirmAction('删除采集源', '删除「' + (src.name || src.id) + '」？已采集的记录不会删除。', '删除', async function () {
+    confirmAction('删除导入来源', '删除「' + (src.name || src.id) + '」？已导入的记录不会删除。', '删除', async function () {
       try {
         await api('/sources/delete', { method: 'POST', body: { id: id } });
-        toast('已删除采集源');
+        toast('已删除导入来源');
         await loadSources();
         await loadToday();
       } catch (e) {
@@ -564,7 +630,7 @@
     });
     try {
       var res = await api('/sources/save', { method: 'POST', body: payload });
-      toast('已添加采集源');
+      toast('已添加导入来源');
       state.sheet = null;
       await loadSources();
     } catch (e) {
@@ -978,22 +1044,22 @@
     var t = state.today;
     if (!t) {
       if (state.todayError) {
-        return '<div class="card empty"><div class="empty-icon">⚠️</div><div class="empty-title">读取失败</div><div class="empty-text">' + esc(state.todayError) + '</div><button class="btn primary" data-act="refresh-today">重试</button></div>';
+        return '<div class="card empty"><div class="empty-icon">⚠️</div><div class="empty-title">读取失败</div><div class="empty-text">' + esc(state.todayError) + '</div><div class="row" style="gap:8px;justify-content:center"><button class="btn primary" data-act="refresh-today">重试</button><button class="btn" data-act="copy-error" data-text="' + esc(state.todayError) + '">复制</button></div></div>';
       }
       return '<div class="card empty"><span class="loading"></span> <span class="muted small">正在读取今天的记录…</span></div>';
     }
     var daily = t.daily;
-    var html = '<div class="page-meta">' + esc(fmtDateCN(t.date)) + ' · 共 ' + (t.counts.today || 0) + ' 条新记录' + (t.summaryTime ? ' · 每天 ' + esc(t.summaryTime) + ' 自动总结' : '') + '</div>';
+    var html = '';
     if (t.failedSources && t.failedSources.length) {
-      html += '<div class="notice warn"><span>⚠️</span><div class="grow">来源采集失败：' + t.failedSources.map(function (s) {
-        return '<b>' + esc(s.label || sourceLabel(s.source)) + '</b>' + (s.error ? '（' + esc(s.error) + '）' : '');
+      html += '<div class="notice warn"><span>⚠️</span><div class="grow">来源导入失败：' + t.failedSources.map(function (s) {
+        return '<b>' + esc(s.label || sourceLabel(s.source)) + '</b>' + (s.error ? '（' + esc(humanError(s.error)) + '）' : '');
       }).join('、') + '</div></div>';
     }
     if (state.todayError) html += '<div class="notice danger"><div class="grow">刷新失败：' + esc(state.todayError) + '</div></div>';
 
-    html += collectCardHtml();
+    html += todayProgressHtml();
 
-    html += '<div class="card hero">';
+    html += '<div class="card hero" id="today-summary">';
     if (daily) {
       html += '<div class="card-head"><div><h3 class="card-title">今天的总结</h3><p class="card-sub">' + esc(fmtDateTime(daily.generatedAt)) + ' · ' + (daily.itemCount || 0) + ' 条记录</p></div><button class="btn-link" data-act="gen-today" ' + (state.generating ? 'disabled' : '') + '>' + (state.generating ? '生成中…' : '重新生成') + '</button></div>';
       if (daily.error) {
@@ -1028,36 +1094,78 @@
     return html;
   }
 
-  function collectCardHtml() {
+  function todayProgressHtml() {
+    var t = state.today;
+    var counts = (t && t.counts) || {};
+    var todayCount = counts.today || 0;
     var rows = [];
-    if (state.sources && state.sources.sources) {
-      rows = state.sources.sources.slice();
-    } else if (state.today && state.today.sources) {
-      rows = state.today.sources.slice();
+    if (t && t.sources && t.sources.length) rows = t.sources.slice();
+    else if (state.sources && state.sources.sources) rows = state.sources.sources.slice();
+
+    var enabled = rows.filter(function (s) { return s.enabled !== false; });
+    var failedToday = enabled.filter(function (s) { return s.ok === false; });
+    var pendingToday = enabled.filter(function (s) { return s.pending === true; });
+    var doneToday = enabled.filter(function (s) { return s.ok === true; });
+
+    var parts = ['今天已导入 ' + todayCount + ' 条记录'];
+    if (enabled.length) {
+      if (failedToday.length) parts.push(failedToday.length + ' 个来源失败');
+      else if (pendingToday.length) parts.push(pendingToday.length + ' 个来源还没读');
+      else if (doneToday.length === enabled.length) parts.push('来源都齐了');
     }
-    var html = '<div class="card"><div class="card-head"><div><h3 class="card-title">采集</h3><p class="card-sub">手动采集各来源，或查看上次结果与下次时间</p></div>' +
+    var subtitle = parts.join(' · ');
+
+    var html = '<div class="card" id="today-progress"><div class="card-head"><div><h3 class="card-title">今天进度</h3><p class="card-sub">' + esc(subtitle) + '</p></div>' +
       '<button class="btn small" data-act="open-sources">管理来源</button></div>';
     if (!rows.length) {
-      html += '<p class="muted small mb-0">还没有配置采集源。点「管理来源」添加。</p>';
+      html += '<p class="muted small mb-0">还没有导入来源。点「管理来源」添加，再用下面的「导入聊天记录」导进来。</p>';
     } else {
       html += '<div class="source-list">' + rows.map(function (s) {
-        var last = '';
-        if (s.lastOk === true) last = '上次 ✓ 读 ' + (s.lastFetched || 0) + ' 条 · 新增 ' + (s.lastAdded || 0) + (s.lastAt ? ' · ' + fmtTime(s.lastAt) : '');
-        else if (s.lastOk === false) last = '上次 ✗ ' + esc(s.lastError || '失败');
-        else last = '还没有采集过';
-        var next = s.nextRunAt ? '下次 ' + fmtDateTime(s.nextRunAt) : '';
-        return '<div class="source-row"><div class="grow"><div class="source-name">' + esc(s.name || s.id) +
-          (s.enabled === false ? ' <span class="badge warn">已停用</span>' : '') +
-          (s.due ? ' <span class="badge accent">待采集</span>' : '') + '</div>' +
-          '<div class="muted tiny">' + esc(last) + (next ? '<br>' + esc(next) : '') + '</div></div>' +
-          '<button class="btn small" data-act="collect-one" data-id="' + esc(s.id) + '" ' + (state.collecting ? 'disabled' : '') + '>立即采集</button></div>';
+        var name = s.name || s.label || s.id || s.source || '';
+        var sid = s.source || s.id || '';
+        var badges = '';
+        var failed = false;
+        if (s.enabled === false) badges += ' <span class="badge warn">已停用</span>';
+        else if (s.ok === false) { badges += ' <span class="badge danger">失败</span>'; failed = true; }
+        else if (s.pending === true) badges += ' <span class="badge warn">还没读</span>';
+        else if (s.ok === true) badges += ' <span class="badge good">已齐</span>';
+        else if (s.lastOk === true) badges += ' <span class="badge good">已齐</span>';
+        else if (s.lastOk === false) { badges += ' <span class="badge danger">失败</span>'; failed = true; }
+        else badges += ' <span class="badge">未导入</span>';
+
+        var detail = '';
+        if (s.ok === false) detail = esc(humanError(s.error) || '导入失败');
+        else if (s.lastOk === false) detail = esc(humanError(s.lastError) || '导入失败');
+        else if (s.ok === true) {
+          detail = (s.added || 0) > 0 ? '今天新增 ' + (s.added || 0) + ' 条' : '今天读过了，没有新增';
+          if (s.at) detail += ' · ' + fmtTime(s.at);
+        }
+        else if (s.lastOk === true) {
+          detail = (s.lastAdded || 0) > 0 ? '上次新增 ' + (s.lastAdded || 0) + ' 条' : '上次读过了，没有新增';
+          if (s.lastAt) detail += ' · ' + fmtTime(s.lastAt);
+        }
+        else if (s.pending === true) detail = '今天还没读';
+        else detail = '还没有导入过';
+        if (s.nextRunAt) detail += ' · 下次 ' + fmtDateTime(s.nextRunAt);
+
+        var retryBtn = failed && sid
+          ? '<button class="btn tiny" data-act="collect-one" data-id="' + esc(sid) + '" ' + (state.collecting ? 'disabled' : '') + '>重试</button>'
+          : '';
+        return '<div class="source-row"><div class="grow"><div class="source-name">' + esc(name) + badges + '</div>' +
+          '<div class="muted tiny">' + detail + '</div></div>' + retryBtn + '</div>';
       }).join('') + '</div>';
     }
     if (state.collectResult && state.collectResult.lines && state.collectResult.lines.length) {
       html += '<div class="notice ' + (state.collectResult.ok ? 'good' : 'danger') + '" style="margin-top:8px"><div class="grow">' +
         state.collectResult.lines.map(function (l) { return esc(l); }).join('<br>') + '</div></div>';
     }
-    html += '<div class="row mt-8" style="gap:8px"><button class="btn primary grow" data-act="collect-all" ' + (state.collecting ? 'disabled' : '') + '>' + (state.collecting ? '采集中…' : '全部立即采集') + '</button></div></div>';
+    if (state.collecting) {
+      html += '<div class="notice info" style="margin-top:8px"><div class="grow"><span class="loading"></span> ' +
+        (state.collectingSource ? '正在读 ' + esc(state.collectingSource) + '…' : '正在导入…') + '</div></div>';
+    }
+    html += '<div class="row mt-8" style="gap:8px">' +
+      '<button class="btn primary grow" data-act="import-open" ' + (state.collecting ? 'disabled' : '') + '>导入聊天记录</button>' +
+      '<button class="btn grow" data-act="scroll-summary">看今日总结</button></div></div>';
     return html;
   }
 
@@ -1147,11 +1255,11 @@
       (ib.sources || []).map(function (s) {
         return '<button class="chip ' + (ib.source === s.id && !ib.want ? 'active' : '') + '" data-act="inbox-source" data-source="' + esc(s.id) + '">' + esc(s.label || sourceLabel(s.id)) + ' <span class="count">' + s.count + '</span></button>';
       }).join('') + '</div><div class="chip-fade" id="chip-fade"></div></div>';
-    if (ib.error) html += '<div class="notice danger"><div class="grow">' + esc(ib.error) + ' <button class="btn-link" data-act="load-more">重试</button></div></div>';
+    if (ib.error) html += '<div class="notice danger"><div class="grow">' + esc(ib.error) + ' <button class="btn-link" data-act="load-more">重试</button> <button class="btn-link" data-act="copy-error" data-text="' + esc(ib.error) + '">复制</button></div></div>';
     if (!ib.loaded && ib.loading) {
       html += '<div class="card empty"><span class="loading"></span> <span class="muted small">正在读收件箱…</span></div>';
     } else if (!ib.items.length) {
-      html += '<div class="card empty"><div class="empty-icon">📭</div><div class="empty-title">' + (ib.q || ib.source || ib.want ? '没有符合条件的记录' : '收件箱还是空的') + '</div><div class="empty-text">点右上角的 ＋ 手动记一条，或从其他应用把内容分享进来。</div></div>';
+      html += '<div class="card empty"><div class="empty-icon">📭</div><div class="empty-title">' + (ib.q || ib.source || ib.want ? '没有符合条件的记录' : '收件箱还是空的') + '</div><div class="empty-text">' + (ib.q || ib.source || ib.want ? '换个关键词或筛选看看。' : '从别的 App 分享内容进来，或手动记一条。') + '</div>' + (ib.q || ib.source || ib.want ? '' : '<button class="btn primary mt-8" data-act="open-add">＋ 记一条</button>') + '</div>';
     } else {
       html += groupByDayHtml(ib.items);
       if (ib.hasMore) html += '<div style="text-align:center;margin:8px 0 4px"><button class="btn" data-act="load-more" ' + (ib.loading ? 'disabled' : '') + '>' + (ib.loading ? '<span class="loading"></span>' : '加载更多') + '</button></div>';
@@ -1217,7 +1325,7 @@
     } else {
       html += '<p class="muted tiny" style="margin:0 2px 8px">还没有' + labels[type] + '文件，点“生成”会按所选日期生成一份。</p>';
     }
-    if (state.reportError) html += '<div class="notice danger"><div class="grow">' + esc(state.reportError) + '</div></div>';
+    if (state.reportError) html += '<div class="notice danger"><div class="grow">' + esc(state.reportError) + ' <button class="btn-link" data-act="copy-error" data-text="' + esc(state.reportError) + '">复制</button></div></div>';
     if (state.reportLoading && !state.report && !state.reportMissing) {
       html += '<div class="card empty"><span class="loading"></span> <span class="muted small">正在读取报告…</span></div>';
     } else if (state.report) {
@@ -1268,7 +1376,7 @@
   function actionHtml() {
     if (!state.actionData || !state.learning) {
       if (state.actionError) {
-        return '<div class="card empty"><div class="empty-icon">⚠️</div><div class="empty-title">读取失败</div><div class="empty-text">' + esc(state.actionError) + '</div><button class="btn primary" data-act="refresh-action">重试</button></div>';
+        return '<div class="card empty"><div class="empty-icon">⚠️</div><div class="empty-title">读取失败</div><div class="empty-text">' + esc(state.actionError) + '</div><div class="row" style="gap:8px;justify-content:center"><button class="btn primary" data-act="refresh-action">重试</button><button class="btn" data-act="copy-error" data-text="' + esc(state.actionError) + '">复制</button></div></div>';
       }
       return '<div class="card empty"><span class="loading"></span> <span class="muted small">正在读取行动清单…</span></div>';
     }
@@ -1401,6 +1509,7 @@
     else if (s.type === 'topic-add') body = topicAddSheetHtml();
     else if (s.type === 'sources') body = sourcesSheetHtml();
     else if (s.type === 'source-add') body = sourceAddSheetHtml();
+    else if (s.type === 'import') body = importWizardHtml();
     else if (s.type === 'confirm') body = confirmSheetHtml();
     return '<div class="sheet-backdrop" data-act="sheet-backdrop"><div class="sheet" role="dialog" aria-modal="true"><div class="sheet-handle"></div>' + body + '</div></div>';
   }
@@ -1521,18 +1630,186 @@
       '<button class="btn primary block" data-act="item-edit-save">保存修改</button>';
   }
 
+  // ------------------------------------------------------------ import wizard
+  function openImportWizard() {
+    state.sheet = { type: 'import', step: 'source', source: '', text: '', zip: '', items: [], result: null, loading: false, error: '', fileName: '' };
+    render();
+  }
+
+  function sourceIdByType(type) {
+    var list = (state.sources && state.sources.sources) || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].type === type && list[i].enabled !== false) return list[i].id;
+    }
+    return '';
+  }
+
+  function importWizardHtml() {
+    var w = state.sheet;
+    var stepIndex = { source: 0, guide: 1, input: 2, preview: 3, result: 4 };
+    var titles = { source: '导入聊天记录', guide: '怎么导出', input: '选择文件', preview: '预览', result: '导入完成' };
+    var idx = stepIndex[w.step] || 0;
+    var html = sheetHeader(titles[w.step] || '导入聊天记录',
+      '<div class="row" style="gap:6px;margin-bottom:10px">' + [0, 1, 2, 3, 4].map(function (i) {
+        return '<span class="badge ' + (i <= idx ? 'accent' : '') + '">' + (i + 1) + '</span>';
+      }).join('') + '</div>');
+    if (w.step === 'source') {
+      html += '<p class="small muted">选要导入哪个 App 的聊天记录。</p>' +
+        '<div class="row" style="gap:8px"><button class="btn primary grow" data-act="import-source" data-source="deepseek">DeepSeek</button>' +
+        '<button class="btn primary grow" data-act="import-source" data-source="grok">Grok</button></div>' +
+        '<p class="tiny muted mt-8">一次选一个。导出后在这里选文件，会自动区分新增和重复，重复的可以一键跳过。</p>' +
+        '<button class="btn ghost block mt-8" data-act="close-sheet">取消</button>';
+      return html;
+    }
+    if (w.step === 'guide') {
+      var name = w.source === 'grok' ? 'Grok' : 'DeepSeek';
+      var guide = w.source === 'grok'
+        ? ['在电脑浏览器打开 Grok 网页版，或 Grok App 的账号设置，找「导出数据 / Export data」；部分版本没有官方导出，可用浏览器扩展导出。',
+           '导出后会得到一个文件夹或压缩包，里面有 prod-grok-backend.json（或导出的 JSON）。',
+           '回到这里点「我已导出，去选文件」，把它选出来，或把内容粘贴进去。']
+        : ['打开 DeepSeek App，点左上角头像 → 设置 → 数据管理 → 导出所有历史对话。',
+           '等它准备好，把下载到的文件（通常是 .zip 或 .json）保存到手机。',
+           '回到这里点「我已导出，去选文件」，把它选出来，或把内容粘贴进去。'];
+      html += '<div class="small muted">从 ' + esc(name) + ' 导出：</div><ol class="method-list">' +
+        guide.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>';
+      var sid = sourceIdByType(w.source);
+      if (sid) {
+        html += '<button class="btn block mt-8" data-act="import-auto" data-source="' + esc(w.source) + '">不用导出，自动读屏导入 ' + esc(name) + '</button>';
+      } else {
+        html += '<p class="tiny muted">还没有配置 ' + esc(name) + ' 来源，自动读屏导入不可用，用文件导入即可。</p>';
+      }
+      html += '<button class="btn primary block mt-8" data-act="import-to-input">我已导出，去选文件</button>' +
+        '<button class="btn ghost block mt-8" data-act="import-back">← 重选 App</button>';
+      return html;
+    }
+    if (w.step === 'input') {
+      html += '<p class="small muted">选 ' + (w.source === 'grok' ? 'Grok' : 'DeepSeek') + ' 导出的文件（.zip / .json / .txt），或把内容粘贴到下面。</p>' +
+        '<div class="field"><label>选择文件</label><input type="file" data-import-file accept=".zip,.json,.txt,.md"></div>' +
+        '<div class="field"><label>或者粘贴导出的内容</label><textarea id="import-text" style="min-height:120px" placeholder="把导出的 JSON / 文本粘贴到这里">' + esc(w.text || '') + '</textarea></div>' +
+        (w.fileName ? '<div class="tiny muted">已选：' + esc(w.fileName) + '</div>' : '') +
+        (w.error ? '<div class="notice danger"><div class="grow">' + esc(w.error) + '</div></div>' : '') +
+        '<button class="btn primary block mt-8" data-act="import-preview" ' + (w.loading ? 'disabled' : '') + '>' + (w.loading ? '解析中…' : '解析并预览') + '</button>' +
+        '<button class="btn ghost block mt-8" data-act="import-back">← 返回</button>';
+      return html;
+    }
+    if (w.step === 'preview') {
+      var items = w.items || [];
+      var news = items.filter(function (it) { return it.status === 'new'; });
+      var dups = items.filter(function (it) { return it.status === 'dup'; });
+      var chosen = items.filter(function (it) { return it._selected; });
+      html += '<div class="notice ' + (news.length ? 'info' : 'warn') + '"><div class="grow">共解析 ' + items.length + ' 条 · 新增 ' + news.length + ' 条 · 重复 ' + dups.length + ' 条</div></div>';
+      if (dups.length) {
+        html += '<button class="btn small block mt-8" data-act="import-skip-dup">一键跳过重复（' + dups.length + ' 条）</button>';
+      }
+      html += '<div class="source-list" style="margin-top:8px">' + items.map(function (it, i) {
+        var badge = it.status === 'dup' ? '<span class="badge warn">重复</span>' : '<span class="badge good">新增</span>';
+        return '<div class="source-row"><div class="grow"><div class="source-name">' + esc(it.title || '未命名') + ' ' + badge + '</div>' +
+          '<div class="muted tiny">' + esc(String(it.preview || '').slice(0, 80)) + '</div></div>' +
+          '<input type="checkbox" data-act="import-toggle" data-idx="' + i + '" ' + (it._selected ? 'checked' : '') + '></div>';
+      }).join('') + '</div>';
+      if (w.error) html += '<div class="notice danger"><div class="grow">' + esc(w.error) + '</div></div>';
+      html += '<button class="btn primary block mt-8" data-act="import-commit" ' + (w.loading || !chosen.length ? 'disabled' : '') + '>' +
+        (w.loading ? '导入中…' : '确认导入 ' + chosen.length + ' 条') + '</button>' +
+        '<button class="btn ghost block mt-8" data-act="import-back">← 返回</button>';
+      return html;
+    }
+    var r = w.result || {};
+    html += '<div class="empty" style="padding:14px 4px 8px"><div class="empty-icon">✅</div><div class="empty-title">导入完成</div>' +
+      '<div class="empty-text">新增 ' + (r.added || 0) + ' 条，重复跳过 ' + (r.skipped || 0) + ' 条。</div></div>' +
+      '<button class="btn primary block" data-act="close-sheet">完成</button>';
+    return html;
+  }
+
+  function readImportFile(file) {
+    var w = state.sheet;
+    if (!w || !file) return;
+    w.fileName = file.name || '';
+    w.error = '';
+    var isZip = /\.zip$/i.test(file.name || '');
+    var reader = new FileReader();
+    reader.onload = function () {
+      if (isZip) {
+        var data = String(reader.result || '');
+        var comma = data.indexOf(',');
+        w.zip = comma >= 0 ? data.slice(comma + 1) : data;
+        w.text = '';
+      } else {
+        w.text = String(reader.result || '');
+        w.zip = '';
+      }
+      var ta = document.getElementById('import-text');
+      if (ta) ta.value = w.text;
+      render();
+    };
+    reader.onerror = function () { w.error = '读不了这个文件'; render(); };
+    if (isZip) reader.readAsDataURL(file);
+    else reader.readAsText(file);
+  }
+
+  async function runImportPreview() {
+    var w = state.sheet;
+    if (!w || w.loading) return;
+    var ta = document.getElementById('import-text');
+    if (ta) w.text = ta.value;
+    if (!w.text && !w.zip) { toast('先选文件，或把导出内容粘贴进来', true); return; }
+    w.loading = true;
+    w.error = '';
+    render();
+    try {
+      var res = await api('/import/preview', { method: 'POST', body: { source: w.source || 'deepseek', text: w.text || '', zip: w.zip || '' } });
+      w.items = (res.items || []).map(function (it) { it._selected = it.status === 'new'; return it; });
+      w.step = 'preview';
+    } catch (e) {
+      w.error = humanError(e.message) || e.message;
+    }
+    w.loading = false;
+    render();
+  }
+
+  async function runImportCommit() {
+    var w = state.sheet;
+    if (!w || w.loading) return;
+    var chosen = (w.items || []).filter(function (it) { return it._selected; });
+    if (!chosen.length) { toast('没有选中要导入的记录', true); return; }
+    w.loading = true;
+    w.error = '';
+    render();
+    try {
+      var res = await api('/import/commit', { method: 'POST', body: { items: chosen } });
+      var skipped = (w.items || []).filter(function (it) { return !it._selected; }).length;
+      w.result = { added: res.added || 0, skipped: skipped };
+      w.step = 'result';
+      toast('导入完成，新增 ' + (res.added || 0) + ' 条');
+    } catch (e) {
+      w.error = humanError(e.message) || e.message;
+    }
+    w.loading = false;
+    render();
+    loadToday();
+    loadSources();
+  }
+
+  function runImportAuto(sourceType) {
+    var sid = sourceIdByType(sourceType);
+    if (!sid) { toast('还没有配置 ' + sourceLabel(sourceType) + ' 来源，去「管理来源」添加', true); return; }
+    closeSheet();
+    collectSource(sid);
+  }
+
   function sourcesSheetHtml() {
     var s = state.sources;
-    if (!s) return sheetHeader('采集源') + '<div class="empty"><span class="loading"></span> <span class="muted small">正在读取采集源…</span></div>';
-    var html = sheetHeader('采集源', '<div class="muted tiny" style="margin-bottom:8px">和 DSH Go 插件共用同一份配置，两边改的是同一份。</div>');
+    if (!s) return sheetHeader('导入来源') + '<div class="empty"><span class="loading"></span> <span class="muted small">正在读取导入来源…</span></div>';
+    var html = sheetHeader('导入来源', '<div class="muted tiny" style="margin-bottom:8px">和 DSH Go 插件共用同一份配置，两边改的是同一份。</div>');
     var sources = s.sources || [];
-    if (!sources.length) html += '<div class="empty"><div class="empty-title">还没有采集源</div><div class="empty-text">点下面的按钮添加一个。</div></div>';
+    if (!sources.length) html += '<div class="empty"><div class="empty-title">还没有导入来源</div><div class="empty-text">点下面的按钮添加一个。</div></div>';
     sources.forEach(function (src) {
       html += sourceRowHtml(src);
     });
     html += '<details class="adv"><summary>每日总结时间（' + esc(s.summaryTime || '12:00') + '）</summary>' +
       '<div class="row" style="gap:8px"><input id="summ-time" type="time" value="' + esc(s.summaryTime || '12:00') + '"><button class="btn small" data-act="summ-time-save">保存</button></div></details>';
-    html += '<button class="btn primary block mt-8" data-act="source-add-open">＋ 添加采集源</button>';
+    html += '<button class="btn block mt-8" data-act="collect-all" ' + (state.collecting ? 'disabled' : '') + '>' +
+      (state.collecting ? (state.collectingSource ? '正在读 ' + esc(state.collectingSource) + '…' : '导入中…') : '全部立即导入（自动读屏）') + '</button>';
+    html += '<button class="btn primary block mt-8" data-act="source-add-open">＋ 添加导入来源</button>';
     html += '<button class="btn ghost block mt-8" data-act="close-sheet">完成</button>';
     return html;
   }
@@ -1541,21 +1818,21 @@
     var meta = src.meta || {};
     var html = '<div class="source-edit-card"><div class="row between top"><div class="grow"><div class="source-name">' + esc(src.name || src.id) + '</div>' +
       '<div class="tiny muted">' + esc(meta.title || src.type) + '</div></div>' +
-      '<div class="row" style="gap:6px"><button class="btn tiny" data-act="collect-one" data-id="' + esc(src.id) + '" ' + (state.collecting ? 'disabled' : '') + '>立即采集</button>' +
+      '<div class="row" style="gap:6px"><button class="btn tiny" data-act="collect-one" data-id="' + esc(src.id) + '" ' + (state.collecting ? 'disabled' : '') + '>立即导入</button>' +
       '<button class="btn tiny ghost danger-text" data-act="source-delete" data-id="' + esc(src.id) + '">删除</button></div></div>';
     var last = '';
-    if (src.lastOk === true) last = '上次 ✓ 读 ' + (src.lastFetched || 0) + ' 条 · 新增 ' + (src.lastAdded || 0) + (src.lastAt ? ' · ' + fmtDateTime(src.lastAt) : '');
-    else if (src.lastOk === false) last = '上次 ✗ ' + esc(src.lastError || '失败');
-    else last = '还没有采集过';
+    if (src.lastOk === true) last = '上次导入 ' + (src.lastFetched || 0) + ' 条 · 新增 ' + (src.lastAdded || 0) + (src.lastAt ? ' · ' + fmtDateTime(src.lastAt) : '');
+    else if (src.lastOk === false) last = '上次导入失败：' + esc(humanError(src.lastError) || '失败');
+    else last = '还没有导入过';
     html += '<div class="tiny muted">' + esc(last) + (src.nextRunAt ? ' · 下次 ' + fmtDateTime(src.nextRunAt) : '') + '</div>';
     if (meta.description) html += '<div class="small muted mt-4">' + esc(meta.description) + '</div>';
     if (meta.method && meta.method.length) {
-      html += '<details class="adv tiny"><summary>实际怎么采集</summary><ol class="method-list">' + meta.method.map(function (m) { return '<li>' + esc(m) + '</li>'; }).join('') + '</ol></details>';
+      html += '<details class="adv tiny"><summary>实际怎么导入</summary><ol class="method-list">' + meta.method.map(function (m) { return '<li>' + esc(m) + '</li>'; }).join('') + '</ol></details>';
     }
     html += '<div class="src-form">' +
       '<div class="switch-row"><span class="small">启用</span><input id="srcen-' + esc(src.id) + '" type="checkbox" ' + (src.enabled === false ? '' : 'checked') + '></div>' +
       '<div class="field"><label>名称</label><input id="srcname-' + esc(src.id) + '" type="text" value="' + esc(src.name || '') + '"></div>' +
-      '<div class="field"><label>采集时间</label><input id="srctime-' + esc(src.id) + '" type="time" value="' + esc(src.scheduleTime || '12:00') + '"></div>' +
+      '<div class="field"><label>导入时间</label><input id="srctime-' + esc(src.id) + '" type="time" value="' + esc(src.scheduleTime || '12:00') + '"></div>' +
       '<div class="field"><label>调度方式</label><select id="srcmode-' + esc(src.id) + '">' +
       [['interval', '每隔 N 小时'], ['daily', '每天一次'], ['days', '每隔 N 天']].map(function (pair) {
         return '<option value="' + pair[0] + '" ' + (src.scheduleMode === pair[0] ? 'selected' : '') + '>' + pair[1] + '</option>';
@@ -1578,7 +1855,7 @@
     var s = state.sheet;
     var catalog = (state.sources && state.sources.catalog) || [];
     if (!s.typeInfo) {
-      var html = sheetHeader('添加采集源', '<div class="muted tiny" style="margin-bottom:8px">以后加新软件时：本机文件或官方接口优先，没有才读隐藏屏，再不行用系统分享或手动记录。</div>');
+      var html = sheetHeader('添加导入来源', '<div class="muted tiny" style="margin-bottom:8px">以后加新软件时：本机文件或官方接口优先，没有才读隐藏屏，再不行用系统分享或手动记录。</div>');
       html += catalog.map(function (c) {
         return '<button class="source-pick" data-act="source-type" data-type="' + esc(c.type) + '">' +
           '<div class="source-name">' + esc(c.title) + '</div>' +
@@ -1591,7 +1868,7 @@
     var html = sheetHeader('添加 ' + esc(meta.title));
     html += '<div class="small muted" style="margin-bottom:8px">' + esc(meta.description) + '</div>';
     html += '<div class="field"><label>名称</label><input id="ns-name" type="text" value="' + esc(meta.defaultName || meta.title) + '"></div>' +
-      '<div class="field"><label>采集时间</label><input id="ns-time" type="time" value="12:00"></div>' +
+      '<div class="field"><label>导入时间</label><input id="ns-time" type="time" value="12:00"></div>' +
       '<div class="field"><label>调度方式</label><select id="ns-mode">' +
       [['interval', '每隔 N 小时'], ['daily', '每天一次'], ['days', '每隔 N 天']].map(function (pair) {
         return '<option value="' + pair[0] + '" ' + (pair[0] === 'daily' ? 'selected' : '') + '>' + pair[1] + '</option>';
@@ -1737,6 +2014,7 @@
     if (act === 'open-settings') { state.modelTest = null; openSheet({ type: 'settings' }); loadModel(); return; }
     if (act === 'refresh-today') { loadToday(); return; }
     if (act === 'gen-today') { generateDaily(); return; }
+    if (act === 'copy-error') { copyText(sanitizeError(el.dataset.text)); return; }
     if (act === 'action') { doAction(el.dataset.key, el.dataset.op, el.dataset.days); return; }
     if (act === 'dismiss-confirm') { dismissWithConfirm(el.dataset.key, el.dataset.days); return; }
     if (act === 'open-item') { openItem(el.dataset.id); return; }
@@ -1765,6 +2043,49 @@
     if (act === 'ask-submit') { askToday(); return; }
     if (act === 'collect-one') { collectSource(el.dataset.id); return; }
     if (act === 'collect-all') { collectSource(null); return; }
+    if (act === 'import-open') { openImportWizard(); return; }
+    if (act === 'import-source') {
+      if (state.sheet && state.sheet.type === 'import') { state.sheet.source = el.dataset.source || 'deepseek'; state.sheet.step = 'guide'; state.sheet.error = ''; render(); }
+      return;
+    }
+    if (act === 'import-to-input') {
+      if (state.sheet && state.sheet.type === 'import') { state.sheet.step = 'input'; state.sheet.error = ''; render(); }
+      return;
+    }
+    if (act === 'import-auto') { runImportAuto(el.dataset.source || 'deepseek'); return; }
+    if (act === 'import-preview') { runImportPreview(); return; }
+    if (act === 'import-commit') { runImportCommit(); return; }
+    if (act === 'import-skip-dup') {
+      if (state.sheet && state.sheet.type === 'import') {
+        (state.sheet.items || []).forEach(function (it) { if (it.status === 'dup') it._selected = false; });
+        render();
+      }
+      return;
+    }
+    if (act === 'import-toggle') {
+      if (state.sheet && state.sheet.type === 'import') {
+        var idx = Number(el.dataset.idx);
+        var item = state.sheet.items && state.sheet.items[idx];
+        if (item) { item._selected = !!el.checked; render(); }
+      }
+      return;
+    }
+    if (act === 'import-back') {
+      if (state.sheet && state.sheet.type === 'import') {
+        var prev = { source: 'source', guide: 'source', input: 'guide', preview: 'input', result: 'preview' };
+        state.sheet.step = prev[state.sheet.step] || 'source';
+        state.sheet.error = '';
+        render();
+      }
+      return;
+    }
+    if (act === 'scroll-summary') {
+      var summaryEl = document.getElementById('today-summary');
+      if (summaryEl && typeof summaryEl.scrollIntoView === 'function') {
+        summaryEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      return;
+    }
     if (act === 'open-sources') { openSheet({ type: 'sources' }); loadSources(); return; }
     if (act === 'source-save') { saveSourceRow(el.dataset.id); return; }
     if (act === 'source-delete') { deleteSourceAsk(el.dataset.id); return; }
@@ -1843,6 +2164,11 @@
   });
 
   document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (t && t.matches && t.matches('input[data-import-file]')) {
+      readImportFile(t.files && t.files[0]);
+      return;
+    }
     var id = e.target && e.target.id;
     if (id === 'report-date') {
       fetchReport(state.reportType, e.target.value);

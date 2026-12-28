@@ -32,8 +32,8 @@ META = {
     ],
     "fields": [
         {"key": "androidUser", "label": "Android 用户", "type": "number", "integer": True, "min": 0, "max": 999, "default": 0},
-        {"key": "maxItems", "label": "最多采集条数", "type": "number", "integer": True, "min": 1, "max": 100, "default": 20},
-        {"key": "fetchContent", "label": "读取完整对话正文", "type": "toggle", "default": True},
+        {"key": "maxItems", "label": "最多导入条数", "type": "number", "integer": True, "min": 1, "max": 100, "default": 20},
+        {"key": "fetchContent", "label": "自动补漏（补全对话正文）", "type": "toggle", "default": True},
         {"key": "maxContentChars", "label": "每条对话正文上限字数", "type": "number", "integer": True, "min": 500, "max": 12000, "default": 6000},
     ],
 }
@@ -445,7 +445,7 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
                         if _ensure_app(serial, display, user):
                             _open_sidebar(serial, display)
                 else:
-                    reasons[uid] = "采集时间用尽，没来得及读这条对话的正文"
+                    reasons[uid] = "导入时间用尽，没来得及读这条对话的正文"
                     fetch_content = False
             if body:
                 text = f"{text}\n\n{body}"

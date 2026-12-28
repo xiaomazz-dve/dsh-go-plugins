@@ -399,6 +399,177 @@ def append_items(items: list[dict], cfg: dict) -> int:
         fh.close()
 
 
+# -------------------------------------------------------------------- import
+def _import_messages_to_text(msgs) -> str:
+    parts: list[str] = []
+    for m in msgs:
+        if isinstance(m, str):
+            s = m.strip()
+            if s:
+                parts.append(s)
+            continue
+        if not isinstance(m, dict):
+            continue
+        role = str(
+            m.get("role") or m.get("author") or m.get("sender") or m.get("speaker") or ""
+        ).strip().lower()
+        content = (
+            m.get("content")
+            or m.get("text")
+            or m.get("message")
+            or m.get("body")
+            or m.get("value")
+            or ""
+        )
+        if isinstance(content, list):
+            chunks = []
+            for p in content:
+                if isinstance(p, dict):
+                    chunks.append(str(p.get("text") or p.get("content") or ""))
+                elif isinstance(p, str):
+                    chunks.append(p)
+            content = "".join(chunks)
+        content = str(content or "").strip()
+        if not content:
+            continue
+        if role in ("user", "human"):
+            parts.append("【用户】" + content)
+        elif role in ("assistant", "ai", "bot", "grok", "deepseek"):
+            parts.append("【助手】" + content)
+        else:
+            parts.append(content)
+    return "\n\n".join(parts)
+
+
+def _import_extract(node, out: list[dict], depth: int = 0) -> None:
+    if depth > 8:
+        return
+    if isinstance(node, dict):
+        msgs = None
+        for key in ("messages", "contents", "chats", "conversation", "conversations", "history", "dialog"):
+            v = node.get(key)
+            if isinstance(v, list):
+                msgs = v
+                break
+        title = None
+        for key in ("title", "name", "subject", "topic", "label"):
+            v = node.get(key)
+            if isinstance(v, str) and v.strip():
+                title = v.strip()
+                break
+        if msgs is not None:
+            text = _import_messages_to_text(msgs)
+            if text:
+                out.append({"title": title or "", "text": text})
+                return
+        for v in node.values():
+            _import_extract(v, out, depth + 1)
+    elif isinstance(node, list):
+        for v in node:
+            _import_extract(v, out, depth + 1)
+
+
+def parse_import_text(text: str, source: str) -> list[dict]:
+    text = (text or "").strip()
+    if not text:
+        return []
+    items: list[dict] = []
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if data is not None:
+        _import_extract(data, items)
+    if not items:
+        title = text[:40] + ("…" if len(text) > 40 else "")
+        items.append({"title": title, "text": text})
+    result = []
+    for it in items[:200]:
+        body = str(it.get("text") or "").strip()
+        if not body:
+            continue
+        result.append(
+            {
+                "title": str(it.get("title") or "").strip()[:200],
+                "text": body[:20000],
+            }
+        )
+    return result
+
+
+def parse_import_zip(zip_b64: str, source: str) -> list[dict]:
+    import base64
+    import io
+    import zipfile
+
+    try:
+        raw = base64.b64decode(zip_b64 or "")
+    except Exception:  # noqa: BLE001
+        return []
+    items: list[dict] = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            for name in zf.namelist():
+                if name.endswith((".json", ".txt", ".md")):
+                    try:
+                        content = zf.read(name).decode("utf-8", errors="replace")
+                    except Exception:  # noqa: BLE001
+                        continue
+                    items.extend(parse_import_text(content, source))
+    except Exception:  # noqa: BLE001
+        return []
+    return items
+
+
+def import_preview(text: str, source: str, cfg: dict, zip_b64: str = "") -> dict:
+    source = str(source or "manual").strip().lower()
+    parsed = parse_import_zip(zip_b64, source) if zip_b64 else parse_import_text(text, source)
+    existing = {it["id"]: it for it in load_inbox()}
+    label = source_name(source)
+    items = []
+    for p in parsed:
+        body = p["text"]
+        title = p["title"] or (body[:40] + ("…" if len(body) > 40 else ""))
+        uid = make_id(source, "", body or title)
+        status = "dup" if uid in existing else "new"
+        items.append(
+            {
+                "id": uid,
+                "title": title,
+                "text": body,
+                "source": source,
+                "kind": "conversation",
+                "tags": [label, "对话"],
+                "status": status,
+                "preview": body[:200],
+            }
+        )
+    return {"ok": True, "source": source, "label": label, "items": items}
+
+
+def import_commit(items: list[dict], cfg: dict) -> dict:
+    if not isinstance(items, list):
+        return {"ok": False, "added": 0, "error": "没有可导入的内容"}
+    normalized = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        body = str(it.get("text") or "").strip()
+        if not body:
+            continue
+        normalized.append(
+            {
+                "source": str(it.get("source") or "manual").strip().lower(),
+                "kind": str(it.get("kind") or "conversation"),
+                "title": str(it.get("title") or "").strip(),
+                "text": body,
+                "tags": list(it.get("tags") or [])[:20],
+            }
+        )
+    added = append_items(normalized, cfg)
+    return {"ok": True, "added": added}
+
+
 def parse_datetime(value: str, tz) -> datetime | None:
     try:
         dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
@@ -452,10 +623,10 @@ def write_config_file(raw: dict) -> None:
 def validate_hhmm(text) -> tuple[int, int]:
     match = re.match(r"^(\d{1,2}):(\d{2})$", str(text or "").strip())
     if not match:
-        raise ValueError("采集时刻要写成 HH:MM，例如 08:00")
+        raise ValueError("导入时间要写成 HH:MM，例如 08:00")
     hour, minute = int(match.group(1)), int(match.group(2))
     if not (0 <= hour < 24 and 0 <= minute < 60):
-        raise ValueError("采集时刻不在有效范围内")
+        raise ValueError("导入时间不在有效范围内")
     return hour, minute
 
 
@@ -640,7 +811,7 @@ def save_source_payload(payload: dict) -> dict:
     source_id = str(payload.get("id") or "").strip()
     if source_id:
         if source_id not in raw_sources:
-            raise ValueError("这个采集源不存在")
+            raise ValueError("这个导入来源不存在")
         existing = raw_sources[source_id] if isinstance(raw_sources[source_id], dict) else {}
         source_type = str(existing.get("type") or source_id)
         meta = catalog.get(source_type) or source_meta(source_type, list(catalog.values()))
@@ -650,7 +821,7 @@ def save_source_payload(payload: dict) -> dict:
     else:
         source_type = str(payload.get("type") or "").strip()
         if source_type not in catalog:
-            raise ValueError("没有这个采集器")
+            raise ValueError("没有这个导入方式")
         meta = catalog[source_type]
         source = {"type": source_type}
         is_new = True
@@ -729,7 +900,7 @@ def delete_source_payload(payload: dict) -> dict:
     raw = read_raw_config()
     sources = raw.get("sources")
     if not isinstance(sources, dict) or source_id not in sources:
-        raise ValueError("这个采集源不存在")
+        raise ValueError("这个导入来源不存在")
     del sources[source_id]
     write_config_file(raw)
     status = load_status()
@@ -785,10 +956,13 @@ def collect_all(
         last = parse_datetime(str(collected.get(name, {}).get("at") or ""), now.tzinfo)
         if not force and not source_is_due(source_cfg, cfg, last, now):
             continue
+        status["collecting"] = {"source": name, "label": source_name(name), "at": iso(now)}
+        save_status(status)
         entry = collect_source(name, source_cfg, cfg, now)
         collected[name] = entry
         results[name] = entry
         log(f"collect {name}: ok={entry['ok']} added={entry['added']} error={entry['error']}")
+    status.pop("collecting", None)
     status["collected"] = collected
     if results:
         status["lastCollectAt"] = iso(now)
@@ -1641,7 +1815,7 @@ def ask_today(cfg: dict, question: str, day: str | None = None) -> dict:
             text = str(it.get("text") or "").replace("\n", " ")[:600]
             context_lines.append(f"- [{it.get('source')}] {it.get('title')}：{text}")
     if not context_lines and not daily:
-        return {"ok": False, "day": day, "question": question, "answer": "", "error": "今天还没有记录，先采集或总结再问。"}
+        return {"ok": False, "day": day, "question": question, "answer": "", "error": "今天还没有记录，先导入或总结再问。"}
     if daily:
         summary_context = json.dumps(
             {key: daily.get(key) for key in ("summary", "highlights", "todos", "sections", "learning")},
@@ -3240,6 +3414,15 @@ class Handler(BaseHTTPRequestHandler):
                 with run_guard():
                     data = summarize_day(day, cfg, collect_first=collect_first)
                 self._json(200, {"ok": True, "daily": data})
+            elif url.path == "/import/preview":
+                source = str(body.get("source") or "deepseek")
+                text = str(body.get("text") or "")
+                zip_b64 = str(body.get("zip") or "")
+                self._json(200, import_preview(text, source, cfg, zip_b64))
+            elif url.path == "/import/commit":
+                items = body.get("items")
+                result = import_commit(items if isinstance(items, list) else [], cfg)
+                self._json(200, result)
             elif url.path == "/weekly":
                 days = int(body.get("days", 7))
                 with run_guard():
@@ -3394,7 +3577,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="每日大脑")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("init", help="创建默认配置")
-    p_collect = sub.add_parser("collect", help="立即采集所有来源")
+    p_collect = sub.add_parser("collect", help="立即导入所有来源")
     p_collect.add_argument("--only", nargs="*")
     p_sum = sub.add_parser("summarize", help="生成某天的日报")
     p_sum.add_argument("--date")
@@ -3414,9 +3597,9 @@ def main() -> int:
     p_ing.add_argument("--title", default="")
     p_ing.add_argument("--url", default="")
     sub.add_parser("status", help="显示状态")
-    sub.add_parser("sources", help="输出采集源、调度与可用适配器（JSON）")
-    sub.add_parser("source-save", help="从标准输入保存一个采集源（JSON）")
-    sub.add_parser("source-delete", help="从标准输入删除一个采集源（JSON）")
+    sub.add_parser("sources", help="输出导入来源、调度与可用适配器（JSON）")
+    sub.add_parser("source-save", help="从标准输入保存一个导入来源（JSON）")
+    sub.add_parser("source-delete", help="从标准输入删除一个导入来源（JSON）")
     sub.add_parser("set-summary-time", help="从标准输入设置每日总结时间（JSON）")
     args = parser.parse_args()
     cfg = load_config()

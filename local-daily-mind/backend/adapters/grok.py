@@ -35,7 +35,7 @@ META = {
         {"key": "androidUser", "label": "Android 用户", "type": "number", "integer": True, "min": 0, "max": 999, "default": 0},
         {"key": "autoVpn", "label": "自动开关闪电猫", "type": "toggle", "default": True},
         {"key": "maxItems", "label": "最多读取最近对话数", "type": "number", "integer": True, "min": 1, "max": 20, "default": 8},
-        {"key": "fetchContent", "label": "读取完整对话正文", "type": "toggle", "default": True},
+        {"key": "fetchContent", "label": "自动补漏（补全对话正文）", "type": "toggle", "default": True},
         {"key": "maxContentChars", "label": "每条对话正文上限字数", "type": "number", "integer": True, "min": 500, "max": 12000, "default": 6000},
     ],
 }
