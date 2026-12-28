@@ -153,12 +153,15 @@
     var map = {
       'model-missing': '还没连接 AI 助手。连接后就能继续对话。',
       'unsupported-tools': '当前模型只支持问答，不能帮你改数据或操作 App；可以在设置里换一个支持工具调用的模型。',
-      'network': '没连上模型服务。请检查网络或接口地址后再试一次。',
+      'network': '现在没网，或连不上模型服务；请检查网络或接口地址后再试一次。',
       'http': '模型服务现在有点忙，过一会儿再试。',
       'format': '模型返回的内容格式不对，请换一个模型试试。',
       'busy': '上一条还在处理，请稍等。',
       'pending': '上一个操作还在等你确认，请先点「同意」或「取消」。',
-      'pending-missing': '这个操作已经过期或不存在，请重新说一次。'
+      'pending-missing': '这个操作已经过期或不存在，请重新说一次。',
+      'ai-disabled': 'AI 助手已关闭。你仍然可以记录、查看和编辑本地内容；可在「设置」里重新打开。',
+      'consent-required': '使用 AI 前，请先在「设置 → 隐私与 AI」确认：记录内容会发给你配置的模型服务。',
+      'offline': '现在没网：AI 功能暂时用不了，记录、查看和编辑不受影响。'
     };
     if (map[kind]) return map[kind];
     var msg = String(message || '').trim();
@@ -210,6 +213,29 @@
     return { page: map[tab] || 'today', pageItemId: '' };
   }
 
+  // 模式胶囊的点击行为：默认在当前页直接切换（不跳转）；可选跳转到该模式的独立页面。
+  function agentPillOptions() {
+    return [
+      { value: 'inline', label: '在当前页直接切换', desc: '点胶囊后留在当前对话里切换模式，不跳转' },
+      { value: 'page', label: '跳转到独立页面', desc: '每个模式有自己的全屏页，点胶囊进入该模式的页面' }
+    ];
+  }
+
+  function parseAgentPillBehavior(raw) {
+    var s = String(raw == null ? '' : raw).trim().toLowerCase();
+    return s === 'page' ? 'page' : 'inline';
+  }
+
+  function agentPillBehaviorLabel(value) {
+    return parseAgentPillBehavior(value) === 'page' ? '跳转到独立页面' : '在当前页直接切换';
+  }
+
+  function agentPillBehaviorDesc(value) {
+    return parseAgentPillBehavior(value) === 'page'
+      ? '点胶囊会进入该模式的独立全屏页（每个模式各保留一页）'
+      : '点胶囊会在当前对话里直接切换模式，不跳转';
+  }
+
   return {
     buildShareItem: buildShareItem,
     backAction: backAction,
@@ -228,6 +254,10 @@
     agentErrorText: agentErrorText,
     agentToolsSummary: agentToolsSummary,
     agentPendingView: agentPendingView,
-    agentPageContext: agentPageContext
+    agentPageContext: agentPageContext,
+    agentPillOptions: agentPillOptions,
+    parseAgentPillBehavior: parseAgentPillBehavior,
+    agentPillBehaviorLabel: agentPillBehaviorLabel,
+    agentPillBehaviorDesc: agentPillBehaviorDesc
   };
 });

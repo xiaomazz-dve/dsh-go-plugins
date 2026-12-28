@@ -49,6 +49,15 @@
     thinkLoading: false,
     model: null,
     modelTest: null,
+    prefs: null,
+    privacy: null,
+    dataStats: null,
+    snapshots: [],
+    categoriesData: null,
+    prefsDraftPersonality: '',
+    prefsAiOffConfirm: false,
+    skipInputRestore: false,
+    online: (typeof navigator === 'undefined' || navigator.onLine !== false),
     assistant: {
       open: false,
       mode: 'qa',
@@ -69,7 +78,11 @@
       stick: false,
       cancelRequested: false,
       logs: [],
-      reqSeq: 0
+      reqSeq: 0,
+      pageMode: '',
+      mainMode: 'qa',
+      savedPages: {},
+      savedMain: null
     },
     showAllCandidates: false,
     showAllTodos: false,
@@ -80,6 +93,7 @@
   var inboxSeq = 0;
   var searchTimer = null;
   var toastTimer = null;
+  var AGENT_PILL_KEY = 'dm_agent_pill_behavior';
 
   // ------------------------------------------------------------ helpers
   function todayStr() {
@@ -228,6 +242,10 @@
   function modelErrorPrimary(err) {
     var kind = (err && err.kind) || '';
     if (!kind && err && err.status === 401) kind = 'model-missing';
+    if (kind === 'offline') return '现在没网：AI 功能要联网才能用；本地记录、编辑和查看照常。';
+    if (kind === 'ai-disabled') return (err && err.message) || 'AI 助手已关闭；本地功能照常可用。';
+    if (kind === 'consent-required') return (err && err.message) || '使用 AI 前，请先确认记录内容会发给模型服务。';
+    if (kind === 'network') return '现在没网，或连不上模型服务；请检查网络或接口地址后再试。';
     if (kind === 'model-missing') return '还没配置可用的模型，去设置里填写 API Key';
     var msg = (err && err.message) || '';
     if (msg.indexOf('{"error"') !== -1 || msg.indexOf('{ "error"') !== -1) {
@@ -239,11 +257,86 @@
   function modelNoticeHtml(err, extra) {
     var kind = (err && err.kind) || (err && err.status === 401 ? 'model-missing' : '');
     var primary = modelErrorPrimary(err);
-    var btn = kind === 'model-missing'
-      ? ' <button class="btn-link" data-act="open-settings">去设置</button>'
-      : '';
+    var btn = '';
+    if (kind === 'model-missing') btn = ' <button class="btn-link" data-act="open-settings">去设置</button>';
+    else if (kind === 'consent-required' || kind === 'ai-disabled') btn = ' <button class="btn-link" data-act="open-prefs">去设置</button>';
     var copyBtn = ' <button class="btn-link" data-act="copy-error" data-text="' + esc(primary) + '">复制</button>';
     return '<div class="notice warn"><div class="grow">' + esc(primary) + btn + copyBtn + '</div></div>' + (extra || '');
+  }
+
+  // ------------------------------------------------------- 离线 / AI 可用性 / 个人化
+  function aiName() {
+    var p = state.prefs && state.prefs.personalization;
+    return (p && p.aiName) || 'AI 助手';
+  }
+
+  function themeOf() {
+    var p = state.prefs && state.prefs.personalization;
+    return (p && p.theme) || 'system';
+  }
+
+  function effectiveTheme() {
+    var t = themeOf();
+    if (t === 'dark' || t === 'light') return t;
+    try {
+      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
+    } catch (e) { /* ignore */ }
+    return 'light';
+  }
+
+  function applyTheme() {
+    try {
+      document.documentElement.setAttribute('data-theme', effectiveTheme());
+      var meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute('content', effectiveTheme() === 'dark' ? '#11151f' : '#f7f5f0');
+    } catch (e) { /* ignore */ }
+  }
+
+  function homeLayout() {
+    var valid = ['progress', 'summary', 'ask', 'review'];
+    var p = state.prefs && state.prefs.personalization;
+    var order = (p && Array.isArray(p.homeCards) && p.homeCards.length) ? p.homeCards.slice() : valid.slice();
+    var hidden = (p && Array.isArray(p.homeHidden)) ? p.homeHidden : [];
+    var out = [];
+    for (var i = 0; i < order.length; i++) {
+      var key = order[i];
+      if (valid.indexOf(key) === -1) continue;
+      if (key !== 'progress' && hidden.indexOf(key) !== -1) continue;
+      if (out.indexOf(key) === -1) out.push(key);
+    }
+    if (out.indexOf('progress') === -1) out.unshift('progress');
+    return out;
+  }
+
+  // 联网 AI 功能是否可用：没网 / AI 关闭 / 还没确认数据使用 / 没配模型，分别说清楚。
+  function aiBlock() {
+    if (state.online === false) {
+      return { kind: 'offline', message: '现在没网：AI 总结、问今天和规划要联网才能用；记录、查看和编辑照常。' };
+    }
+    var pr = state.privacy && state.privacy.privacy;
+    if (pr) {
+      if (pr.aiEnabled === false) {
+        return { kind: 'ai-disabled', message: 'AI 助手已关闭。你仍然可以记录、查看和编辑本地内容；可在「设置」里重新打开。' };
+      }
+      if (pr.aiConsent === false) {
+        return { kind: 'consent-required', message: '使用 AI 前，请先在「设置 → 隐私与 AI」确认：记录内容会发给你配置的模型服务。' };
+      }
+    }
+    if (state.model && !agentModelReady()) {
+      return { kind: 'model-missing', message: '还没配置可用的模型，去设置里填写 API Key；本地记录、查看和编辑照常可用。' };
+    }
+    return null;
+  }
+
+  function offlineBannerHtml() {
+    if (state.online !== false) return '';
+    return '<div class="notice warn offline-banner"><div class="grow">现在没网：查看、编辑记录、行动和历史总结照常；AI 总结、问今天和规划要联网才能用。</div></div>';
+  }
+
+  function privacyBannerHtml() {
+    var pr = state.privacy && state.privacy.privacy;
+    if (!pr || pr.aiConsent !== false) return '';
+    return '<div class="notice info privacy-banner"><div class="grow">还没确认 AI 数据使用：记录内容会发给你配置的模型服务。 <button class="btn-link" data-act="open-prefs">去确认</button></div></div>';
   }
 
   // ------------------------------------------------------------ loading
@@ -365,6 +458,27 @@
     render();
   }
 
+  async function loadPreferences() {
+    try { state.prefs = await api('/personalization'); } catch (e) { /* 保留旧值 */ }
+    try { state.privacy = await api('/privacy'); } catch (e) { /* 保留旧值 */ }
+    try { state.categoriesData = await api('/categories'); } catch (e) { /* 保留旧值 */ }
+    applyTheme();
+    render();
+  }
+
+  async function loadDataStats() {
+    try { state.dataStats = await api('/data/stats'); } catch (e) { /* 保留旧值 */ }
+    render();
+  }
+
+  async function loadSnapshots() {
+    try {
+      var res = await api('/backup/snapshots');
+      state.snapshots = res.snapshots || [];
+    } catch (e) { /* 保留旧值 */ }
+    render();
+  }
+
   // ------------------------------------------------------------ AI 助手
   function agentMeta(mode) {
     return Logic.agentModeMeta ? Logic.agentModeMeta(mode) : { label: mode || '问答', hint: '', write: false };
@@ -411,6 +525,7 @@
 
   function openAssistant() {
     var a = state.assistant;
+    if (a.pageMode) agentEnterMain();
     a.open = true;
     a.showHistory = false;
     a.delConfirm = '';
@@ -434,20 +549,139 @@
     loadModel();
   }
 
+  // 模式胶囊的点击行为（localStorage，默认“在当前页直接切换”）
+  function agentPillBehavior() {
+    var raw = '';
+    try { raw = localStorage.getItem(AGENT_PILL_KEY) || ''; } catch (e) { raw = ''; }
+    if (Logic.parseAgentPillBehavior) return Logic.parseAgentPillBehavior(raw);
+    return raw === 'page' ? 'page' : 'inline';
+  }
+
+  function setAgentPillBehavior(value) {
+    var v = Logic.parseAgentPillBehavior ? Logic.parseAgentPillBehavior(value) : (value === 'page' ? 'page' : 'inline');
+    try { localStorage.setItem(AGENT_PILL_KEY, v); } catch (e) { /* ignore */ }
+    if (v === 'inline' && state.assistant.pageMode) agentEnterMain();
+    render();
+    toast(v === 'page' ? '点模式胶囊会进入该模式的独立页面' : '点模式胶囊会在当前页直接切换');
+  }
+
+  var AGENT_PAGE_FIELDS = ['conversationId', 'pending', 'error', 'errorKind', 'lastUserMessage', 'input'];
+
+  function agentSnapshot() {
+    var a = state.assistant;
+    var snap = { messages: (a.messages || []).slice() };
+    for (var i = 0; i < AGENT_PAGE_FIELDS.length; i++) snap[AGENT_PAGE_FIELDS[i]] = a[AGENT_PAGE_FIELDS[i]];
+    return snap;
+  }
+
+  function agentRestoreSnapshot(snap) {
+    var a = state.assistant;
+    if (!snap) {
+      a.conversationId = ''; a.messages = []; a.pending = null;
+      a.error = ''; a.errorKind = ''; a.lastUserMessage = ''; a.input = '';
+      return;
+    }
+    a.messages = Array.isArray(snap.messages) ? snap.messages.slice() : [];
+    for (var i = 0; i < AGENT_PAGE_FIELDS.length; i++) {
+      var k = AGENT_PAGE_FIELDS[i];
+      if (k === 'pending') a.pending = snap.pending || null;
+      else a[k] = snap[k] == null ? '' : snap[k];
+    }
+  }
+
+  // 返回“AI 助手”主页面（从某个模式的独立页面回来时恢复主页面自己的对话状态）。
+  function agentEnterMain() {
+    var a = state.assistant;
+    if (!a.pageMode) return;
+    a.savedPages[a.pageMode] = agentSnapshot();
+    agentRestoreSnapshot(a.savedMain);
+    a.pageMode = '';
+    a.mode = a.mainMode || 'qa';
+    a.showHistory = false;
+    a.loading = false; a.sending = false; a.cancelRequested = false;
+    a.reqSeq = (a.reqSeq || 0) + 1;
+    a.stick = true;
+    a.delConfirm = ''; a.clearConfirm = false;
+  }
+
+  // 进入某个模式的独立全屏页；每个模式各自保留自己的对话状态。
+  function agentEnterPage(mode) {
+    var a = state.assistant;
+    if (!mode || a.pageMode === mode) return;
+    if (!a.pageMode) {
+      a.savedMain = agentSnapshot();
+      a.mainMode = a.mode || 'qa';
+    } else {
+      a.savedPages[a.pageMode] = agentSnapshot();
+    }
+    agentRestoreSnapshot(a.savedPages[mode] || null);
+    a.pageMode = mode;
+    a.mode = mode;
+    a.showHistory = false;
+    a.loading = false; a.sending = false; a.cancelRequested = false;
+    a.reqSeq = (a.reqSeq || 0) + 1;
+    a.stick = true;
+    a.delConfirm = ''; a.clearConfirm = false;
+  }
+
+  // 助手页左上角返回：历史 → 对话；模式独立页 → AI 助手主页；主页 → 关闭助手。
+  function agentHeaderBack() {
+    var a = state.assistant;
+    if (a.showHistory) {
+      a.showHistory = false;
+      a.delConfirm = ''; a.clearConfirm = false;
+      render();
+      return;
+    }
+    if (a.pageMode) {
+      agentEnterMain();
+      render();
+      return;
+    }
+    closeAssistant();
+  }
+
+  function agentPillSettingHtml() {
+    var cur = agentPillBehavior();
+    var opts = Logic.agentPillOptions ? Logic.agentPillOptions() : [
+      { value: 'inline', label: '在当前页直接切换', desc: '' },
+      { value: 'page', label: '跳转到独立页面', desc: '' }
+    ];
+    var html = '<div class="field">' +
+      '<label>点模式胶囊时</label>' +
+      '<div class="segmented two" role="group" aria-label="点模式胶囊时的行为">';
+    opts.forEach(function (o) {
+      var on = cur === o.value;
+      html += '<button type="button" class="' + (on ? 'active' : '') + '" data-act="agent-pill-behavior" data-value="' + esc(o.value) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(o.label) + '</button>';
+    });
+    html += '</div><div class="hint">' +
+      (cur === 'page'
+        ? '每个模式有自己的独立页面，点胶囊会进入该模式的全屏页。'
+        : '点胶囊会在当前对话里直接切换模式，不跳转。') +
+      '此项立即生效，保存在这台手机上。</div></div>';
+    return html;
+  }
+
   function assistantHtml() {
     var a = state.assistant;
     var meta = agentMeta(a.mode);
+    var titleHtml = '历史对话';
+    if (!a.showHistory) {
+      titleHtml = a.pageMode ? esc(meta.label) : (esc(aiName()) + ' · ' + esc(meta.label));
+    }
+    var subText = a.showHistory ? '只保存在这台手机上' : (a.pageMode ? '独立页面 · ' + meta.hint : meta.hint);
     var html = '<div class="assistant-panel">';
     html += '<header class="assistant-head">' +
-      '<button class="icon-btn" data-act="agent-close" aria-label="关闭 AI 助手">←</button>' +
-      '<div class="grow"><h2>' + (a.showHistory ? '历史对话' : 'AI 助手 · ' + esc(meta.label)) + '</h2>' +
-      '<p class="tiny muted">' + esc(a.showHistory ? '只保存在这台手机上' : meta.hint) + '</p></div>' +
+      '<button class="icon-btn" data-act="agent-back" aria-label="' + (a.pageMode ? '返回 AI 助手' : '关闭 AI 助手') + '">←</button>' +
+      '<div class="grow"><h2>' + titleHtml + '</h2>' +
+      '<p class="tiny muted">' + esc(subText) + '</p></div>' +
       (a.messages.length && !a.showHistory ? '<button class="btn small ghost" data-act="agent-new">＋ 新对话</button>' : '') +
       '<button class="btn small ghost" data-act="agent-history">' + (a.showHistory ? '返回' : '历史') + '</button>' +
       '</header>';
     if (a.showHistory) {
       html += assistantHistoryHtml();
     } else {
+      html += assistantPillBarHtml();
       html += '<div class="assistant-body">' + assistantBodyHtml() + '</div>';
       html += assistantComposerHtml();
     }
@@ -458,10 +692,25 @@
   function assistantBodyHtml() {
     var a = state.assistant;
     var html = '';
+    var block = aiBlock();
+    if (block && block.kind !== 'model-missing') {
+      var settingsBtn = (block.kind === 'consent-required' || block.kind === 'ai-disabled')
+        ? '<button class="btn primary block" data-act="open-prefs">去设置</button>'
+        : '';
+      var title = block.kind === 'offline' ? '现在没网' : block.kind === 'ai-disabled' ? 'AI 助手已关闭' : '先确认一下 AI 数据使用';
+      return '<div class="assistant-welcome">' +
+        '<div class="assistant-orb" aria-hidden="true">✦</div>' +
+        '<h3>' + esc(title) + '</h3>' +
+        '<p class="muted">' + esc(block.message) + '</p>' + settingsBtn +
+        '<p class="tiny muted mt-8">记录、查看和编辑本地内容不受影响。</p>' +
+        '</div>';
+    }
     if (!agentModelReady()) {
       return assistantNoModelHtml();
     }
-    html += assistantModeHtml();
+    if (a.capability && a.capability.supported === false) {
+      html += '<div class="notice warn"><div class="grow">当前模型只支持问答，不能帮你改待办、学习计划或操作 App。<button class="btn-link" data-act="agent-open-settings">去换模型</button></div></div>';
+    }
     if (!a.messages.length) {
       html += assistantWelcomeHtml();
     } else {
@@ -471,22 +720,22 @@
     return html;
   }
 
-  function assistantModeHtml() {
+  // 三个模式做成胶囊，固定在消息列表上方（不随对话滚动）；当前模式高亮。
+  function assistantPillBarHtml() {
     var a = state.assistant;
     var modes = ['qa', 'operate', 'teach'];
-    var html = '<div class="segmented assistant-modes" role="tablist" aria-label="选择 AI 模式">';
+    var html = '<div class="assistant-pillbar" id="assistant-pillbar">' +
+      '<div class="agent-pills" role="tablist" aria-label="选择 AI 模式">';
     for (var i = 0; i < modes.length; i++) {
       var m = modes[i];
       var on = a.mode === m;
       var allowed = agentModeAllowed(m);
-      html += '<button type="button" role="tab" aria-selected="' + (on ? 'true' : 'false') + '" class="' + (on ? 'active' : '') + '" data-act="agent-mode" data-mode="' + m + '"' +
+      html += '<button type="button" role="tab" aria-selected="' + (on ? 'true' : 'false') + '" class="agent-pill' + (on ? ' active' : '') + '" data-act="agent-mode" data-mode="' + m + '"' +
         (allowed ? '' : ' disabled aria-disabled="true" title="当前模型只支持问答"') + '>' + esc(agentMeta(m).label) + '</button>';
     }
-    html += '</div>';
-    if (a.capability && a.capability.supported === false) {
-      html += '<div class="notice warn"><div class="grow">当前模型只支持问答，不能帮你改待办、学习计划或操作 App。<button class="btn-link" data-act="agent-open-settings">去换模型</button></div></div>';
-    }
-    html += '<p class="agent-mode-hint tiny muted">' + esc(agentMeta(a.mode).hint) + '</p>';
+    html += '</div>' +
+      '<button type="button" class="agent-pill-settings" data-act="open-prefs" aria-label="AI 助手设置" title="AI 助手设置">助手设置</button>' +
+      '</div>';
     return html;
   }
 
@@ -595,7 +844,7 @@
 
   function assistantComposerHtml() {
     var a = state.assistant;
-    if (!agentModelReady()) return '';
+    if (!agentModelReady() || aiBlock()) return '';
     var disabled = a.loading || !!a.pending;
     var placeholder = a.pending ? '请先确认或取消上面的操作' : '问点什么，或说说想做什么…';
     var btn = a.loading && !a.pending
@@ -675,6 +924,12 @@
     if (!content || a.loading || a.sending) return;
     if (a.pending) { toast('请先确认或取消上面的操作'); return; }
     if (content.length > 4000) { toast('内容太长了，请分成几次发', true); return; }
+    var blocked = aiBlock();
+    if (blocked) {
+      a.error = blocked.message; a.errorKind = blocked.kind;
+      render();
+      return;
+    }
     if (!agentModelReady()) {
       a.error = '还没连接 AI 助手。'; a.errorKind = 'model-missing';
       render();
@@ -772,7 +1027,8 @@
     if (a.loading) return;
     if (a.pending) { toast('请先确认或取消上面的操作'); return; }
     a.conversationId = ''; a.messages = []; a.pending = null;
-    a.error = ''; a.errorKind = ''; a.mode = 'qa'; a.input = '';
+    a.error = ''; a.errorKind = ''; a.input = '';
+    a.mode = a.pageMode ? a.pageMode : 'qa';
     a.showHistory = false; a.lastUserMessage = ''; a.stick = true;
     render();
     loadAssistantMeta();
@@ -787,7 +1043,17 @@
       return;
     }
     if (a.pending) { toast('请先确认或取消上面的操作'); return; }
-    if (a.mode === mode) return;
+    if (agentPillBehavior() === 'page') {
+      // 跳转模式：进入该模式的独立全屏页（每个模式各自保留自己的对话）
+      if (a.pageMode === mode) return;
+      agentEnterPage(mode);
+      render();
+      return;
+    }
+    // 默认：留在当前页直接切换模式，不跳转
+    var wasPage = !!a.pageMode;
+    if (wasPage) agentEnterMain();
+    if (a.mode === mode) { if (wasPage) render(); return; }
     a.mode = mode;
     render();
   }
@@ -801,10 +1067,16 @@
     try {
       var res = await api('/agent/conversation?id=' + encodeURIComponent(id));
       var conv = (res && res.conversation) || {};
+      var newMode = conv.mode || 'qa';
+      if (!agentModeAllowed(newMode)) newMode = 'qa';
+      if (a.pageMode && a.pageMode !== newMode) {
+        // 独立页面模式下打开另一模式的对话：先保留当前这页，再切到对应模式的页
+        a.savedPages[a.pageMode] = agentSnapshot();
+        a.pageMode = newMode;
+      }
       a.conversationId = conv.id || id;
-      a.mode = conv.mode || 'qa';
+      a.mode = newMode;
       a.messages = (conv.messages || []).map(function (m) { return { role: m.role, content: m.content || '' }; });
-      if (!agentModeAllowed(a.mode)) a.mode = 'qa';
       a.pending = null;
     } catch (e) {
       a.error = e.message || '历史对话加载失败';
@@ -822,8 +1094,14 @@
     try {
       await api('/agent/conversation/delete', { method: 'POST', body: { id: id } });
       if (a.conversationId === id) {
-        a.conversationId = ''; a.messages = []; a.pending = null; a.mode = 'qa';
+        a.conversationId = ''; a.messages = []; a.pending = null;
+        a.mode = a.pageMode ? a.pageMode : 'qa';
       }
+      a.savedPages = a.savedPages || {};
+      for (var pk in a.savedPages) {
+        if (a.savedPages[pk] && a.savedPages[pk].conversationId === id) a.savedPages[pk] = null;
+      }
+      if (a.savedMain && a.savedMain.conversationId === id) a.savedMain = null;
       a.conversations = (a.conversations || []).filter(function (c) { return c.id !== id; });
       toast('已删除这段对话');
       render();
@@ -840,7 +1118,9 @@
     try {
       await api('/agent/conversation/delete', { method: 'POST', body: { all: true } });
       a.conversations = [];
-      a.conversationId = ''; a.messages = []; a.pending = null; a.mode = 'qa';
+      a.conversationId = ''; a.messages = []; a.pending = null;
+      a.mode = a.pageMode ? a.pageMode : 'qa';
+      a.savedPages = {}; a.savedMain = null;
       toast('已清空历史对话');
       render();
       loadAssistantMeta();
@@ -926,6 +1206,8 @@
     if (state.thinkLoading || !state.detail) return;
     var item = state.detail.item || (state.detail.session && state.detail.session.item);
     if (!item || !item.id) { toast('这条记录已经不见了', true); return; }
+    var blocked = aiBlock();
+    if (blocked) { toast(blocked.message, true); return; }
     var mode = state.thinkMode || 'followup';
     var text = (state.thinkText || '').trim();
     if (mode !== 'organize' && !text) {
@@ -968,6 +1250,8 @@
 
   async function generateDaily() {
     if (state.generating) return;
+    var blocked = aiBlock();
+    if (blocked) { toast(blocked.message, true); return; }
     state.generating = true;
     render();
     try {
@@ -985,6 +1269,8 @@
 
   async function generateReport() {
     if (state.generating) return;
+    var blocked = aiBlock();
+    if (blocked) { toast(blocked.message, true); return; }
     state.generating = true;
     render();
     try {
@@ -1005,6 +1291,14 @@
     if (state.ask.loading) return;
     var q = (state.ask.question || '').trim();
     if (!q) { toast('先写下想问的问题', true); return; }
+    var blocked = aiBlock();
+    if (blocked) {
+      state.ask.error = blocked.message;
+      state.ask.errorKind = blocked.kind;
+      state.ask.result = null;
+      render();
+      return;
+    }
     state.ask.loading = true;
     state.ask.result = null;
     state.ask.error = '';
@@ -1164,6 +1458,8 @@
   // ------------------------------------------------------------ item manage
   async function summarizeItem(itemId, force) {
     if (state.summarizeLoading) return;
+    var blocked = aiBlock();
+    if (blocked) { toast(blocked.message, true); return; }
     state.summarizeLoading = true;
     render();
     try {
@@ -1302,6 +1598,12 @@
   }
 
   async function generatePlan(spec) {
+    var blocked = aiBlock();
+    if (blocked) {
+      state.sheet = { type: 'plan', loading: false, draft: null, related: [], topic: spec, error: blocked.message, errorKind: blocked.kind };
+      render();
+      return;
+    }
     state.sheet = { type: 'plan', loading: true, draft: null, related: [], topic: spec, error: '', errorKind: '' };
     render();
     try {
@@ -1484,7 +1786,8 @@
     var view = document.getElementById('view');
     var sheetRoot = document.getElementById('sheet-root');
     if (!view || !sheetRoot) return;
-    var snap = Logic.snapshotInputs ? Logic.snapshotInputs(document) : [];
+    var snap = (state.skipInputRestore || !Logic.snapshotInputs) ? [] : Logic.snapshotInputs(document);
+    state.skipInputRestore = false;
     var active = document.activeElement;
     var activeId = active && active.id ? active.id : '';
     var selStart = active && typeof active.selectionStart === 'number' ? active.selectionStart : null;
@@ -1506,6 +1809,10 @@
     view.innerHTML = viewHtml();
     var sheetKey = state.sheet ? sheetKeyOf(state.sheet) : '';
     sheetRoot.innerHTML = state.sheet ? sheetHtml() : '';
+    if (state.sheet && state.sheet.type === 'data' && state.sheet.view === 'clear') {
+      var focusEl = document.getElementById(state.sheet.step === 'confirm2' ? 'bk-clear-cancel2' : 'bk-clear-cancel');
+      if (focusEl) { try { focusEl.focus(); } catch (e) { /* ignore */ } }
+    }
     var agentRoot = document.getElementById('assistant-root');
     if (agentRoot) {
       agentRoot.className = 'assistant-root' + (state.assistant.open ? ' open' : '');
@@ -1549,6 +1856,8 @@
     return [
       sheet.type || '',
       sheet.id || '',
+      sheet.view || '',
+      sheet.step || '',
       sheet.view ? 'view' : '',
       sheet.loading ? 'loading' : '',
       sheet.draft ? (sheet.draft.id || sheet.draft.topic || '') : '',
@@ -1566,11 +1875,12 @@
   }
 
   function viewHtml() {
-    if (state.tab === 'today') return todayHtml();
-    if (state.tab === 'inbox') return inboxHtml();
-    if (state.tab === 'reports') return reportsHtml();
-    if (state.tab === 'action') return actionHtml();
-    return '';
+    var page = '';
+    if (state.tab === 'today') page = todayHtml();
+    else if (state.tab === 'inbox') page = inboxHtml();
+    else if (state.tab === 'reports') page = reportsHtml();
+    else if (state.tab === 'action') page = actionHtml();
+    return offlineBannerHtml() + privacyBannerHtml() + page;
   }
 
   // ------------------------------------------------------------ 今日
@@ -1582,7 +1892,6 @@
       }
       return '<div class="card empty"><span class="loading"></span> <span class="muted small">正在读取今天的记录…</span></div>';
     }
-    var daily = t.daily;
     var html = '';
     if (t.failedSources && t.failedSources.length) {
       html += '<div class="notice warn"><span>⚠️</span><div class="grow">来源导入失败：' + t.failedSources.map(function (s) {
@@ -1590,10 +1899,22 @@
       }).join('、') + '</div></div>';
     }
     if (state.todayError) html += '<div class="notice danger"><div class="grow">刷新失败：' + esc(state.todayError) + '</div></div>';
+    var cards = {
+      progress: todayProgressHtml(),
+      summary: todaySummaryCardHtml(t),
+      ask: askCardHtml(),
+      review: todayReviewCardHtml(t)
+    };
+    var layout = homeLayout();
+    for (var i = 0; i < layout.length; i++) {
+      html += cards[layout[i]] || '';
+    }
+    return html;
+  }
 
-    html += todayProgressHtml();
-
-    html += '<div class="card hero" id="today-summary">';
+  function todaySummaryCardHtml(t) {
+    var daily = t.daily;
+    var html = '<div class="card hero" id="today-summary">';
     if (daily) {
       html += '<div class="card-head"><div><h3 class="card-title">今天的总结</h3><p class="card-sub">' + esc(fmtDateTime(daily.generatedAt)) + ' · ' + (daily.itemCount || 0) + ' 条记录</p></div><button class="btn-link" data-act="gen-today" ' + (state.generating ? 'disabled' : '') + '>' + (state.generating ? '生成中…' : '重新生成') + '</button></div>';
       if (daily.error) {
@@ -1615,10 +1936,11 @@
       html += '<div class="empty" style="padding:14px 4px 8px"><div class="empty-icon">🌤️</div><div class="empty-title">' + esc(fmtDateCN(t.date)) + ' 还没有总结</div><div class="empty-text">今天已有 ' + (t.counts.today || 0) + ' 条记录。点下面的按钮生成今天的总结。</div><button class="btn primary" data-act="gen-today" ' + (state.generating ? 'disabled' : '') + '>' + (state.generating ? '正在生成…' : '生成今日总结') + '</button></div>';
     }
     html += '</div>';
+    return html;
+  }
 
-    html += askCardHtml();
-
-    html += '<div class="card"><div class="card-head"><div><h3 class="card-title">回顾</h3><p class="card-sub">最近 7 天里值得回看的，最多 3 条</p></div></div>';
+  function todayReviewCardHtml(t) {
+    var html = '<div class="card"><div class="card-head"><div><h3 class="card-title">回顾</h3><p class="card-sub">最近 7 天里值得回看的，最多 3 条</p></div></div>';
     if (!t.review || !t.review.length) {
       html += '<p class="muted small mb-0">今天没有需要回顾的条目。</p>';
     } else {
@@ -2037,6 +2359,11 @@
     var body = '';
     if (s.type === 'add') body = addSheetHtml();
     else if (s.type === 'settings') body = settingsSheetHtml();
+    else if (s.type === 'prefs') body = prefsSheetHtml();
+    else if (s.type === 'homecards') body = homecardsSheetHtml();
+    else if (s.type === 'categories') body = categoriesSheetHtml();
+    else if (s.type === 'privacy') body = privacySheetHtml();
+    else if (s.type === 'data') body = dataSheetHtml();
     else if (s.type === 'item') body = itemSheetHtml();
     else if (s.type === 'item-edit') body = itemEditSheetHtml();
     else if (s.type === 'plan') body = planSheetHtml();
@@ -2106,6 +2433,575 @@
       testHtml +
       '<div class="row" style="gap:8px"><button class="btn primary grow" data-act="settings-save">保存</button><button class="btn grow" data-act="settings-test">保存并测试</button></div>' +
       '<button class="btn ghost block mt-8" data-act="close-sheet">完成</button>';
+  }
+
+  // ------------------------------------------------------- 设置 / 个人化 / 隐私
+  function fmtBytes(n) {
+    var v = Number(n) || 0;
+    if (v < 1024) return v + ' B';
+    if (v < 1024 * 1024) return (v / 1024).toFixed(1) + ' KB';
+    return (v / 1048576).toFixed(1) + ' MB';
+  }
+
+  function dataCountsLine(c) {
+    c = c || {};
+    var parts = [];
+    parts.push((c.inbox || 0) + ' 条记录');
+    parts.push((c.daily || 0) + ' 份日报');
+    if (c.weekly) parts.push(c.weekly + ' 份周报月报');
+    if (c.plans) parts.push(c.plans + ' 份学习计划');
+    if (c.thinking) parts.push(c.thinking + ' 份深入思考');
+    if (c.conversations) parts.push(c.conversations + ' 段 AI 对话');
+    return parts.join(' · ');
+  }
+
+  function openPrefsSheet() {
+    state.prefsAiOffConfirm = false;
+    state.prefsDraftPersonality = '';
+    state.sheet = { type: 'prefs' };
+    render();
+    loadPreferences();
+  }
+
+  function prefsSheetHtml() {
+    var p = (state.prefs && state.prefs.personalization) || { aiName: 'AI 助手', personality: 'warm', extraInstructions: '', systemPrompt: '', theme: 'system', homeCards: [], homeHidden: [] };
+    var meta = (state.prefs && state.prefs.meta) || { personalities: [], themes: [] };
+    var pr = (state.privacy && state.privacy.privacy) || { aiEnabled: true, aiConsent: true, aiAccess: {} };
+    var scopes = (state.privacy && state.privacy.scopes) || [];
+    var m = state.model || {};
+    var personality = state.prefsDraftPersonality || p.personality || 'warm';
+    var html = sheetHeader('设置', '<p class="tiny muted">数据只保存在这台手机上；不需要账号，也不会自动上传到我们的服务器。</p>');
+    if (state.prefsAiOffConfirm) {
+      html += '<div class="notice danger" role="alertdialog" aria-label="关闭 AI 助手确认"><div class="grow">关闭 AI 助手？已有的记录、报告和对话不会删除；之后可随时再打开。</div><div class="row" style="gap:8px;margin-top:8px"><button class="btn grow" data-act="prefs-ai-off-cancel">取消</button><button class="btn danger grow" data-act="prefs-ai-off-confirm">关闭</button></div></div>';
+    }
+    html += '<div class="card">' +
+      '<div class="card-head"><div><h3 class="card-title">AI 助手</h3><p class="card-sub">' + (agentModelReady() ? '已连接' : '未连接模型') + ' · ' + esc(m.name || '未配置模型') + '</p></div><button class="btn small" data-act="open-settings">模型配置 ›</button></div>' +
+      '<div class="switch-row"><span class="small">启用 AI 助手<div class="tiny muted">关闭后 AI 入口和 AI 接口不可用；记录、报告、行动照常使用。</div></span><input id="pf-ai-enabled-' + (pr.aiEnabled === false ? 'off' : 'on') + '" type="checkbox" data-act="prefs-toggle-ai" ' + (pr.aiEnabled === false ? '' : 'checked') + '></div>' +
+      (pr.aiConsent === true
+        ? '<div class="notice good"><div class="grow">已确认：使用 AI 时，记录内容会发给你配置的模型服务。<button class="btn-link" data-act="prefs-revoke-consent">收回确认</button></div></div>'
+        : '<div class="notice warn"><div class="grow">还没确认：使用 AI 时，今天的记录、你的问题等会发给你配置的模型服务；不会上传整个数据库。<button class="btn-link" data-act="prefs-consent">同意并启用</button></div></div>') +
+      '<div class="field"><label>AI 名称（最多 12 个字）</label><input id="pf-name" type="text" maxlength="12" value="' + esc(p.aiName || 'AI 助手') + '"></div>' +
+      '<div class="field"><label>AI 性格</label><div class="chips" id="pf-personality" role="group" aria-label="AI 性格">' + (meta.personalities || []).map(function (row) {
+        var on = personality === row.key;
+        return '<button type="button" class="chip' + (on ? ' active' : '') + '" data-act="prefs-personality" data-key="' + esc(row.key) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(row.label) + '</button>';
+      }).join('') + '</div><div class="hint">只影响说话方式，不影响它能做什么。</div></div>' +
+      '<div class="field"><label>额外要求（可选）</label><textarea id="pf-extra" maxlength="2000" placeholder="例如：回答更口语化、多列行动项…">' + esc(p.extraInstructions || '') + '</textarea><div class="hint">会追加到默认提示里；改坏了可以恢复默认。</div></div>' +
+      '<details class="adv"><summary>高级：完整提示词</summary><div class="field"><textarea id="pf-system" maxlength="8000" placeholder="留空使用默认提示词">' + esc(p.systemPrompt || '') + '</textarea><div class="hint">改动可能影响总结与助手的表现；安全规则（不编造、不假装已执行、改数据前先问你）始终保留。</div></div><button class="btn small" data-act="prefs-reset-prompt">恢复默认提示词</button></details>' +
+      agentPillSettingHtml() +
+      '<button class="btn primary block mt-8" data-act="prefs-save">保存 AI 助手设置</button>' +
+      '</div>';
+    html += '<div class="card"><div class="card-head"><div><h3 class="card-title">AI 能访问的内容</h3><p class="card-sub">关闭后，AI 无法读取对应内容；本地功能不受影响。</p></div></div>' +
+      scopes.map(function (sc) {
+        return '<div class="switch-row"><span class="small">' + esc(sc.title) + '<div class="tiny muted">' + esc(sc.hint) + '</div></span><input id="pf-scope-' + esc(sc.key) + '-' + (sc.enabled ? 'on' : 'off') + '" type="checkbox" data-act="prefs-scope" data-key="' + esc(sc.key) + '" ' + (sc.enabled ? 'checked' : '') + '></div>';
+      }).join('') +
+      '<div class="switch-row"><span class="small">修改数据前先询问我<div class="tiny muted">每次改数据前都会先问你，不能关闭；AI 不会删除数据、清空记录或改模型密钥。</div></span><span class="badge">固定规则 · 不可关闭</span></div>' +
+      '</div>';
+    html += '<div class="card"><div class="card-head"><div><h3 class="card-title">外观</h3></div></div>' +
+      '<div class="field"><label>主题</label><div class="segmented" role="group" aria-label="主题">' +
+      [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(function (row) {
+        var on = (p.theme || 'system') === row[0];
+        return '<button type="button" class="' + (on ? 'active' : '') + '" data-act="prefs-theme" data-theme="' + row[0] + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + row[1] + '</button>';
+      }).join('') + '</div></div>' +
+      '<div class="row between"><span class="small">首页卡片</span><button class="btn small" data-act="open-homecards">调整 ›</button></div></div>';
+    var cats = (state.categoriesData && state.categoriesData.categories) || [];
+    html += '<div class="card"><div class="card-head"><div><h3 class="card-title">分类</h3><p class="card-sub">影响 AI 整理日报时的归类；修改名称不会改动历史日报内容。</p></div><button class="btn small" data-act="open-categories">管理 ›</button></div>' +
+      '<div class="small muted">' + esc(cats.map(function (c) { return c.title; }).join(' · ') || '还没有分类') + '</div></div>';
+    html += '<div class="card"><div class="card-head"><div><h3 class="card-title">数据与隐私</h3></div></div>' +
+      '<button class="btn block" data-act="open-data">数据管理（备份 / 恢复 / 清除）›</button>' +
+      '<button class="btn block mt-8" data-act="open-privacy">隐私政策与权限说明 ›</button>' +
+      '<p class="tiny muted mt-8">没有注册账号，没有运营方云端服务器；导出备份由你自己选保存位置。</p></div>';
+    html += '<button class="btn ghost block mt-8" data-act="close-sheet">完成</button>';
+    return html;
+  }
+
+  function homecardsSheetHtml() {
+    var p = (state.prefs && state.prefs.personalization) || {};
+    var order = (Array.isArray(p.homeCards) && p.homeCards.length) ? p.homeCards.slice() : ['progress', 'summary', 'ask', 'review'];
+    var hidden = Array.isArray(p.homeHidden) ? p.homeHidden : [];
+    var titles = { progress: '今天进度', summary: '今天的总结', ask: '问今天', review: '回顾' };
+    var html = sheetHeader('首页卡片', '<p class="tiny muted">选择首页要显示的卡片，可以调整顺序；至少保留「今天进度」。</p>');
+    order.forEach(function (key, idx) {
+      if (!titles[key]) return;
+      var isVisible = hidden.indexOf(key) === -1;
+      html += '<div class="card"><div class="row between"><div class="grow"><b class="small">' + esc(titles[key]) + '</b>' + (key === 'progress' ? ' <span class="badge">固定显示</span>' : '') + '</div>' +
+        (key === 'progress' ? '' : '<label class="row" style="gap:6px"><input id="hc-vis-' + key + '-' + (isVisible ? 'on' : 'off') + '" type="checkbox" data-act="homecard-visible" data-key="' + key + '" ' + (isVisible ? 'checked' : '') + '><span class="small">显示</span></label>') + '</div>' +
+        '<div class="row" style="gap:8px;margin-top:8px"><button class="btn small grow" data-act="homecard-move" data-key="' + key + '" data-dir="-1" ' + (idx === 0 ? 'disabled' : '') + '>上移</button><button class="btn small grow" data-act="homecard-move" data-key="' + key + '" data-dir="1" ' + (idx === order.length - 1 ? 'disabled' : '') + '>下移</button></div></div>';
+    });
+    html += '<button class="btn ghost block mt-8" data-act="open-prefs">← 返回设置</button>';
+    return html;
+  }
+
+  function categoriesSheetHtml() {
+    var data = state.categoriesData || { categories: [], limits: { maxCount: 6, maxTitle: 20, maxHint: 80 } };
+    var rows = data.categories || [];
+    var html = sheetHeader('分类管理', '<p class="tiny muted">分类会影响 AI 整理日报时的归类；修改名称不会改动历史日报内容。</p>');
+    rows.forEach(function (row, idx) {
+      html += '<div class="card"><div class="field"><label>名称（最多 20 字）</label><input id="cat-title-' + idx + '" type="text" maxlength="20" value="' + esc(row.title || '') + '"></div>' +
+        '<div class="field"><label>说明（最多 80 字，给 AI 看的归类提示）</label><input id="cat-hint-' + idx + '" type="text" maxlength="80" value="' + esc(row.hint || '') + '"></div>' +
+        '<div class="row between"><span class="tiny muted">分类标识：' + esc(row.key) + '（创建后不可改）</span>' +
+        (rows.length > 1 ? '<button class="btn tiny ghost danger-text" data-act="cat-delete" data-idx="' + idx + '">删除</button>' : '<span class="badge">至少保留 1 个</span>') + '</div></div>';
+    });
+    if (state.sheet && state.sheet.error) html += '<div class="notice danger" role="alert"><div class="grow">' + esc(state.sheet.error) + '</div></div>';
+    html += '<button class="btn primary block mt-8" data-act="cat-save">保存分类</button>' +
+      '<div class="row mt-8" style="gap:8px"><button class="btn grow" data-act="cat-add">＋ 添加分类</button><button class="btn grow" data-act="cat-reset">恢复默认</button></div>' +
+      '<button class="btn ghost block mt-8" data-act="open-prefs">← 返回设置</button>';
+    return html;
+  }
+
+  function privacySheetHtml() {
+    var notice = state.privacy && state.privacy.notice;
+    var html = sheetHeader('隐私政策与权限说明', '<p class="tiny muted">数据只保存在这台手机上；不需要注册账号。</p>');
+    if (!notice) {
+      return html + '<p class="muted small">正在读取…</p><button class="btn ghost block mt-8" data-act="close-sheet">关闭</button>';
+    }
+    html += '<div class="card"><h3 class="card-title">数据在哪里</h3><p class="small">' + esc(notice.local || notice.summary || '') + '</p></div>';
+    html += '<div class="card"><h3 class="card-title">什么时候会把内容发给模型</h3><ul class="legend-list">' + (notice.sent || []).map(function (row) {
+      return '<li><b>' + esc(row.feature) + '</b>：' + esc(row.data) + '</li>';
+    }).join('') + '</ul><p class="small mt-8">不会发送：</p><ul class="legend-list">' + (notice.neverSent || []).map(function (x) {
+      return '<li>' + esc(x) + '</li>';
+    }).join('') + '</ul>' +
+      (notice.provider && notice.provider.configured ? '<p class="tiny muted mt-8">当前模型服务：' + esc(notice.provider.baseUrl || '') + (notice.provider.model ? '（' + esc(notice.provider.model) + '）' : '') + '</p>' : '') + '</div>';
+    html += '<div class="card"><h3 class="card-title">权限与用途</h3><ul class="legend-list">' + (notice.permissions || []).map(function (row) {
+      return '<li><b>' + esc(row.name) + '</b>：' + esc(row.purpose) + '</li>';
+    }).join('') + '</ul></div>';
+    html += '<div class="card"><h3 class="card-title">你的权利</h3><p class="small">你可以随时导出全部数据、从备份恢复、清除这台手机上的全部个人数据；已经导出的备份文件由你自己保管和删除。卸载应用会删除应用私有目录里的数据，换机前请先导出备份。</p></div>';
+    html += '<button class="btn primary block mt-8" data-act="close-sheet">关闭</button>';
+    return html;
+  }
+
+  // ------------------------------------------------------- 数据管理
+  function openDataSheet() {
+    state.sheet = { type: 'data', view: 'home', error: '', loading: false };
+    render();
+    loadDataStats();
+  }
+
+  function dataSheetHtml() {
+    var s = state.sheet || {};
+    if (s.view === 'export') return dataExportHtml(s);
+    if (s.view === 'restore') return dataRestoreHtml(s);
+    if (s.view === 'snapshots') return dataSnapshotsHtml(s);
+    if (s.view === 'clear') return dataClearHtml(s);
+    return dataHomeHtml(s);
+  }
+
+  function dataHomeHtml(s) {
+    var d = state.dataStats;
+    var html = sheetHeader('数据管理', '<p class="tiny muted">你的数据只保存在这台手机上；不需要账号，也不会自动上传到我们的服务器。</p>');
+    html += '<div class="card"><div class="card-head"><div><h3 class="card-title">你的数据</h3><p class="card-sub">' + (d ? '约 ' + fmtBytes(d.size || 0) : '正在统计…') + '</p></div></div>' +
+      (d ? '<p class="small" style="margin:0">' + esc(dataCountsLine(d.counts || {})) + '</p>' : '<p class="small muted">正在读取…</p>') +
+      '<p class="tiny muted mt-8">使用 AI 时，对话内容和它查到的相关记录会发给你配置的模型服务，不会上传整个数据库。<button class="btn-link" data-act="open-privacy">AI 数据使用范围 ›</button></p></div>';
+    html += '<div class="card"><div class="card-head"><div><h3 class="card-title">导出备份</h3><p class="card-sub">把记录、报告和设置打包成一个文件；默认加密，换手机或重装后可以恢复。</p></div><button class="btn small" data-act="data-view" data-view="export">导出</button></div></div>';
+    html += '<div class="card"><div class="card-head"><div><h3 class="card-title">从备份恢复</h3><p class="card-sub">支持合并或替换；恢复前会先预览。</p></div><button class="btn small" data-act="data-view" data-view="restore">恢复</button></div>' +
+      (d && d.backup && d.backup.canUndo ? '<button class="btn small soft mt-8" data-act="data-undo">撤销上次恢复</button>' : '') + '</div>';
+    var snapLine = (d && d.snapshots && d.snapshots.latestAutoAt) ? '最近自动快照：' + esc(fmtDateTime(d.snapshots.latestAutoAt)) : '还没有自动快照';
+    html += '<div class="card"><div class="card-head"><div><h3 class="card-title">自动快照</h3><p class="card-sub">' + snapLine + '</p></div><button class="btn small" data-act="data-view" data-view="snapshots">管理</button></div><p class="tiny muted">自动快照只在本机，卸载或换手机会消失，不能代替导出备份。</p></div>';
+    html += '<div class="card"><button class="btn block danger-text" data-act="data-view" data-view="clear">清除全部个人数据 ›</button></div>';
+    html += '<button class="btn ghost block mt-8" data-act="open-prefs">← 返回设置</button>';
+    return html;
+  }
+
+  function dataExportHtml(s) {
+    var html = sheetHeader('导出备份', '<p class="tiny muted">文件由你选保存位置；不自动上传，也不写到共享目录。</p>');
+    if (s.result) {
+      var r = s.result;
+      html += '<div class="card"><h3 class="card-title">备份已导出</h3><p class="small">' + esc(r.message || '文件已保存到你选择的位置，不会被自动删除。') + '</p>' +
+        '<p class="tiny muted">' + esc(r.fileName || '') + ' · ' + fmtBytes(r.size || 0) + ' · ' + (r.encrypted ? '已加密' : '未加密') + (r.sha256 ? ' · 校验 ' + esc(String(r.sha256).slice(0, 16)) : '') + '</p>' +
+        (r.counts ? '<p class="tiny muted">' + esc(dataCountsLine(r.counts)) + '</p>' : '') +
+        (r.encrypted ? '' : '<div class="notice danger mt-8"><div class="grow">这份备份没有加密，拿到文件的人能看到里面的全部记录。</div></div>') +
+        '</div><button class="btn primary block mt-8" data-act="data-view" data-view="home">完成</button>' +
+        '<button class="btn ghost block mt-8" data-act="close-sheet">关闭</button>';
+      return html;
+    }
+    if (s.exporting) {
+      return html + '<div class="card"><div class="empty"><span class="loading"></span> <span class="muted small">正在等你选择保存位置…保存后这里会显示结果。</span></div></div>';
+    }
+    html += '<div class="notice info"><div class="grow">备份默认包含记录、报告、计划、思考和设置（模型密钥不在备份里，换手机后需要重新填写）。</div></div>' +
+      '<div class="field"><label>备份口令</label><input id="bk-pass" type="password" autocomplete="off" placeholder="至少 8 位，不要只用数字"></div>' +
+      '<div class="field"><label>再输一次口令</label><input id="bk-pass2" type="password" autocomplete="off"></div>' +
+      '<p class="tiny muted">忘记口令后无法恢复，请记好。</p>' +
+      '<div class="switch-row"><span class="small">同时备份设置（分类、提示词、模型地址等，不含密钥）</span><input id="bk-include" type="checkbox" checked></div>' +
+      '<div class="switch-row"><span class="small">不设口令，直接导出</span><input id="bk-unencrypted" type="checkbox"></div>' +
+      '<div class="notice danger"><div class="grow">不设口令时，拿到这个文件的人能看到你的全部记录。<label class="row" style="gap:6px;margin-top:6px"><input id="bk-risk" type="checkbox"><span class="small">我了解风险，仍然不加密导出</span></label></div></div>' +
+      (s.error ? '<div class="notice danger" role="alert"><div class="grow">' + esc(s.error) + '</div></div>' : '') +
+      '<button class="btn primary block mt-8" data-act="data-export-run" ' + (s.loading ? 'disabled' : '') + '>' + (s.loading ? '正在打包…' : '导出备份') + '</button>' +
+      '<button class="btn ghost block mt-8" data-act="data-view" data-view="home">← 返回</button>';
+    return html;
+  }
+
+  function dataRestoreHtml(s) {
+    var html = sheetHeader('从备份恢复', '<p class="tiny muted">恢复前会先预览：备份里有什么、和现在有什么不同。</p>');
+    if (s.result) {
+      var r = s.result;
+      html += '<div class="card"><h3 class="card-title">恢复完成</h3><p class="small">' + esc(r.message || '') + '</p>' +
+        '<p class="tiny muted">' + esc(dataCountsLine(r.counts || {})) + (r.conflictCount ? ' · 冲突 ' + r.conflictCount + ' 项' : '') + '</p>' +
+        (r.modelKeyCleared ? '<div class="notice warn mt-8"><div class="grow">模型接口地址或模型名变了，为安全已清除原来的 API Key，请重新填写。</div></div>' : '') +
+        (r.settingsApplied ? '<p class="tiny muted">已采用备份里的设置（模型密钥不在备份里）。</p>' : '') +
+        (r.conflicts && r.conflicts.length ? '<details class="adv"><summary>冲突处理（' + r.conflicts.length + ' 项）</summary><div class="tiny muted">' + r.conflicts.map(function (c) {
+          return esc(String(c.title || c.id || '') + '：' + (c.resolution || ''));
+        }).join('<br>') + '</div></details>' : '') +
+        '</div>' +
+        (r.canUndo ? '<button class="btn block mt-8" data-act="data-undo">撤销上次恢复</button>' : '') +
+        '<button class="btn primary block mt-8" data-act="data-view" data-view="home">完成</button>';
+      return html;
+    }
+    if (s.step === 'password') {
+      html += '<div class="card"><p class="small">已选择：' + esc(s.fileName || '备份文件') + '</p><div class="field"><label>备份口令</label><input id="bk-restore-pass" type="password" autocomplete="off" placeholder="导出时设置的备份口令"></div>' +
+        (s.error ? '<div class="notice danger" role="alert"><div class="grow">' + esc(s.error) + '</div></div>' : '') +
+        '<button class="btn primary block mt-8" data-act="data-restore-preview" ' + (s.loading ? 'disabled' : '') + '>' + (s.loading ? '正在读取…' : '读取备份并预览') + '</button>' +
+        '<button class="btn ghost block mt-8" data-act="data-view" data-view="restore">重新选文件</button>' +
+        '<button class="btn ghost block mt-8" data-act="data-view" data-view="home">← 返回</button></div>';
+      return html;
+    }
+    if (s.step === 'preview') {
+      var p = s.preview || {};
+      var d = p.diff || {};
+      var inboxDiff = d.inbox || { 'new': 0, 'same': 0, conflict: 0 };
+      var filesDiff = d.files || { 'new': 0, 'same': 0, conflict: 0 };
+      html += '<div class="card"><div class="card-head"><div><h3 class="card-title">备份内容</h3><p class="card-sub">' + esc(fmtDateTime(p.createdAt)) + (p.encrypted ? ' · 已加密' : ' · 未加密') + (p.appVersion ? ' · 版本 ' + esc(p.appVersion) : '') + '</p></div></div>' +
+        '<p class="small">' + esc(dataCountsLine(p.counts || {})) + '</p>' +
+        '<p class="tiny muted mt-8">和现在相比：新增 ' + (inboxDiff['new'] || 0) + ' 条记录，有差异 ' + (inboxDiff.conflict || 0) + ' 条；文件新增 ' + (filesDiff['new'] || 0) + ' 个、有差异 ' + (filesDiff.conflict || 0) + ' 个。</p>' +
+        (p.warnings && p.warnings.length ? '<div class="notice warn mt-8"><div class="grow">' + p.warnings.map(function (w) { return esc(w); }).join('<br>') + '</div></div>' : '') +
+        '</div>';
+      html += '<div class="field"><label>恢复方式</label><div class="segmented" role="group" aria-label="恢复方式">' +
+        '<button type="button" class="' + (s.mode !== 'replace' ? 'active' : '') + '" data-act="data-restore-mode" data-mode="merge">合并（推荐）</button>' +
+        '<button type="button" class="' + (s.mode === 'replace' ? 'active' : '') + '" data-act="data-restore-mode" data-mode="replace">替换全部</button></div>' +
+        '<div class="hint">' + (s.mode === 'replace' ? '用备份替换现在的数据；当前数据会先存一份还原点，7 天内可撤销。' : '保留现在的数据，把备份里的内容合进来；已删除的内容不会复活。') + '</div></div>';
+      if (p.includesSettings) {
+        var changed = (d.settings && d.settings.changed) || [];
+        html += '<div class="switch-row"><span class="small">同时采用备份里的设置（分类、提示词、模型地址等，不含密钥）' + (changed.length ? '<div class="tiny muted">有差异的设置：' + esc(changed.join('、')) + '</div>' : '') + '</span><input id="bk-restore-settings" type="checkbox" ' + (s.includeSettings ? 'checked' : '') + '></div>';
+      }
+      if (s.mode === 'replace' && s.confirmReplace) {
+        html += '<div class="notice danger"><div class="grow">替换全部会覆盖现在的数据（当前数据会先保存为还原点）。模型密钥不在备份里，需要重新填写。确定继续吗？<div class="row" style="gap:8px;margin-top:8px"><button class="btn grow" data-act="data-restore-confirm-cancel">取消</button><button class="btn danger grow" data-act="data-restore-run" ' + (s.loading ? 'disabled' : '') + '>确认替换全部</button></div></div></div>';
+      } else if (s.mode === 'replace') {
+        html += '<button class="btn danger block mt-8" data-act="data-restore-run" ' + (s.loading ? 'disabled' : '') + '>' + (s.loading ? '正在恢复…' : '替换全部并恢复') + '</button>';
+      } else {
+        html += '<button class="btn primary block mt-8" data-act="data-restore-run" ' + (s.loading ? 'disabled' : '') + '>' + (s.loading ? '正在恢复…' : '合并并恢复') + '</button>';
+      }
+      if (s.error) html += '<div class="notice danger mt-8" role="alert"><div class="grow">' + esc(s.error) + '</div></div>';
+      html += '<button class="btn ghost block mt-8" data-act="data-restore-cancel">取消</button>';
+      return html;
+    }
+    html += '<div class="card"><div class="field"><label>选择备份文件（.dmbackup）</label><input type="file" id="bk-restore-file" accept=".dmbackup,application/octet-stream"><div class="hint">支持用「今日大脑」导出的 .dmbackup 备份文件；加密备份需要输入导出时设置的口令。</div></div>' +
+      (s.error ? '<div class="notice danger" role="alert"><div class="grow">' + esc(s.error) + '</div></div>' : '') +
+      '<button class="btn ghost block mt-8" data-act="data-view" data-view="home">← 返回</button></div>';
+    return html;
+  }
+
+  function dataSnapshotsHtml(s) {
+    var list = state.snapshots || [];
+    var html = sheetHeader('自动快照', '<p class="tiny muted">快照只在本机，卸载或换手机会消失；换机请用导出备份。</p>');
+    html += '<button class="btn primary block" data-act="data-snapshot-create">立即创建快照</button>';
+    if (!list.length) {
+      html += '<p class="muted small mt-8">还没有快照。系统每天会自动做一份；也可以现在手动创建。</p>';
+    } else {
+      list.slice(0, 20).forEach(function (row) {
+        var label = row.kind === 'auto' ? '自动快照' : row.kind === 'pre-restore' ? '还原点' : '手动快照';
+        html += '<div class="card"><div class="row between top"><div class="grow"><div class="small"><b>' + esc(label) + '</b> · ' + esc(fmtDateTime(row.createdAt)) + '</div><div class="tiny muted">' + esc(dataCountsLine(row.counts || {})) + ' · ' + fmtBytes(row.size || 0) + '</div></div></div>' +
+          '<div class="row" style="gap:8px;margin-top:8px"><button class="btn small soft grow" data-act="data-snapshot-restore" data-id="' + esc(row.id) + '">恢复</button><button class="btn small ghost danger-text grow" data-act="data-snapshot-delete" data-id="' + esc(row.id) + '">删除</button></div></div>';
+      });
+    }
+    html += '<button class="btn ghost block mt-8" data-act="data-view" data-view="home">← 返回</button>';
+    return html;
+  }
+
+  function dataClearHtml(s) {
+    var html = sheetHeader('清除全部个人数据？', '<p class="tiny muted">清除后无法恢复，请先想清楚。</p>');
+    html += '<div class="card"><p class="small">会删除：</p><ul class="legend-list"><li>记录与收件箱、删除记录</li><li>日报、周报、月报与问答记录</li><li>想学主题、学习计划、深入思考</li><li>AI 对话与操作记录</li><li>个性化设置（AI 名称、性格、提示词、分类、主题等）与模型密钥</li><li>自动快照与还原点、运行日志</li></ul>' +
+      '<p class="small mt-8">不会删除：</p><ul class="legend-list"><li>你已经导出的备份文件</li><li>旧手机 / 旧共享文件夹里的原文件</li></ul>' +
+      '<div class="notice warn mt-8"><div class="grow">建议先导出备份：<button class="btn-link" data-act="data-view" data-view="export">去导出</button></div></div></div>';
+    if (s.step === 'confirm2') {
+      html += '<div class="card" role="alertdialog" aria-label="最后确认"><h3 class="card-title">最后确认</h3><p class="small">清除后无法恢复。确定要删除这台手机上的全部个人数据吗？</p><label class="row" style="gap:8px"><input id="bk-clear-ack" type="checkbox"><span class="small">我已经了解，并确认清除</span></label></div>' +
+        '<div class="row" style="gap:8px"><button class="btn grow" id="bk-clear-cancel2" data-act="data-view" data-view="home">取消</button><button class="btn danger grow" id="bk-clear-run" data-act="data-clear-run" disabled>清除全部数据</button></div>' +
+        (s.error ? '<div class="notice danger mt-8" role="alert"><div class="grow">' + esc(s.error) + '</div></div>' : '');
+    } else {
+      html += '<div class="row" style="gap:8px"><button class="btn grow" id="bk-clear-cancel" data-act="data-view" data-view="home">取消</button><button class="btn danger grow" data-act="data-clear-next">继续清除</button></div>';
+    }
+    return html;
+  }
+
+  async function savePersonalization(payload, okMsg) {
+    try {
+      var res = await api('/personalization', { method: 'POST', body: payload });
+      state.prefs = res;
+      applyTheme();
+      render();
+      if (okMsg) toast(okMsg);
+      return true;
+    } catch (e) {
+      toast(e.message || '保存失败', true);
+      return false;
+    }
+  }
+
+  async function savePrefsFromForm() {
+    var nameEl = document.getElementById('pf-name');
+    var extraEl = document.getElementById('pf-extra');
+    var sysEl = document.getElementById('pf-system');
+    var active = document.querySelector('#pf-personality .chip.active');
+    var payload = {
+      aiName: nameEl ? nameEl.value.trim() : '',
+      extraInstructions: extraEl ? extraEl.value : '',
+      systemPrompt: sysEl ? sysEl.value : ''
+    };
+    if (active && active.dataset.key) payload.personality = active.dataset.key;
+    else if (state.prefsDraftPersonality) payload.personality = state.prefsDraftPersonality;
+    var ok = await savePersonalization(payload, 'AI 助手设置已保存');
+    if (ok) {
+      state.prefsDraftPersonality = '';
+      render();
+    }
+  }
+
+  function blobToBase64(blob) {
+    return new Promise(function (resolve, reject) {
+      try {
+        var reader = new FileReader();
+        reader.onload = function () {
+          var dataUrl = String(reader.result || '');
+          var comma = dataUrl.indexOf(',');
+          resolve(comma >= 0 ? dataUrl.slice(comma + 1) : '');
+        };
+        reader.onerror = function () { reject(new Error('读取备份数据失败')); };
+        reader.readAsDataURL(blob);
+      } catch (e) { reject(e); }
+    });
+  }
+
+  async function runExportBackup() {
+    var s = state.sheet;
+    if (!s || s.type !== 'data' || s.view !== 'export' || s.loading || s.exporting) return;
+    var passEl = document.getElementById('bk-pass');
+    var pass2El = document.getElementById('bk-pass2');
+    var incEl = document.getElementById('bk-include');
+    var unencEl = document.getElementById('bk-unencrypted');
+    var riskEl = document.getElementById('bk-risk');
+    var password = passEl ? passEl.value : '';
+    var password2 = pass2El ? pass2El.value : '';
+    var includeSettings = !incEl || incEl.checked;
+    var unencrypted = !!(unencEl && unencEl.checked);
+    var risk = !!(riskEl && riskEl.checked);
+    if (!password) {
+      if (!unencrypted || !risk) {
+        s.error = '请设置备份口令；或者勾选「不设口令」并确认你了解风险。';
+        render();
+        return;
+      }
+    } else {
+      if (password.length < 8) { s.error = '备份口令至少 8 位。'; render(); return; }
+      if (/^\d+$/.test(password)) { s.error = '备份口令不要只用数字，建议混合字母、数字或符号。'; render(); return; }
+      if (password !== password2) { s.error = '两次输入的口令不一样，请再检查一下。'; render(); return; }
+    }
+    s.loading = true; s.error = '';
+    render();
+    try {
+      var headers = { 'Content-Type': 'application/json' };
+      var t = currentToken();
+      if (t) headers['X-DailyMind-Token'] = t;
+      var res = await fetch('/backup/export', {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify({ password: password, includeSettings: includeSettings, allowUnencrypted: unencrypted })
+      });
+      if (!res.ok) {
+        var data = null;
+        try { data = await res.json(); } catch (e) { data = null; }
+        throw new Error((data && data.error) || '没有导出成功，请稍后再试');
+      }
+      var blob = await res.blob();
+      var counts = {};
+      try { counts = JSON.parse(res.headers.get('X-Backup-Counts') || '{}'); } catch (e) { counts = {}; }
+      var sha = res.headers.get('X-Backup-Sha256') || '';
+      var encrypted = res.headers.get('X-Backup-Encrypted') === '1';
+      var now = new Date();
+      var pad = function (n) { return String(n).padStart(2, '0'); };
+      var fileName = '今日大脑备份-' + now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()) + '-' + pad(now.getHours()) + pad(now.getMinutes()) + '.dmbackup';
+      var info = { fileName: fileName, size: blob.size, encrypted: encrypted, sha256: sha, counts: counts, message: '' };
+      s.loading = false;
+      if (window.DailyMindAndroid && typeof window.DailyMindAndroid.saveFile === 'function') {
+        s.pendingResult = info;
+        s.exporting = true;
+        render();
+        var base64 = await blobToBase64(blob);
+        window.DailyMindAndroid.saveFile(fileName, base64, 'application/octet-stream');
+        return;
+      }
+      try {
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url; a.download = fileName;
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        setTimeout(function () { try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ } }, 4000);
+        info.message = '下载已开始；请确认文件保存在你选择的位置，应用不会自动删除它。';
+      } catch (e) {
+        info.message = '文件已打包，但这个环境不能直接保存；请在有保存窗口的版本里导出。';
+      }
+      s.exporting = false;
+      s.result = info;
+      s.error = '';
+      render();
+      loadDataStats();
+    } catch (e) {
+      s.loading = false; s.exporting = false;
+      s.error = (e && e.message) || '没有导出成功，请稍后再试';
+      render();
+    }
+  }
+
+  async function runRestorePreview(password) {
+    var s = state.sheet;
+    if (!s || s.type !== 'data' || s.view !== 'restore' || !s.fileBase64) return;
+    s.loading = true; s.error = '';
+    render();
+    try {
+      var res = await api('/backup/preview', { method: 'POST', body: { file: s.fileBase64, password: password || '' } });
+      s.loading = false;
+      s.step = 'preview';
+      s.preview = res;
+      s.password = password || '';
+      s.mode = 'merge';
+      s.includeSettings = false;
+      s.confirmReplace = false;
+      render();
+    } catch (e) {
+      s.loading = false;
+      if (e.kind === 'password-required') {
+        s.step = 'password';
+        s.error = '';
+      } else {
+        s.error = e.message || '读取备份失败';
+        if (e.kind === 'bad-password') s.step = 'password';
+      }
+      render();
+    }
+  }
+
+  async function onRestoreFilePicked(file) {
+    var s = state.sheet;
+    if (!s || s.type !== 'data' || s.view !== 'restore' || !file) return;
+    if (file.size > 64 * 1024 * 1024) { s.error = '备份文件太大了，无法读取'; render(); return; }
+    try {
+      var dataUrl = await new Promise(function (resolve, reject) {
+        var reader = new FileReader();
+        reader.onload = function () { resolve(String(reader.result || '')); };
+        reader.onerror = function () { reject(new Error('文件读取失败')); };
+        reader.readAsDataURL(file);
+      });
+      var comma = dataUrl.indexOf(',');
+      s.fileBase64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+      s.fileName = file.name || '';
+      s.step = 'file';
+      s.error = '';
+      await runRestorePreview('');
+    } catch (e) {
+      s.error = (e && e.message) || '文件读取失败';
+      render();
+    }
+  }
+
+  async function runRestore() {
+    var s = state.sheet;
+    if (!s || s.type !== 'data' || s.view !== 'restore' || s.loading || !s.fileBase64) return;
+    var mode = s.mode === 'replace' ? 'replace' : 'merge';
+    if (mode === 'replace' && !s.confirmReplace) { s.confirmReplace = true; render(); return; }
+    s.loading = true; s.error = '';
+    render();
+    try {
+      var res = await api('/backup/restore', { method: 'POST', body: { file: s.fileBase64, password: s.password || '', mode: mode, includeSettings: !!s.includeSettings } });
+      s.loading = false;
+      s.result = res;
+      s.step = 'result';
+      s.confirmReplace = false;
+      s.password = '';
+      s.fileBase64 = '';
+      render();
+      await loadToday();
+      await loadModel();
+      await loadPreferences();
+      await loadDataStats();
+      refreshCurrent();
+    } catch (e) {
+      s.loading = false; s.confirmReplace = false;
+      s.error = (e && e.message) || '恢复没有完成，原数据没有被改动';
+      render();
+    }
+  }
+
+  async function runUndoRestore() {
+    confirmAction('撤销上次恢复？', '数据会回到恢复前的状态；已经导出的备份文件不受影响。', '撤销恢复', async function () {
+      await api('/backup/undo', { method: 'POST', body: {} });
+      toast('已撤销上次恢复');
+      await loadToday();
+      await loadModel();
+      await loadPreferences();
+      await loadDataStats();
+      refreshCurrent();
+    });
+  }
+
+  async function runDataClear() {
+    var s = state.sheet;
+    if (!s || s.type !== 'data' || s.view !== 'clear') return;
+    s.error = '';
+    try {
+      await api('/data/clear', { method: 'POST', body: { confirm: true } });
+      try { localStorage.removeItem('dm_pending_shares'); } catch (e) { /* ignore */ }
+      try { localStorage.removeItem(AGENT_PILL_KEY); } catch (e) { /* ignore */ }
+      try {
+        if (window.DailyMindAndroid && typeof window.DailyMindAndroid.commitShares === 'function') {
+          window.DailyMindAndroid.commitShares('[]');
+        }
+      } catch (e) { /* ignore */ }
+      state.prefs = null; state.privacy = null; state.model = null; state.dataStats = null;
+      state.snapshots = []; state.categoriesData = null;
+      state.assistant.open = false; state.assistant.messages = []; state.assistant.conversationId = '';
+      state.assistant.pending = null; state.assistant.error = '';
+      state.assistant.mode = 'qa'; state.assistant.pageMode = ''; state.assistant.mainMode = 'qa';
+      state.assistant.savedPages = {}; state.assistant.savedMain = null;
+      state.ask = { question: '', loading: false, result: null, error: '', errorKind: '' };
+      state.today = null; state.inbox.items = []; state.inbox.loaded = false; state.reports = null;
+      state.actionData = null; state.learning = null;
+      state.sheet = null;
+      render();
+      toast('已清除这台手机上的全部个人数据');
+      await loadToday();
+      await loadModel();
+      await loadPreferences();
+      await loadDataStats();
+    } catch (e) {
+      s.error = (e && e.message) || '没有清除成功，请稍后再试';
+      render();
+    }
+  }
+
+  function collectCategoryDraft() {
+    var data = state.categoriesData || { categories: [] };
+    var rows = [];
+    for (var i = 0; i < (data.categories || []).length; i++) {
+      var base = data.categories[i];
+      var titleEl = document.getElementById('cat-title-' + i);
+      var hintEl = document.getElementById('cat-hint-' + i);
+      rows.push({ key: base.key, title: titleEl ? titleEl.value : base.title, hint: hintEl ? hintEl.value : base.hint });
+    }
+    return rows;
+  }
+
+  async function saveCategoriesFromForm() {
+    var s = state.sheet;
+    var data = state.categoriesData || { categories: [] };
+    var rows = collectCategoryDraft();
+    s.error = '';
+    try {
+      if (!rows.length) rows = [{ key: 'cat_' + Math.random().toString(16).slice(2, 8), title: '新分类', hint: '' }];
+      var res = await api('/categories', { method: 'POST', body: { categories: rows } });
+      state.categoriesData = res;
+      s.error = '';
+      render();
+      toast('分类已保存');
+    } catch (e) {
+      s.error = e.message || '保存失败，请检查名称和说明';
+      render();
+    }
   }
 
   function conversationTurnsHtml(text) {
@@ -2591,7 +3487,9 @@
     if (act === 'tab') { switchTab(el.dataset.tab); return; }
     if (act === 'sheet-backdrop' || act === 'close-sheet' || act === 'plan-discard' || act === 'confirm-cancel') { closeSheet(); return; }
     if (act === 'open-assistant') { openAssistant(); return; }
+    if (act === 'agent-back') { agentHeaderBack(); return; }
     if (act === 'agent-close') { closeAssistant(); return; }
+    if (act === 'agent-pill-behavior') { setAgentPillBehavior(el.dataset.value || 'inline'); return; }
     if (act === 'agent-history') {
       state.assistant.showHistory = !state.assistant.showHistory;
       state.assistant.delConfirm = '';
@@ -2767,10 +3665,228 @@
     if (act === 'think-submit') { submitThink(); return; }
     if (act === 'confirm-run') { runConfirm(); return; }
     if (act === 'refresh-action') { loadAction(); return; }
+    if (act === 'open-prefs') { openPrefsSheet(); return; }
+    if (act === 'prefs-save') { savePrefsFromForm(); return; }
+    if (act === 'prefs-personality') {
+      if (state.sheet && state.sheet.type === 'prefs') {
+        state.prefsDraftPersonality = el.dataset.key || 'warm';
+        render();
+      }
+      return;
+    }
+    if (act === 'prefs-theme') { savePersonalization({ theme: el.dataset.theme || 'system' }, '主题已切换'); return; }
+    if (act === 'prefs-reset-prompt') {
+      confirmAction('恢复默认提示词？', '你写的额外要求、完整提示词和性格偏好会恢复成默认值；其他设置不受影响。', '恢复默认', async function () {
+        await savePersonalization({ resetPrompt: true }, '已恢复默认提示词');
+        openPrefsSheet();
+      });
+      return;
+    }
+    if (act === 'prefs-toggle-ai') {
+      var wantOn = !!el.checked;
+      if (wantOn) {
+        api('/privacy', { method: 'POST', body: { aiEnabled: true } })
+          .then(function (res) { state.privacy = res; render(); toast('AI 助手已开启'); })
+          .catch(function (err) { toast('保存失败：' + err.message, true); render(); });
+      } else {
+        el.checked = true;
+        state.prefsAiOffConfirm = true;
+        render();
+      }
+      return;
+    }
+    if (act === 'prefs-ai-off-cancel') { state.prefsAiOffConfirm = false; render(); return; }
+    if (act === 'prefs-ai-off-confirm') {
+      api('/privacy', { method: 'POST', body: { aiEnabled: false } })
+        .then(function (res) { state.prefsAiOffConfirm = false; state.privacy = res; render(); toast('AI 助手已关闭'); })
+        .catch(function (err) { toast('保存失败：' + err.message, true); render(); });
+      return;
+    }
+    if (act === 'prefs-consent') {
+      api('/privacy', { method: 'POST', body: { aiConsent: true, aiEnabled: true } })
+        .then(function (res) { state.privacy = res; render(); toast('已确认，可以开始使用 AI 了'); })
+        .catch(function (err) { toast('保存失败：' + err.message, true); });
+      return;
+    }
+    if (act === 'prefs-revoke-consent') {
+      confirmAction('收回 AI 数据使用确认？', '收回后，生成总结、问今天和 AI 助手等需要联网的功能会暂停，直到你再次确认；本地数据不受影响。', '收回确认', async function () {
+        var res = await api('/privacy', { method: 'POST', body: { aiConsent: false } });
+        state.privacy = res;
+        render();
+        toast('已收回确认');
+      });
+      return;
+    }
+    if (act === 'prefs-scope') {
+      var scopeKey = el.dataset.key || '';
+      var accessBody = { aiAccess: {} };
+      accessBody.aiAccess[scopeKey] = !!el.checked;
+      api('/privacy', { method: 'POST', body: accessBody })
+        .then(function (res) { state.privacy = res; render(); toast(el.checked ? '已开启这项访问' : '已关闭这项访问'); })
+        .catch(function (err) { toast('保存失败：' + err.message, true); render(); });
+      return;
+    }
+    if (act === 'open-homecards') { state.sheet = { type: 'homecards' }; render(); return; }
+    if (act === 'homecard-visible') {
+      var hk = el.dataset.key || '';
+      var curP = (state.prefs && state.prefs.personalization) || {};
+      var hidden = Array.isArray(curP.homeHidden) ? curP.homeHidden.slice() : [];
+      var at = hidden.indexOf(hk);
+      if (el.checked) { if (at !== -1) hidden.splice(at, 1); }
+      else if (at === -1 && hk !== 'progress') hidden.push(hk);
+      savePersonalization({ homeHidden: hidden }, '');
+      return;
+    }
+    if (act === 'homecard-move') {
+      var mk = el.dataset.key || '';
+      var dir = Number(el.dataset.dir) || 0;
+      var curOrder = (state.prefs && state.prefs.personalization) || {};
+      var order = (Array.isArray(curOrder.homeCards) && curOrder.homeCards.length) ? curOrder.homeCards.slice() : ['progress', 'summary', 'ask', 'review'];
+      var pos = order.indexOf(mk);
+      var targetPos = pos + dir;
+      if (pos !== -1 && targetPos >= 0 && targetPos < order.length) {
+        order[pos] = order[targetPos];
+        order[targetPos] = mk;
+        savePersonalization({ homeCards: order }, '');
+      }
+      return;
+    }
+    if (act === 'open-categories') { state.sheet = { type: 'categories', error: '' }; render(); loadPreferences(); return; }
+    if (act === 'cat-add') {
+      var cd = state.categoriesData || { categories: [] };
+      var list = collectCategoryDraft();
+      if (list.length >= 6) { toast('分类最多 6 个', true); return; }
+      list.push({ key: 'cat_' + Math.random().toString(16).slice(2, 8), title: '新分类', hint: '' });
+      state.categoriesData = Object.assign({}, cd, { categories: list });
+      state.skipInputRestore = true;
+      render();
+      return;
+    }
+    if (act === 'cat-delete') {
+      var di = Number(el.dataset.idx);
+      var cd2 = state.categoriesData || { categories: [] };
+      var list2 = collectCategoryDraft();
+      if (list2.length <= 1) { toast('至少保留一个分类', true); return; }
+      list2.splice(di, 1);
+      state.categoriesData = Object.assign({}, cd2, { categories: list2 });
+      state.skipInputRestore = true;
+      render();
+      return;
+    }
+    if (act === 'cat-save') { saveCategoriesFromForm(); return; }
+    if (act === 'cat-reset') {
+      confirmAction('恢复默认分类？', '分类会恢复成默认的 5 个；已经生成的日报和待办不会改变，之后的总结按默认分类整理。', '恢复默认', async function () {
+        var defaults = (state.categoriesData && state.categoriesData.defaults) || [];
+        var res = await api('/categories', { method: 'POST', body: { categories: defaults } });
+        state.categoriesData = res;
+        state.sheet = { type: 'categories', error: '' };
+        render();
+        toast('已恢复默认分类');
+      });
+      return;
+    }
+    if (act === 'open-privacy') {
+      state.sheet = { type: 'privacy' };
+      render();
+      if (!(state.privacy && state.privacy.notice)) loadPreferences();
+      return;
+    }
+    if (act === 'open-data') { openDataSheet(); return; }
+    if (act === 'data-view') {
+      var view = el.dataset.view || 'home';
+      if (view === 'home') { state.sheet = { type: 'data', view: 'home', error: '', loading: false }; render(); loadDataStats(); return; }
+      if (view === 'export') { state.sheet = { type: 'data', view: 'export', error: '', loading: false }; render(); return; }
+      if (view === 'restore') { state.sheet = { type: 'data', view: 'restore', step: 'file', error: '', loading: false }; render(); return; }
+      if (view === 'snapshots') { state.sheet = { type: 'data', view: 'snapshots', error: '', loading: false }; render(); loadDataStats(); loadSnapshots(); return; }
+      if (view === 'clear') { state.sheet = { type: 'data', view: 'clear', step: 'confirm1', error: '', loading: false }; render(); return; }
+      return;
+    }
+    if (act === 'data-undo') { runUndoRestore(); return; }
+    if (act === 'data-export-run') { runExportBackup(); return; }
+    if (act === 'data-restore-preview') {
+      var passEl = document.getElementById('bk-restore-pass');
+      runRestorePreview(passEl ? passEl.value : '');
+      return;
+    }
+    if (act === 'data-restore-mode') {
+      if (state.sheet && state.sheet.type === 'data') {
+        state.sheet.mode = el.dataset.mode === 'replace' ? 'replace' : 'merge';
+        state.sheet.confirmReplace = false;
+        var incEl = document.getElementById('bk-restore-settings');
+        if (incEl) state.sheet.includeSettings = !!incEl.checked;
+        render();
+      }
+      return;
+    }
+    if (act === 'data-restore-run') {
+      if (state.sheet && state.sheet.type === 'data') {
+        var incEl2 = document.getElementById('bk-restore-settings');
+        if (incEl2) state.sheet.includeSettings = !!incEl2.checked;
+        runRestore();
+      }
+      return;
+    }
+    if (act === 'data-restore-confirm-cancel') {
+      if (state.sheet) { state.sheet.confirmReplace = false; render(); }
+      return;
+    }
+    if (act === 'data-restore-cancel') { state.sheet = { type: 'data', view: 'restore', step: 'file', error: '', loading: false }; render(); return; }
+    if (act === 'data-snapshot-create') {
+      api('/backup/snapshot', { method: 'POST', body: {} })
+        .then(function (res) { state.snapshots = res.snapshots || []; render(); loadDataStats(); toast('快照已创建'); })
+        .catch(function (err) { toast('创建失败：' + err.message, true); });
+      return;
+    }
+    if (act === 'data-snapshot-restore') {
+      var sid = el.dataset.id || '';
+      confirmAction('从这个快照恢复？', '当前数据会先另存为还原点，7 天内可以撤销；模型密钥不受影响。', '恢复', async function () {
+        await api('/backup/snapshot/restore', { method: 'POST', body: { id: sid } });
+        toast('已从快照恢复');
+        await loadToday();
+        await loadModel();
+        await loadPreferences();
+        await loadDataStats();
+        state.sheet = { type: 'data', view: 'snapshots', error: '', loading: false };
+        render();
+        loadSnapshots();
+      });
+      return;
+    }
+    if (act === 'data-snapshot-delete') {
+      var did = el.dataset.id || '';
+      confirmAction('删除这个快照？', '删除后不能恢复；不影响当前数据。', '删除', async function () {
+        await api('/backup/snapshot/delete', { method: 'POST', body: { id: did } });
+        toast('快照已删除');
+        state.sheet = { type: 'data', view: 'snapshots', error: '', loading: false };
+        render();
+        loadSnapshots();
+        loadDataStats();
+      });
+      return;
+    }
+    if (act === 'data-clear-next') {
+      if (state.sheet) { state.sheet.step = 'confirm2'; state.sheet.error = ''; render(); }
+      return;
+    }
+    if (act === 'data-clear-run') {
+      var ack = document.getElementById('bk-clear-ack');
+      if (!ack || !ack.checked) { toast('请先勾选「我已经了解，并确认清除」', true); return; }
+      runDataClear();
+      return;
+    }
   });
 
   document.addEventListener('change', function (e) {
     var t = e.target;
+    if (t && t.id === 'bk-restore-file') {
+      onRestoreFilePicked(t.files && t.files[0]);
+      return;
+    }
+    if (t && t.id === 'bk-clear-ack') {
+      var clearBtn = document.getElementById('bk-clear-run');
+      if (clearBtn) clearBtn.disabled = !t.checked;
+      return;
+    }
     if (t && t.matches && t.matches('input[data-import-file]')) {
       readImportFile(t.files && t.files[0]);
       return;
@@ -2810,15 +3926,7 @@
   // ------------------------------------------------------------ lifecycle
   window.handleBack = function () {
     if (state.sheet) { closeSheet(); return true; }
-    if (state.assistant.open) {
-      if (state.assistant.showHistory) {
-        state.assistant.showHistory = false;
-        render();
-        return true;
-      }
-      closeAssistant();
-      return true;
-    }
+    if (state.assistant.open) { agentHeaderBack(); return true; }
     var result = Logic.backAction ? Logic.backAction({ sheetOpen: !!state.sheet, tab: state.tab }) : 'exit';
     if (result === 'close-sheet') { closeSheet(); return true; }
     if (result === 'switch-today') { switchTab('today'); return true; }
@@ -2826,6 +3934,43 @@
   };
 
   window.__dshSharePing = function () { consumeNativeShares(); };
+
+  window.__dmSaveFileResult = function (ok, message) {
+    var s = state.sheet;
+    if (!s || s.type !== 'data' || s.view !== 'export') {
+      if (ok) toast(message || '已保存');
+      return;
+    }
+    if (s.exporting || s.loading) {
+      s.exporting = false;
+      if (ok) {
+        var info = Object.assign({}, s.pendingResult || {}, { message: message || '备份已保存到你选择的位置，不会被自动删除。' });
+        s.result = info;
+        s.pendingResult = null;
+        s.error = '';
+        toast('备份已导出');
+      } else {
+        s.error = message || '没有保存成功，请再试一次';
+      }
+      render();
+      loadDataStats();
+    }
+  };
+
+  window.addEventListener('online', function () {
+    state.online = true;
+    render();
+  });
+  window.addEventListener('offline', function () {
+    state.online = false;
+    render();
+  });
+  try {
+    if (window.matchMedia) {
+      var themeMq = window.matchMedia('(prefers-color-scheme: dark)');
+      if (themeMq.addEventListener) themeMq.addEventListener('change', function () { applyTheme(); });
+    }
+  } catch (e) { /* ignore */ }
 
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) return;
@@ -2839,9 +3984,13 @@
 
   var origRender = null;
   function init() {
+    state.online = (typeof navigator === 'undefined' || navigator.onLine !== false);
+    applyTheme();
     render();
     onViewRendered();
     loadToday();
+    loadModel();
+    loadPreferences();
     consumeNativeShares();
   }
 

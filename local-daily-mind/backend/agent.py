@@ -23,6 +23,7 @@ import uuid
 
 import daily_mind as dm
 import agent_tools as tools
+import personalize
 
 AGENT_MODES = ("qa", "operate", "teach")
 MAX_MESSAGE_CHARS = 4000
@@ -191,7 +192,7 @@ def _chat_completion(cfg: dict, messages: list[dict], tools: list[dict] | None =
             "http", f"模型服务返回错误 {code}，请检查接口地址和模型名是否正确。"
         ) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise dm.ModelError("network", "没连上模型服务。请检查网络或接口地址后再试。") from exc
+        raise dm.ModelError("network", "现在没网，或连不上模型服务；请检查网络或接口地址后再试。") from exc
     try:
         message = data["choices"][0]["message"] or {}
     except (KeyError, IndexError, TypeError):
@@ -649,7 +650,7 @@ def _system_prompt(cfg: dict, mode: str, page: str, page_item_id: str) -> str:
     if page_item_id:
         page_text += "（记录 id：" + str(page_item_id)[:80] + "）"
     parts = [
-        "你是「今日大脑」App 里的 AI 助手。现在是 " + today + "。",
+        personalize.assistant_identity(cfg, today),
         _MODE_TEXT[mode],
         page_text,
         "规则：",
@@ -667,37 +668,46 @@ def _system_prompt(cfg: dict, mode: str, page: str, page_item_id: str) -> str:
 def _light_context(cfg: dict) -> str:
     """给不支持工具调用的模型用的轻量真实上下文（不需要工具）。"""
     lines: list[str] = []
+    inbox_ok = personalize.scope_enabled(cfg, "inbox")
+    reports_ok = personalize.scope_enabled(cfg, "reports")
+    sources_ok = personalize.scope_enabled(cfg, "sources")
     try:
         today = dm.now_local(cfg).strftime("%Y-%m-%d")
         payload = dm.today_payload(cfg, today)
         counts = payload.get("counts") if isinstance(payload.get("counts"), dict) else {}
-        lines.append(
-            "今天（" + today + "）收件库有效记录 " + str(counts.get("inbox", 0)) + " 条，其中今天新增 "
-            + str(counts.get("today", 0)) + " 条。"
-        )
-        failed = [
-            str(s.get("label") or s.get("source") or "")
-            for s in (payload.get("sources") or [])
-            if isinstance(s, dict) and s.get("ok") is False
-        ]
-        if failed:
-            lines.append("读取失败的来源：" + "、".join(failed) + "。")
-        daily = payload.get("daily")
-        if isinstance(daily, dict):
-            lines.append("今天的总结：" + str(daily.get("summary") or "")[:400])
-            todos = [str(x)[:80] for x in (daily.get("todos") or [])][:5]
-            if todos:
-                lines.append("今天总结里的待办：" + "；".join(todos))
-        else:
-            lines.append("今天还没有生成总结。")
-        inbox = dm.inbox_payload(cfg, "", "", 6, 0, False)
-        titles = [
-            dm.source_name(it.get("source")) + "·" + str(it.get("title") or "")[:40]
-            for it in (inbox.get("items") or [])
-            if isinstance(it, dict)
-        ]
-        if titles:
-            lines.append("最近的记录：" + "；".join(titles))
+        if sources_ok:
+            failed = [
+                str(s.get("label") or s.get("source") or "")
+                for s in (payload.get("sources") or [])
+                if isinstance(s, dict) and s.get("ok") is False
+            ]
+            if failed:
+                lines.append("读取失败的来源：" + "、".join(failed) + "。")
+        if inbox_ok:
+            lines.append(
+                "今天（" + today + "）收件库有效记录 " + str(counts.get("inbox", 0)) + " 条，其中今天新增 "
+                + str(counts.get("today", 0)) + " 条。"
+            )
+        if reports_ok:
+            daily = payload.get("daily")
+            if isinstance(daily, dict):
+                lines.append("今天的总结：" + str(daily.get("summary") or "")[:400])
+                todos = [str(x)[:80] for x in (daily.get("todos") or [])][:5]
+                if todos:
+                    lines.append("今天总结里的待办：" + "；".join(todos))
+            else:
+                lines.append("今天还没有生成总结。")
+        if inbox_ok:
+            inbox = dm.inbox_payload(cfg, "", "", 6, 0, False)
+            titles = [
+                dm.source_name(it.get("source")) + "·" + str(it.get("title") or "")[:40]
+                for it in (inbox.get("items") or [])
+                if isinstance(it, dict)
+            ]
+            if titles:
+                lines.append("最近的记录：" + "；".join(titles))
+        if not (inbox_ok or reports_ok or sources_ok):
+            lines.append("用户关闭了 AI 读取内容；不要假装看过记录，只根据用户输入回答。")
     except Exception:  # noqa: BLE001
         lines.append("（当前无法读取摘要）")
     return "\n".join(lines)
@@ -880,8 +890,8 @@ def _run_loop(
     if mode == "qa" and cap is False:
         return _plain_qa(cfg, conv, cid, mode, page, page_item_id, runs)
 
-    tool_defs = tools.schemas_for_mode(mode)
-    allowed = tools.names_for_mode(mode)
+    tool_defs = tools.schemas_for_mode(mode, cfg)
+    allowed = tools.names_for_mode(mode, cfg)
     for _step in range(MAX_STEPS):
         if _is_cancelled(cid):
             return _finish_stop(cfg, conv, cid, mode, runs)
@@ -1066,6 +1076,9 @@ def chat(cfg: dict, message: str, conversation_id: str | None = None, mode: str 
     mode = str(mode or "qa").strip().lower()
     if mode not in AGENT_MODES:
         raise ValueError("助手模式不对")
+    gate = personalize.ai_gate(cfg)
+    if gate:
+        return _result(False, error=gate["error"], error_kind=gate["errorKind"], mode=mode)
     page = str(page or "").strip()
     if page and page not in tools.OPEN_PAGES:
         page = ""
@@ -1122,6 +1135,9 @@ def confirm(cfg: dict, pending_id: str, approve: bool) -> dict:
     pending_id = str(pending_id or "").strip()
     if not pending_id:
         return _result(False, error_kind="pending-missing", error="这个操作已经过期或不存在，请重新说一次。")
+    gate = personalize.ai_gate(cfg)
+    if gate:
+        return _result(False, error=gate["error"], error_kind=gate["errorKind"])
     if not _TURN_LOCK.acquire(blocking=False):
         return _result(False, error_kind="busy", error="上一条还在处理，请稍等。")
     try:

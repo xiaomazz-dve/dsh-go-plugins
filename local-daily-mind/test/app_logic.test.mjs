@@ -158,3 +158,28 @@ test('AI 助手：当前页面上下文（用于提问时带上）', () => {
   assert.deepEqual(Logic.agentExamples('operate').length > 0, true)
   assert.equal(Logic.agentExamples('teach').length, 3)
 })
+
+test('AI 助手：模式胶囊点击行为默认在当前页直接切换', () => {
+  // 默认（没有存过 / 空值 / 无效值）一律是“在当前页直接切换”
+  assert.equal(Logic.parseAgentPillBehavior(''), 'inline')
+  assert.equal(Logic.parseAgentPillBehavior(null), 'inline')
+  assert.equal(Logic.parseAgentPillBehavior(undefined), 'inline')
+  assert.equal(Logic.parseAgentPillBehavior('inline'), 'inline')
+  assert.equal(Logic.parseAgentPillBehavior(' PAGE '), 'page')
+  assert.equal(Logic.parseAgentPillBehavior('page'), 'page')
+  assert.equal(Logic.parseAgentPillBehavior('weird'), 'inline')
+
+  const opts = Logic.agentPillOptions()
+  assert.equal(opts.length, 2)
+  assert.equal(opts[0].value, 'inline')
+  assert.equal(opts[1].value, 'page')
+  assert.equal(opts[0].label, '在当前页直接切换')
+  assert.equal(opts[1].label, '跳转到独立页面')
+  assert.ok(opts[0].desc.includes('不跳转'))
+  assert.ok(opts[1].desc.includes('全屏页'))
+
+  assert.equal(Logic.agentPillBehaviorLabel(''), '在当前页直接切换')
+  assert.equal(Logic.agentPillBehaviorLabel('page'), '跳转到独立页面')
+  assert.ok(Logic.agentPillBehaviorDesc('inline').includes('不跳转'))
+  assert.ok(Logic.agentPillBehaviorDesc('page').includes('独立全屏页'))
+})

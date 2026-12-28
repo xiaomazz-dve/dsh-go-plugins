@@ -22,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 import daily_mind as dm
+import personalize
 
 MAX_SOURCE_LOGS = 50
 DEFAULT_LOG_LIMIT = 20
@@ -394,22 +395,23 @@ def h_get_today_stats(cfg: dict, args: dict) -> dict:
     counts = payload.get("counts") if isinstance(payload.get("counts"), dict) else {}
     sources = []
     failed = []
-    for src in payload.get("sources") or []:
-        if not isinstance(src, dict):
-            continue
-        row = {
-            "name": src.get("label") or dm.source_name(src.get("source")),
-            "source": src.get("source"),
-            "ok": src.get("ok"),
-            "added": src.get("added", 0),
-            "at": src.get("at") or "",
-            "lastError": redact_text(src.get("error") or "", 200),
-        }
-        if src.get("pending"):
-            row["pending"] = True
-        sources.append(row)
-        if src.get("ok") is False:
-            failed.append(row["name"])
+    if personalize.scope_enabled(cfg, "sources"):
+        for src in payload.get("sources") or []:
+            if not isinstance(src, dict):
+                continue
+            row = {
+                "name": src.get("label") or dm.source_name(src.get("source")),
+                "source": src.get("source"),
+                "ok": src.get("ok"),
+                "added": src.get("added", 0),
+                "at": src.get("at") or "",
+                "lastError": redact_text(src.get("error") or "", 200),
+            }
+            if src.get("pending"):
+                row["pending"] = True
+            sources.append(row)
+            if src.get("ok") is False:
+                failed.append(row["name"])
     return {
         "ok": True,
         "date": payload.get("date") or day,
@@ -421,6 +423,7 @@ def h_get_today_stats(cfg: dict, args: dict) -> dict:
         "sources": sources,
         "failedSources": failed,
         "hasSummary": bool(payload.get("daily")),
+        "sourcesHidden": not personalize.scope_enabled(cfg, "sources"),
     }
 
 
@@ -1058,30 +1061,7 @@ def h_get_categories(cfg: dict, args: dict) -> dict:
 
 def h_update_categories(cfg: dict, args: dict) -> dict:
     raw_categories = args.get("categories")
-    if not isinstance(raw_categories, list) or not raw_categories:
-        raise ValueError("至少要保留一个分类")
-    if len(raw_categories) > 6:
-        raise ValueError("分类最多 6 个")
-    rows = []
-    seen = set()
-    for item in raw_categories:
-        if not isinstance(item, dict):
-            raise ValueError("分类格式不对")
-        key = str(item.get("key") or "").strip()
-        title = str(item.get("title") or "").strip()
-        hint = str(item.get("hint") or "").strip()
-        if not re.match(r"^[a-z][a-z0-9_]{0,23}$", key):
-            raise ValueError("分类标识只能用小写字母、数字和下划线，且以字母开头")
-        if key in seen:
-            raise ValueError("分类标识不能重复")
-        seen.add(key)
-        if not title:
-            raise ValueError("分类名称不能为空")
-        if len(title) > 20:
-            raise ValueError("分类名称最多 20 个字")
-        if len(hint) > 80:
-            raise ValueError("分类说明最多 80 个字")
-        rows.append({"key": key, "title": title, "hint": hint})
+    rows = personalize.normalize_categories(raw_categories)
     raw = dm.read_raw_config()
     raw["categories"] = rows
     dm.write_config_file(raw)
@@ -1734,15 +1714,61 @@ def get_tool(name: str) -> dict | None:
     return TOOLS_BY_NAME.get(str(name or ""))
 
 
-def names_for_mode(mode: str) -> set[str]:
+# 工具需要的「AI 能访问的内容」权限：全部开启才允许模型看到和调用该工具。
+TOOL_SCOPES: dict[str, tuple[str, ...]] = {
+    "get_app_status": ("inbox",),
+    "get_today_stats": ("inbox",),
+    "get_sources": ("sources",),
+    "get_source_status": ("sources",),
+    "get_source_logs": ("sources",),
+    "retry_source": ("sources",),
+    "import_file": (),
+    "add_source": ("sources",),
+    "get_today_summary": ("reports",),
+    "generate_summary": ("inbox", "reports"),
+    "get_daily_report": ("reports",),
+    "list_reports": ("reports",),
+    "get_report": ("reports",),
+    "generate_weekly_report": ("inbox", "reports"),
+    "search_inbox": ("inbox",),
+    "get_item": ("inbox",),
+    "add_note": ("inbox",),
+    "edit_item": ("inbox",),
+    "set_item_want": ("inbox",),
+    "think_about_item": ("inbox",),
+    "get_todos": ("actions",),
+    "update_todo": ("actions",),
+    "create_todo": ("actions",),
+    "get_learning": ("actions",),
+    "add_learning_topic": ("actions",),
+    "generate_learning_plan": ("actions", "inbox"),
+    "save_learning_plan": ("actions",),
+    "mark_plan_step": ("actions",),
+    "open_page": (),
+    "set_summary_time": (),
+    "get_categories": (),
+    "update_categories": (),
+}
+
+
+def tool_allowed(cfg: dict, name: str) -> bool:
+    scopes = TOOL_SCOPES.get(str(name or ""), ())
+    return all(personalize.scope_enabled(cfg, scope) for scope in scopes)
+
+
+def names_for_mode(mode: str, cfg: dict | None = None) -> set[str]:
     mode = str(mode or "qa").strip().lower()
     if mode == "operate":
-        return {t["name"] for t in TOOLS if t["level"] in (1, 2)}
-    return {t["name"] for t in TOOLS if t["level"] == 1}
+        base = {t["name"] for t in TOOLS if t["level"] in (1, 2)}
+    else:
+        base = {t["name"] for t in TOOLS if t["level"] == 1}
+    if cfg is None:
+        return base
+    return {name for name in base if tool_allowed(cfg, name)}
 
 
-def schemas_for_mode(mode: str) -> list[dict]:
-    allowed = names_for_mode(mode)
+def schemas_for_mode(mode: str, cfg: dict | None = None) -> list[dict]:
+    allowed = names_for_mode(mode, cfg)
     out = []
     for tool in TOOLS:
         if tool["name"] not in allowed:

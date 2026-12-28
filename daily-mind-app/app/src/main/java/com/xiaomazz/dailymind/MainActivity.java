@@ -38,6 +38,7 @@ public class MainActivity extends Activity {
     private static final String PREFS = "daily_mind_app";
     private static final int FILE_CHOOSER_REQUEST = 1001;
     private static final int MIGRATION_DIR_REQUEST = 1002;
+    private static final int SAVE_FILE_REQUEST = 1003;
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
@@ -47,6 +48,8 @@ public class MainActivity extends Activity {
     private boolean backendReady = false;
     private boolean allFilesRequested = false;
     private boolean backendStarting = false;
+    private String pendingSaveBase64 = null;
+    private String pendingSaveName = "backup.dmbackup";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -387,7 +390,85 @@ public class MainActivity extends Activity {
             }).start();
             return;
         }
+        if (requestCode == SAVE_FILE_REQUEST) {
+            final Uri targetUri = (resultCode == Activity.RESULT_OK && data != null) ? data.getData() : null;
+            final String payload = pendingSaveBase64;
+            final String name = pendingSaveName;
+            pendingSaveBase64 = null;
+            if (targetUri == null || payload == null) {
+                notifySaveResult(false, "已取消保存");
+                return;
+            }
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    boolean ok = false;
+                    String message;
+                    try {
+                        byte[] bytes = android.util.Base64.decode(payload, android.util.Base64.DEFAULT);
+                        java.io.OutputStream out = getContentResolver().openOutputStream(targetUri, "w");
+                        if (out == null) throw new IOException("打不开保存位置");
+                        try {
+                            out.write(bytes);
+                            out.flush();
+                        } finally {
+                            out.close();
+                        }
+                        ok = true;
+                        message = "备份已保存：" + name;
+                    } catch (Throwable t) {
+                        message = "没有保存成功，请换个位置再试一次";
+                    }
+                    final boolean saved = ok;
+                    final String text = message;
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            notifySaveResult(saved, text);
+                        }
+                    });
+                }
+            }).start();
+            return;
+        }
         super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    private void notifySaveResult(final boolean ok, final String message) {
+        if (webView == null) return;
+        try {
+            String payload = "window.__dmSaveFileResult && window.__dmSaveFileResult("
+                    + (ok ? "true" : "false") + "," + JSONObject.quote(message == null ? "" : message) + ")";
+            webView.evaluateJavascript(payload, null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void startSaveFile(String fileName, String base64Data, String mimeType) {
+        if (pendingSaveBase64 != null) {
+            notifySaveResult(false, "上一次保存还没完成，请稍等");
+            return;
+        }
+        if (base64Data == null || base64Data.isEmpty()) {
+            notifySaveResult(false, "没有可保存的内容");
+            return;
+        }
+        String safeName = fileName == null
+                ? "backup.dmbackup"
+                : fileName.replaceAll("[\\\\/\\x00-\\x1F:*?\"<>|]", "_");
+        if (safeName.isEmpty()) safeName = "backup.dmbackup";
+        pendingSaveBase64 = base64Data;
+        pendingSaveName = safeName;
+        try {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType(mimeType == null || mimeType.isEmpty() ? "application/octet-stream" : mimeType);
+            intent.putExtra(Intent.EXTRA_TITLE, safeName);
+            startActivityForResult(intent, SAVE_FILE_REQUEST);
+        } catch (Throwable t) {
+            pendingSaveBase64 = null;
+            notifySaveResult(false, "打不开系统保存窗口，请更新应用后再试");
+        }
     }
 
     @Override
@@ -470,6 +551,17 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     startBackendAndLoad();
+                }
+            });
+        }
+
+        /** 让 JS 把导出的备份字节交回原生，由用户用系统文件选择器选保存位置（SAF）。 */
+        @JavascriptInterface
+        public void saveFile(final String fileName, final String base64Data, final String mimeType) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    startSaveFile(fileName, base64Data, mimeType);
                 }
             });
         }

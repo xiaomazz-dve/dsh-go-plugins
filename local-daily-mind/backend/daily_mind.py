@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import fcntl
 import hashlib
 import json
@@ -28,11 +29,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import backup as backup_mod
+import personalize
+
 BASE_DIR = Path(os.environ.get("DAILY_MIND_DIR", "/sdcard/Download/DSH-Go/DailyMind"))
 # 独立模式：由 embedded.start 在导入前设置 DAILY_MIND_STANDALONE=1，数据根指向应用私有目录。
 STANDALONE = os.environ.get("DAILY_MIND_STANDALONE") == "1"
 CONFIG_PATH = BASE_DIR / "config.json"
 INBOX_PATH = BASE_DIR / "inbox.jsonl"
+DELETED_PATH = BASE_DIR / "deleted.jsonl"
 DAILY_DIR = BASE_DIR / "daily"
 WEEKLY_DIR = BASE_DIR / "weekly"
 REPLIES_DIR = BASE_DIR / "replies"
@@ -101,6 +106,22 @@ DEFAULT_CONFIG = {
     "maxItemsPerSummary": 80,
     "maxCharsPerItem": 1500,
     "maxCharsPerConversation": 6000,
+    # 阶段 5：个人化与隐私控制（不含任何密钥）
+    "personalization": {
+        "aiName": "AI 助手",
+        "personality": "warm",
+        "extraInstructions": "",
+        "systemPrompt": "",
+        "theme": "system",
+        "homeCards": ["progress", "summary", "ask", "review"],
+        "homeHidden": [],
+    },
+    "privacy": {
+        "aiEnabled": True,
+        "aiConsent": True,
+        "aiConsentAt": "",
+        "aiAccess": {"inbox": True, "reports": True, "actions": True, "sources": False},
+    },
 }
 
 
@@ -144,9 +165,24 @@ def log(message: str) -> None:
     try:
         ensure_dirs()
         with open(LOG_PATH, "a", encoding="utf-8") as f:
-            f.write(f"[{datetime.now().isoformat(timespec='seconds')}] {message}\n")
+            f.write(f"[{datetime.now().isoformat(timespec='seconds')}] {_redact_text(message)}\n")
     except OSError:
         pass
+
+
+def _redact_text(value, limit: int = 0) -> str:
+    """把密钥/令牌类片段从日志与错误里抹掉（不记录用户内容）。"""
+    text = str(value if value is not None else "")
+    text = re.sub(r"sk-[A-Za-z0-9_-]{8,}", "[已脱敏]", text)
+    text = re.sub(r"(?i)Bearer\s+[A-Za-z0-9._\-]{8,}", "Bearer [已脱敏]", text)
+    text = re.sub(
+        r"(?i)(authorization|x-dailymind-token|x-dsh-auth-token|api[_-]?key|token|password)\s*[:=]\s*[^\s,;\"']+",
+        r"\1: [已脱敏]",
+        text,
+    )
+    if limit and len(text) > limit:
+        text = text[:limit] + "…"
+    return text
 
 
 def deep_merge(base: dict, override: dict) -> dict:
@@ -165,6 +201,9 @@ def _default_config() -> dict:
     if STANDALONE:
         # 独立版用户用「文件导入 / 系统分享 / 手动记录」，不预置自动采集来源。
         cfg["sources"] = {}
+        # 独立版首次使用 AI 前要用户确认一次「记录内容会发给模型服务」。
+        cfg["privacy"]["aiConsent"] = False
+        cfg["privacy"]["aiConsentAt"] = ""
     return cfg
 
 
@@ -1297,7 +1336,7 @@ def llm_chat(cfg: dict, messages: list[dict], max_tokens: int | None = None) -> 
             "http", f"模型服务返回错误 {exc.code}，请检查接口地址和模型名是否正确"
         ) from exc
     except urllib.error.URLError as exc:
-        raise ModelError("network", "连不上模型服务，请检查网络和接口地址") from exc
+        raise ModelError("network", "现在没网，或连不上模型服务；请检查网络或接口地址后再试") from exc
     try:
         content = data["choices"][0]["message"].get("content") or ""
     except (KeyError, IndexError, TypeError):
@@ -1493,7 +1532,7 @@ def build_prompt(cfg: dict, items: list[dict], day: str, learning: list[dict] | 
         "记录里可能是一整段完整对话（同时包含用户提问和助手回答），请结合双方内容总结，"
         "不要只复述用户的提问而忽略助手的回答。"
         "learning 里的学习候选必须来自记录中的真实线索，不得编造；没有合适的就输出空数组。"
-    )
+    ) + personalize.persona_suffix(cfg)
     user = (
         f"日期：{day}\n\n分类：\n{cat_text}\n\n"
         f"学习空间现有课程：\n{learning_text}\n\n"
@@ -1769,7 +1808,7 @@ def build_weekly_prompt(cfg: dict, items: list[dict], start: datetime, end: date
         "你是用户的每周/每月回顾助手。只根据给出的记录做归纳，不要编造原文没有的内容。"
         "记录里可能是一整段完整对话（同时包含用户提问和助手回答），请结合双方内容归纳。"
         "只输出一个 JSON 对象，不要 Markdown 代码块。用中文，简洁具体。"
-    )
+    ) + personalize.persona_suffix(cfg)
     user = (
         f"时间范围：{iso(start)} → {iso(end)}（{days} 天），共 {len(items)} 条记录。\n"
         "请做一次回顾：概括这段时间的主题，找出反复出现的问题或兴趣，这段时间的进展或完成，以及值得继续的下一步。\n"
@@ -1948,7 +1987,8 @@ def ask_today(cfg: dict, question: str, day: str | None = None) -> dict:
     messages = [
         {
             "role": "system",
-            "content": "你是用户每日大脑的问答助手。只依据给出的今天的记录和日报回答，不要编造；找不到依据就直说没有看到。回答用中文，简洁，必要时列出依据条目标题。",
+            "content": "你是用户每日大脑的问答助手。只依据给出的今天的记录和日报回答，不要编造；找不到依据就直说没有看到。回答用中文，简洁，必要时列出依据条目标题。"
+            + personalize.persona_suffix(cfg),
         },
         {"role": "user", "content": header + "\n".join(context_lines) + f"\n\n问题：{question}"},
     ]
@@ -2474,7 +2514,7 @@ def think_item(cfg: dict, item_id: str, mode: str, text: str) -> dict:
     if text:
         user_content += f"\n这次的{'补充背景' if mode == 'context' else '追问' if mode == 'followup' else '补充要求'}：\n{text}\n"
     messages = [
-        {"role": "system", "content": guides[mode]},
+        {"role": "system", "content": guides[mode] + personalize.persona_suffix(cfg)},
         {"role": "user", "content": user_content},
     ]
     answer = ""
@@ -2581,6 +2621,7 @@ def update_topics(cfg: dict, payload: dict) -> dict:
             raise ValueError("找不到这个主题")
         data["items"] = kept
         save_topics(data)
+        record_tombstone(cfg, "topic", tid)
         return {"ok": True}
     raise ValueError("不支持的主题操作")
 
@@ -2717,7 +2758,7 @@ def generate_plan(cfg: dict, payload: dict) -> dict:
         "你是用户每日大脑的学习计划助手。根据主题和用户记录，制定可执行、以视频学习优先的短期学习计划。"
         "只输出一个 JSON 对象，不要 Markdown 代码块，不要编造用户已有的进度。"
         "引用学习资料时，如果没有把握给出确切链接，就只写搜索关键词。"
-    )
+    ) + personalize.persona_suffix(cfg)
     user = (
         f"想学的主题：{topic}\n学习目标：{goal or '（未指定，请给一个可检查的目标）'}\n"
         f"起因：{why or '（未指定）'}\n\n相关记录：\n{context}\n\n"
@@ -2850,6 +2891,7 @@ def delete_plan(cfg: dict, payload: dict) -> dict:
         path.unlink()
     except OSError:
         raise ValueError("找不到学习计划") from None
+    record_tombstone(cfg, "plan", plan_id)
     return {"ok": True}
 
 
@@ -3002,6 +3044,22 @@ def _rewrite_inbox(mutator) -> bool:
         fh.close()
 
 
+def record_tombstone(cfg: dict, kind: str, target_id: str) -> None:
+    """删除墓碑：恢复合并时删除优先，避免已删的记录/计划/主题从旧备份里复活。"""
+    target_id = str(target_id or "").strip()
+    if not target_id:
+        return
+    entry = {"id": target_id, "deletedAt": iso(now_local(cfg))}
+    if kind != "inbox":
+        entry["kind"] = str(kind)
+    try:
+        ensure_dirs()
+        with open(DELETED_PATH, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
 def update_item_inbox(cfg: dict, item_id: str, payload: dict) -> dict:
     item_id = str(item_id or "").strip()
     if not item_id:
@@ -3049,6 +3107,7 @@ def delete_item_inbox(cfg: dict, item_id: str) -> dict:
 
     if not _rewrite_inbox(mutate):
         raise ValueError("这条记录已经不在收件库里")
+    record_tombstone(cfg, "inbox", item_id)
     actions = read_actions()
     key = "item:" + item_id
     if key in actions.get("items", {}):
@@ -3102,12 +3161,12 @@ def summarize_item(cfg: dict, item_id: str, force: bool = False) -> dict:
             "你是用户每日大脑的记录总结助手。下面是一条完整对话，用【用户】/【助手】/【DeepSeek】/【Grok】标注双方。"
             "请用中文总结这段对话：用户问了什么、助手答了什么、结论是什么、有什么值得记住或继续追问的点。"
             "直接输出简洁的总结文字，不要 Markdown 标题，不要编造对话里没有的内容。"
-        )
+        ) + personalize.persona_suffix(cfg)
     else:
         system = (
             "你是用户每日大脑的记录总结助手。请用中文总结这条记录：讲了什么、关键结论、值得记住或继续追问的点。"
             "直接输出简洁的总结文字，不要 Markdown 标题，不要编造原文没有的内容。"
-        )
+        ) + personalize.persona_suffix(cfg)
     user = f"标题：{item.get('title')}\n来源：{source_name(item.get('source'))}\n\n原文：\n{text[:12000]}"
     try:
         reply = llm_chat(
@@ -3368,6 +3427,44 @@ def generate_report(cfg: dict, payload: dict) -> dict:
     return {"ok": True, "type": kind, "report": report}
 
 
+# --------------------------------------------------- personalization / privacy
+def personalization_payload(cfg: dict) -> dict:
+    return personalize.personalization_payload(cfg)
+
+
+def save_personalization_payload(payload: dict) -> dict:
+    return personalize.save_personalization(payload)
+
+
+def privacy_payload(cfg: dict) -> dict:
+    return personalize.privacy_payload(cfg)
+
+
+def save_privacy_payload(payload: dict) -> dict:
+    return personalize.save_privacy(payload)
+
+
+def categories_payload(cfg: dict) -> dict:
+    return personalize.categories_payload(cfg)
+
+
+def save_categories_payload(payload) -> dict:
+    return personalize.save_categories(payload)
+
+
+def _decode_backup_file(value) -> bytes:
+    """前端把选中的 .dmbackup 读成 base64/dataURL 传上来；这里只解码，不信任内容。"""
+    text = str(value or "").strip()
+    if text.startswith("data:") and "," in text:
+        text = text.split(",", 1)[1]
+    if not text:
+        raise ValueError("还没有选择备份文件")
+    try:
+        return base64.b64decode(text.encode("ascii"), validate=False)
+    except Exception:  # noqa: BLE001
+        raise ValueError("备份文件读取失败，换一个文件试试") from None
+
+
 # -------------------------------------------------------------------- server
 class Handler(BaseHTTPRequestHandler):
     server_version = "DailyMind/1.0"
@@ -3380,8 +3477,25 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _bytes(self, code: int, data: bytes, headers: dict | None = None) -> None:
+        body = bytes(data)
+        self.send_response(code)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for key, value in (headers or {}).items():
+            self.send_header(str(key), str(value))
+        self.end_headers()
+        self.wfile.write(body)
+
     def log_message(self, fmt, *args):  # noqa: A003
-        log("http " + fmt % args)
+        # 只记录方法、路径与状态，不记录 query（搜索词等用户内容）与任何凭据。
+        try:
+            line = fmt % args
+        except Exception:  # noqa: BLE001
+            line = str(fmt)
+        line = line.split("?", 1)[0]
+        log("http " + _redact_text(line))
 
     def _authorized(self) -> bool:
         # 只允许本机访问（校验 Host）。
@@ -3576,11 +3690,30 @@ class Handler(BaseHTTPRequestHandler):
                 except (TypeError, ValueError):
                     limit = 50
                 self._json(200, {"ok": True, "logs": agent.list_logs(cfg, limit)})
+            elif url.path == "/personalization":
+                self._json(200, personalize.personalization_payload(cfg))
+            elif url.path == "/privacy":
+                self._json(200, personalize.privacy_payload(cfg))
+            elif url.path == "/categories":
+                self._json(200, personalize.categories_payload(cfg))
+            elif url.path == "/data/stats":
+                self._json(200, backup_mod.data_stats())
+            elif url.path == "/backup/snapshots":
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        "snapshots": backup_mod.list_snapshots(),
+                        "backup": backup_mod.data_stats().get("backup", {}),
+                    },
+                )
             else:
                 self._json(404, {"error": "没有这个接口"})
+        except backup_mod.BackupError as exc:
+            self._json(400, {"error": exc.message, "errorKind": exc.kind})
         except Exception as exc:  # noqa: BLE001
             log(traceback.format_exc())
-            self._json(500, {"error": str(exc)})
+            self._json(500, {"error": "本地后台出了点问题，请稍后再试"})
 
     def do_POST(self):  # noqa: N802
         from urllib.parse import urlparse
@@ -3590,8 +3723,27 @@ class Handler(BaseHTTPRequestHandler):
             self._json(403, {"error": "没有访问权限"})
             return
         cfg = load_config()
+        # 需要把用户内容发给模型的接口：先检查 AI 是否开启、是否已确认数据使用范围。
+        if url.path in {
+            "/summarize",
+            "/weekly",
+            "/report/generate",
+            "/ask",
+            "/item/summarize",
+            "/think",
+            "/plan/generate",
+            "/agent/chat",
+            "/agent/confirm",
+        }:
+            gate = personalize.ai_gate(cfg)
+            if gate:
+                self._json(403, gate)
+                return
         try:
             length = int(self.headers.get("Content-Length") or 0)
+            if length > 96 * 1024 * 1024:
+                self._json(413, {"error": "上传的内容太大了，无法处理"})
+                return
             raw = self.rfile.read(length) if length else b"{}"
             try:
                 body = json.loads(raw.decode("utf-8") or "{}")
@@ -3621,11 +3773,12 @@ class Handler(BaseHTTPRequestHandler):
                 with run_guard():
                     results = collect_all(cfg, force=True, only=only)
                     summarized = None
-                    try:
-                        summarized = summarize_new_conversations(cfg, cap=3)
-                    except Exception as exc:  # noqa: BLE001
-                        log(f"auto summarize after collect failed: {traceback.format_exc()}")
-                        summarized = {"ok": False, "error": str(exc)}
+                    if personalize.ai_gate(cfg) is None:
+                        try:
+                            summarized = summarize_new_conversations(cfg, cap=3)
+                        except Exception as exc:  # noqa: BLE001
+                            log(f"auto summarize after collect failed: {traceback.format_exc()}")
+                            summarized = {"ok": False, "error": "自动总结失败，记录已保存"}
                     self._json(
                         200,
                         {"ok": True, "results": results, "summarized": summarized},
@@ -3765,13 +3918,81 @@ class Handler(BaseHTTPRequestHandler):
                     clear_all=bool(clear_all),
                 )
                 self._json(200, result)
+            elif url.path == "/personalization":
+                self._json(200, personalize.save_personalization(body))
+            elif url.path == "/privacy":
+                self._json(200, personalize.save_privacy(body))
+            elif url.path == "/categories":
+                self._json(200, personalize.save_categories(body.get("categories")))
+            elif url.path == "/data/clear":
+                self._json(200, backup_mod.clear_all_user_data(bool(body.get("confirm"))))
+            elif url.path == "/backup/export":
+                password = str(body.get("password") or "")
+                include_settings = bool(body.get("includeSettings", True))
+                allow_unencrypted = bool(body.get("allowUnencrypted"))
+                blob = backup_mod.create_backup(
+                    password=password,
+                    include_settings=include_settings,
+                    allow_unencrypted=allow_unencrypted,
+                )
+                counts = backup_mod._counts_from_files(
+                    backup_mod._collect_files(include_settings)
+                )
+                stamp = now_local(cfg).strftime("%Y%m%d-%H%M")
+                self._bytes(
+                    200,
+                    blob,
+                    {
+                        "Content-Disposition": f'attachment; filename="dailymind-{stamp}.dmbackup"',
+                        "X-Backup-Format": backup_mod.FORMAT,
+                        "X-Backup-Sha256": hashlib.sha256(blob).hexdigest(),
+                        "X-Backup-Size": str(len(blob)),
+                        "X-Backup-Encrypted": "1" if password else "0",
+                        "X-Backup-Counts": json.dumps(counts, ensure_ascii=True, separators=(",", ":")),
+                    },
+                )
+            elif url.path == "/backup/preview":
+                blob = _decode_backup_file(body.get("file"))
+                self._json(
+                    200,
+                    backup_mod.preview_backup(blob, str(body.get("password") or "")),
+                )
+            elif url.path == "/backup/restore":
+                blob = _decode_backup_file(body.get("file"))
+                self._json(
+                    200,
+                    backup_mod.restore_backup(
+                        blob,
+                        str(body.get("password") or ""),
+                        mode=str(body.get("mode") or "merge"),
+                        include_settings=bool(body.get("includeSettings")),
+                    ),
+                )
+            elif url.path == "/backup/undo":
+                self._json(200, backup_mod.undo_last_restore())
+            elif url.path == "/backup/snapshot":
+                snapshot = backup_mod.create_snapshot("manual")
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        "snapshot": snapshot,
+                        "snapshots": backup_mod.list_snapshots(),
+                    },
+                )
+            elif url.path == "/backup/snapshot/restore":
+                self._json(200, backup_mod.restore_snapshot(str(body.get("id") or "")))
+            elif url.path == "/backup/snapshot/delete":
+                self._json(200, backup_mod.delete_snapshot(str(body.get("id") or "")))
             else:
                 self._json(404, {"error": "没有这个接口"})
+        except backup_mod.BackupError as exc:
+            self._json(400, {"error": exc.message, "errorKind": exc.kind})
         except ValueError as exc:
             self._json(400, {"error": str(exc)})
         except Exception as exc:  # noqa: BLE001
             log(traceback.format_exc())
-            self._json(500, {"error": str(exc)})
+            self._json(500, {"error": "本地后台出了点问题，请稍后再试"})
 
 
 def _pid_alive(pid: int) -> bool:
@@ -3784,6 +4005,10 @@ def _pid_alive(pid: int) -> bool:
 
 def run_server(port: int) -> None:
     ensure_dirs()
+    try:
+        backup_mod.recover_interrupted()
+    except Exception:  # noqa: BLE001
+        log("recover interrupted restore failed")
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     log(f"server listening on 127.0.0.1:{port}")
     server.serve_forever()
@@ -3792,6 +4017,10 @@ def run_server(port: int) -> None:
 def start_server(port: int) -> ThreadingHTTPServer:
     """启动 HTTP 服务（后台线程），立即返回；供 embedded.start 使用。"""
     ensure_dirs()
+    try:
+        backup_mod.recover_interrupted()
+    except Exception:  # noqa: BLE001
+        log("recover interrupted restore failed")
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     log(f"server listening on 127.0.0.1:{port}")
@@ -3819,24 +4048,31 @@ def tick_once() -> dict:
         if cfg.get("enabled", True):
             # 每个来源按自己的调度到期；不再只在中午一起采集。
             collect_all(cfg, now=now)
-            try:
-                summarize_new_conversations(cfg, cap=3)
-            except Exception:  # noqa: BLE001
-                log(f"tick auto summarize failed:\n{traceback.format_exc()}")
-            now = now_local(cfg)
-            hour, minute = parse_hhmm(cfg.get("summaryTime"), "12:00")
-            due_at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-            day = now.strftime("%Y-%m-%d")
-            if now >= due_at:
-                data = read_daily(day)
-                generated = (
-                    parse_datetime(str(data.get("generatedAt") or ""), now.tzinfo)
-                    if isinstance(data, dict)
-                    else None
-                )
-                if data is None or generated is None or generated < due_at:
-                    log(f"tick: scheduled summary for {day}")
-                    summarize_day(day, cfg, collect_first=False)
+            # 只有用户确认过数据发给模型且 AI 开启时，才自动调用模型整理；
+            # 关闭 AI 或还没确认时仍然照常采集，但不会把内容发给模型。
+            if personalize.ai_gate(cfg) is None:
+                try:
+                    summarize_new_conversations(cfg, cap=3)
+                except Exception:  # noqa: BLE001
+                    log(f"tick auto summarize failed:\n{traceback.format_exc()}")
+                now = now_local(cfg)
+                hour, minute = parse_hhmm(cfg.get("summaryTime"), "12:00")
+                due_at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+                day = now.strftime("%Y-%m-%d")
+                if now >= due_at:
+                    data = read_daily(day)
+                    generated = (
+                        parse_datetime(str(data.get("generatedAt") or ""), now.tzinfo)
+                        if isinstance(data, dict)
+                        else None
+                    )
+                    if data is None or generated is None or generated < due_at:
+                        log(f"tick: scheduled summary for {day}")
+                        summarize_day(day, cfg, collect_first=False)
+        # 每天一份本地自动快照（只在本机；失败不影响主流程）。
+        # 独立版数据在私有目录，自动快照放私有目录；插件版共享目录不做自动快照，避免多写文件。
+        if STANDALONE:
+            backup_mod.auto_snapshot_if_due()
     return {"ok": True}
 
 
