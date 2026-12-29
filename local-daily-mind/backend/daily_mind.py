@@ -502,6 +502,67 @@ def append_items(items: list[dict], cfg: dict) -> int:
         fh.close()
 
 
+WELCOME_DOCS = (
+    {
+        "id": "system-doc-author",
+        "title": "作者的话",
+        "file": "author-note.md",
+        "tag": "作者的话",
+        "kind": "author",
+    },
+    {
+        "id": "system-doc-guide",
+        "title": "使用说明",
+        "file": "usage-guide.md",
+        "tag": "使用说明",
+        "kind": "guide",
+    },
+)
+
+
+def seed_welcome_docs(cfg: dict | None = None) -> int:
+    """独立版启动时把两份内置说明放进收件箱，让下载软件的人也能看到。
+
+    文档作为两条独立的收件箱记录保存，但不参与今日总结和今日统计。
+    已存在的条目不会重复添加。
+    """
+    if not STANDALONE:
+        return 0
+    cfg = cfg if isinstance(cfg, dict) else load_config()
+    existing = {str(it.get("id") or "") for it in load_inbox()}
+    docs_dir = APP_DIR / "docs"
+    now = iso(now_local(cfg))
+    items = []
+    for spec in WELCOME_DOCS:
+        if spec["id"] in existing:
+            continue
+        try:
+            text = (docs_dir / spec["file"]).read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError):
+            continue
+        if not text:
+            continue
+        items.append(
+            {
+                "id": spec["id"],
+                "source": "manual",
+                "kind": "note",
+                "title": spec["title"],
+                "text": text,
+                "tags": ["说明", spec["tag"]],
+                "createdAt": now,
+                "meta": {
+                    "format": "markdown",
+                    "markdown": True,
+                    "systemDoc": spec["kind"],
+                },
+            }
+        )
+    if not items:
+        return 0
+    return append_items(items, cfg)
+
+
 # -------------------------------------------------------------------- import
 def _import_messages_to_text(msgs) -> str:
     parts: list[str] = []
@@ -767,6 +828,14 @@ def parse_datetime(value: str, tz) -> datetime | None:
 def is_superseded(item: dict) -> bool:
     meta = item.get("meta")
     return isinstance(meta, dict) and bool(meta.get("supersededBy"))
+
+
+def is_system_doc(item: dict) -> bool:
+    """随 App 预置在收件箱里的说明文档（作者的话 / 使用说明）。"""
+    meta = item.get("meta")
+    if isinstance(meta, dict) and meta.get("systemDoc"):
+        return True
+    return str(item.get("id") or "") in {"system-doc-author", "system-doc-guide"}
 
 
 # --------------------------------------------------------------- collection
@@ -2501,7 +2570,7 @@ def select_items(cfg: dict, start: datetime, end: datetime) -> list[dict]:
     tz = start.tzinfo
     selected = []
     for item in load_inbox():
-        if is_superseded(item):
+        if is_superseded(item) or is_system_doc(item):
             continue
         created = parse_datetime(item.get("createdAt", ""), tz)
         if created and start <= created < end:
@@ -2916,7 +2985,7 @@ def select_items_between(cfg: dict, start: datetime, end: datetime, limit: int) 
     tz = start.tzinfo
     selected = []
     for item in load_inbox():
-        if is_superseded(item):
+        if is_superseded(item) or is_system_doc(item):
             continue
         created = parse_datetime(item.get("createdAt", ""), tz)
         if created and start <= created < end:
@@ -4522,7 +4591,11 @@ def today_payload(cfg: dict, day: str | None = None) -> dict:
                 )
     inbox = load_inbox()
     visible = [item for item in inbox if not is_superseded(item)]
-    today_count = sum(1 for item in visible if str(item.get("createdAt") or "").startswith(day))
+    today_count = sum(
+        1
+        for item in visible
+        if not is_system_doc(item) and str(item.get("createdAt") or "").startswith(day)
+    )
     return {
         "date": day,
         "daily": daily,

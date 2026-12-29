@@ -63,6 +63,11 @@ def start(port, token, dataDir, secretProvider=None, webDir=None):
     if webDir is not None:
         dm.APP_DIR = Path(os.fspath(webDir))
     dm.init_config()
+    try:
+        dm.seed_welcome_docs()
+    except Exception:  # noqa: BLE001
+        # 说明文档写入失败不能挡住 App 启动
+        dm.log("seed welcome docs failed")
     server = dm.start_server(int(port))
     _server = server
     _started = True

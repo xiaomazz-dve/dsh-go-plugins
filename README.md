@@ -21,7 +21,7 @@ dsh plugin --profile web add "$DSH_HOME/dsh-go/plugins/local-prompt-coach"
 
 ## 重点项目：每日大脑（DailyMind）
 
-[**怎么用 / 界面截图 / 架构 / 复盘**](local-daily-mind/README.md) · [后台源码](local-daily-mind/backend) · [配置示例](local-daily-mind/backend/config.example.json) · [独立安卓应用](daily-mind-app/README.md)
+[**怎么用 / 界面截图 / 架构 / 复盘**](local-daily-mind/README.md) · [作者的话](local-daily-mind/backend/app/docs/author-note.md) · [使用说明](local-daily-mind/backend/app/docs/usage-guide.md) · [后台源码](local-daily-mind/backend) · [配置示例](local-daily-mind/backend/config.example.json) · [独立安卓应用](daily-mind-app/README.md)
 
 把散落在 **DSH Go、得到大脑、DeepSeek、Grok** 里的每日记录，收进一个本地收件库，按每个软件自己的时间采集，并在每日总结时刻生成分类日报。除了 DSH Go 原生面板，现在还有一个可在安卓主屏幕独立打开的「每日大脑」应用（今日 / 收件箱 / 报告 / 行动），它与插件共用同一份数据。
 
