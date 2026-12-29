@@ -48,6 +48,9 @@ public class MainActivity extends Activity {
     private boolean backendReady = false;
     private boolean allFilesRequested = false;
     private boolean backendStarting = false;
+    private boolean splashDone = false;
+    private boolean backendFailed = false;
+    private boolean appLoaded = false;
     private String pendingSaveBase64 = null;
     private String pendingSaveName = "backup.dmbackup";
 
@@ -55,11 +58,11 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         if (Build.VERSION.SDK_INT >= 21) {
-            getWindow().setStatusBarColor(Color.parseColor("#F7F5F0"));
-            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+            getWindow().setStatusBarColor(Color.parseColor("#112A53"));
+            getWindow().setNavigationBarColor(Color.parseColor("#112A53"));
         }
         webView = new WebView(this);
-        webView.setBackgroundColor(Color.parseColor("#F7F5F0"));
+        webView.setBackgroundColor(Color.parseColor("#112A53"));
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -130,6 +133,9 @@ public class MainActivity extends Activity {
             }
         });
         setContentView(webView);
+
+        // 开场动画：纯 SVG 描线（约 2 秒），点一下可跳过；后台加载期间停在最后一帧。
+        webView.loadUrl("file:///android_asset/splash.html");
 
         initPortToken();
         beginStartup();
@@ -286,10 +292,25 @@ public class MainActivity extends Activity {
     private void onBackendStarted(boolean ok) {
         backendStarting = false;
         backendReady = ok;
-        if (!ok) {
+        backendFailed = !ok;
+        navigateAfterSplash();
+    }
+
+    /** 开场动画结束后再进入应用；后台还没加载完就停在动画最后一帧等它。 */
+    private void navigateAfterSplash() {
+        if (!splashDone) return;
+        if (backendFailed) {
             webView.loadUrl("file:///android_asset/offline.html");
             return;
         }
+        if (!backendReady || appLoaded) return;
+        appLoaded = true;
+        if (Build.VERSION.SDK_INT >= 21) {
+            getWindow().setStatusBarColor(Color.parseColor("#F7F5F0"));
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+            getWindow().setNavigationBarColor(Color.parseColor("#FFFFFF"));
+        }
+        webView.setBackgroundColor(Color.parseColor("#F7F5F0"));
         boolean shared = handleIntent(getIntent(), true);
         if (!shared) {
             webView.loadUrl(appBaseUrl + "?t=" + token);
@@ -346,7 +367,7 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (backendReady && !handleIntent(intent, false)) {
+        if (appLoaded && backendReady && !handleIntent(intent, false)) {
             webView.loadUrl(appBaseUrl + "?t=" + token);
         }
     }
@@ -551,6 +572,18 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     startBackendAndLoad();
+                }
+            });
+        }
+
+        /** 开场动画结束或被点掉：交给原生决定是否进入应用。 */
+        @JavascriptInterface
+        public void splashDone() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    MainActivity.this.splashDone = true;
+                    navigateAfterSplash();
                 }
             });
         }

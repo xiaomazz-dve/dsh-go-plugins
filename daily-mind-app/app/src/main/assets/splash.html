@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>今日大脑</title>
+<style>
+  :root {
+    --splash-bg: #112A53;
+    --splash-line: #FAF2E0;
+    --splash-soft: rgba(250, 242, 224, 0.72);
+  }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--splash-bg);
+    overflow: hidden;
+  }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+    color: var(--splash-line);
+    -webkit-tap-highlight-color: transparent;
+    -webkit-user-select: none; user-select: none;
+  }
+  .splash {
+    position: fixed; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: var(--splash-bg);
+    padding-bottom: 16vh;
+    box-sizing: border-box;
+  }
+  .mark {
+    width: min(46vw, 210px); height: auto;
+    display: block;
+  }
+  .caption {
+    position: absolute; left: 0; right: 0; bottom: 13vh;
+    text-align: center;
+  }
+  .title {
+    font-size: 28px; font-weight: 500; letter-spacing: 0.16em;
+    text-indent: 0.16em;
+    color: var(--splash-line);
+    opacity: 0;
+    animation: titleIn 2000ms ease both;
+  }
+  .tagline {
+    margin-top: 10px;
+    font-size: 12.5px; letter-spacing: 0.18em; text-indent: 0.18em;
+    color: var(--splash-soft);
+    opacity: 0;
+    animation: taglineIn 2000ms ease both;
+  }
+  .draw {
+    stroke-dasharray: 1 1;
+    stroke-dashoffset: 1;
+    animation-duration: 2000ms;
+    animation-timing-function: cubic-bezier(0.35, 0, 0.25, 1);
+    animation-fill-mode: both;
+  }
+  .ring { animation-name: ringDraw; }
+  .book { animation-name: bookDraw; }
+  .spine { animation-name: spineDraw; }
+  .brain { animation-name: brainDraw; }
+  .gyrus { animation-name: gyrusDraw; }
+
+  /* 1 顶弧露出 → 2 顺时针合圆 */
+  @keyframes ringDraw {
+    0% { stroke-dashoffset: 1; }
+    10% { stroke-dashoffset: 0.9; }
+    34% { stroke-dashoffset: 0; }
+    100% { stroke-dashoffset: 0; }
+  }
+  /* 3 书页从中间向两边展开 */
+  @keyframes bookDraw {
+    0%, 34% { stroke-dashoffset: 1; }
+    60% { stroke-dashoffset: 0; }
+    100% { stroke-dashoffset: 0; }
+  }
+  /* 4a 中线向上长出 */
+  @keyframes spineDraw {
+    0%, 60% { stroke-dashoffset: 1; }
+    72% { stroke-dashoffset: 0; }
+    100% { stroke-dashoffset: 0; }
+  }
+  /* 4b 左右大脑轮廓 */
+  @keyframes brainDraw {
+    0%, 70% { stroke-dashoffset: 1; }
+    82% { stroke-dashoffset: 0; }
+    100% { stroke-dashoffset: 0; }
+  }
+  /* 4c 大脑纹路 */
+  @keyframes gyrusDraw {
+    0%, 80% { stroke-dashoffset: 1; }
+    90% { stroke-dashoffset: 0; }
+    100% { stroke-dashoffset: 0; }
+  }
+  /* 底部文字淡入 */
+  @keyframes titleIn {
+    0%, 86% { opacity: 0; }
+    100% { opacity: 1; }
+  }
+  @keyframes taglineIn {
+    0%, 90% { opacity: 0; }
+    100% { opacity: 1; }
+  }
+
+  /* 跳过 / 减弱动效：直接停在最后一帧 */
+  .splash.done .draw { animation: none; stroke-dashoffset: 0; }
+  .splash.done .title,
+  .splash.done .tagline { animation: none; opacity: 1; }
+</style>
+</head>
+<body>
+  <div class="splash" id="splash" role="img" aria-label="今日大脑">
+    <svg class="mark" viewBox="0 0 512 512" aria-hidden="true">
+      <g fill="none" stroke="#FAF2E0" stroke-linecap="round" stroke-linejoin="round">
+        <path class="draw ring" pathLength="1" stroke-width="16"
+              d="M256 70 A186 186 0 0 1 442 256 A186 186 0 0 1 256 442 A186 186 0 0 1 70 256 A186 186 0 0 1 256 70"/>
+        <path class="draw book" pathLength="1" stroke-width="14"
+              d="M256 264 C214 270 178 288 158 316 C148 330 150 343 162 349 C204 361 232 364 256 366"/>
+        <path class="draw book" pathLength="1" stroke-width="14"
+              d="M256 264 C298 270 334 288 354 316 C364 330 362 343 350 349 C308 361 280 364 256 366"/>
+        <path class="draw book" pathLength="1" stroke-width="10" d="M186 322 L220 326"/>
+        <path class="draw book" pathLength="1" stroke-width="10" d="M182 340 L216 344"/>
+        <path class="draw book" pathLength="1" stroke-width="10" d="M326 322 L292 326"/>
+        <path class="draw book" pathLength="1" stroke-width="10" d="M330 340 L296 344"/>
+        <path class="draw spine" pathLength="1" stroke-width="12" d="M256 366 L256 126"/>
+        <path class="draw brain" pathLength="1" stroke-width="14"
+              d="M256 126 C216 122 178 136 158 164 C142 188 140 214 148 238 C152 246 158 250 166 252"/>
+        <path class="draw brain" pathLength="1" stroke-width="14"
+              d="M256 126 C296 122 334 136 354 164 C370 188 372 214 364 238 C360 246 354 250 346 252"/>
+        <path class="draw gyrus" pathLength="1" stroke-width="12" d="M184 162 C170 172 166 186 170 198"/>
+        <path class="draw gyrus" pathLength="1" stroke-width="12" d="M168 210 C156 220 156 234 164 244"/>
+        <path class="draw gyrus" pathLength="1" stroke-width="12" d="M328 162 C342 172 346 186 342 198"/>
+        <path class="draw gyrus" pathLength="1" stroke-width="12" d="M344 210 C356 220 356 234 348 244"/>
+      </g>
+    </svg>
+    <div class="caption">
+      <div class="title">今日大脑</div>
+      <div class="tagline">把今天看到的，收成一页</div>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var splash = document.getElementById('splash');
+      var finished = false;
+      var timer = null;
+      function notifyDone() {
+        try {
+          if (window.DailyMindAndroid && typeof window.DailyMindAndroid.splashDone === 'function') {
+            window.DailyMindAndroid.splashDone();
+          }
+        } catch (e) { /* ignore */ }
+      }
+      function finish() {
+        if (finished) return;
+        finished = true;
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (splash) splash.classList.add('done');
+        notifyDone();
+      }
+      var reduced = false;
+      try {
+        reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+      } catch (e) { reduced = false; }
+      if (reduced) {
+        finish();
+        return;
+      }
+      timer = setTimeout(finish, 2000);
+      document.addEventListener('click', finish, false);
+      document.addEventListener('touchstart', finish, { passive: true });
+      window.addEventListener('keydown', function (ev) {
+        if (ev && (ev.key === 'Enter' || ev.key === ' ')) finish();
+      });
+    })();
+  </script>
+</body>
+</html>
