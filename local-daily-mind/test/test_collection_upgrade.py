@@ -26,17 +26,32 @@ from adapters import dedao, deepseek, dsh, grok  # noqa: E402
 
 
 class AdapterEnvironmentTest(unittest.TestCase):
+    def setUp(self) -> None:
+        # 这一组测试覆盖旧 getnote CLI 回退路径：强制「没有 API Key、非独立版」。
+        self._patch_resolve = mock.patch.object(
+            dedao.getnote_api, "resolve_api_key", return_value=""
+        )
+        self._patch_standalone = mock.patch.object(
+            dedao.getnote_api, "is_standalone_mode", return_value=False
+        )
+        self._patch_resolve.start()
+        self._patch_standalone.start()
+
+    def tearDown(self) -> None:
+        self._patch_resolve.stop()
+        self._patch_standalone.stop()
+
     def test_meta_declares_standalone_healthcheck(self) -> None:
         modules = {"dsh": dsh, "dedao": dedao, "deepseek": deepseek, "grok": grok}
         expected = {
             "dsh": ["dsh_sessions_dir"],
-            "dedao": ["getnote_cli"],
+            "dedao": ["dedao_api_key"],
             "deepseek": ["vdisplay", "wxui"],
             "grok": ["vdisplay", "wxui", "vpn"],
         }
         expected_types = {
             "dsh": ("work_agent", "", "local_directory"),
-            "dedao": ("knowledge_base", "", "official_cli"),
+            "dedao": ("knowledge_base", "", "official_api"),
             "deepseek": ("ai_chat", "", "virtual_screen_a11y"),
             "grok": ("ai_chat", "AI 聊天软件（海外）", "virtual_screen_vpn"),
         }
@@ -97,9 +112,9 @@ class AdapterEnvironmentTest(unittest.TestCase):
             self.assertTrue(res["version_ok"])
             self.assertIn("1.2.3", res["message"])
             self.assertEqual(res["softwareTypeLabel"], "知识笔记库")
-            self.assertEqual(res["configTypeLabel"], "官方 CLI")
+            self.assertEqual(res["configTypeLabel"], "官方 API / Token")
             self.assertIn("得到大脑（知识笔记库）", res["message"])
-            self.assertIn("官方 CLI", res["message"])
+            self.assertIn("官方 API / Token", res["message"])
             self.assertEqual(fake_run.call_args[0][0], [str(exe), "--version"])
             self.assertEqual(fake_run.call_args[1].get("timeout"), 5)
 
@@ -129,7 +144,7 @@ class AdapterEnvironmentTest(unittest.TestCase):
             self.assertFalse(res_version["version_ok"])
             self.assertEqual(res_version["missing"], [])
             self.assertIn("得到大脑（知识笔记库）", res_version["message"])
-            self.assertIn("官方 CLI", res_version["message"])
+            self.assertIn("官方 API / Token", res_version["message"])
 
     def test_deepseek_and_grok_check_environment(self) -> None:
         def which_none(name):
@@ -332,7 +347,7 @@ class CollectionUpgradeTest(unittest.TestCase):
             by_type["dedao"]["standalone"]["softwareTypeLabel"], "知识笔记库"
         )
         self.assertEqual(
-            by_type["dedao"]["standalone"]["configTypeLabel"], "官方 CLI"
+            by_type["dedao"]["standalone"]["configTypeLabel"], "官方 API / Token"
         )
         self.assertEqual(
             by_type["deepseek"]["standalone"]["softwareTypeLabel"], "AI 聊天软件"
@@ -399,7 +414,7 @@ class CollectionUpgradeTest(unittest.TestCase):
         self.assertEqual(res["configTypeLabel"], "虚拟屏 + 无障碍读屏")
         self.assertEqual(res_dedao["type"], "dedao")
         self.assertEqual(res_dedao["softwareTypeLabel"], "知识笔记库")
-        self.assertEqual(res_dedao["configTypeLabel"], "官方 CLI")
+        self.assertEqual(res_dedao["configTypeLabel"], "官方 API / Token")
         # 每次都强制刷新，不受缓存影响
         self.assertEqual([item[1] for item in calls], [True, True])
 

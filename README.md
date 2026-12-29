@@ -42,7 +42,7 @@ dsh plugin --profile web add "$DSH_HOME/dsh-go/plugins/local-prompt-coach"
 - **原生插件**：胶囊「存为灵感」、长按消息「存入灵感库」、状态条「今日大脑：N 条」，以及四个原生面板；可在采集源里直接添加软件、改采集时间或删除；
 - **Python 后台**：多来源采集、`inbox.jsonl` 去重入库、模型总结与降级、HTTP 接口和按来源独立的调度；
 - **独立安卓应用**（[daily-mind-app](daily-mind-app/README.md)）：WebView 壳 APK + 后台托管的四页界面，带主屏幕图标、系统分享入口、应用自有模型配置、深入思考、学习主题和学习计划；收件库、历史日报和回顾状态与插件完全共用；
-- **来源适配器**：DSH 会话、得到大脑 `getnote` CLI、DeepSeek / Grok 侧边栏，其中 Android 来源复用 `local-wechat-ai/android` 的 `vdisplay`、`vd.jar` 与 `wxui.jar`。
+- **来源适配器**：DSH 会话、得到大脑官方 API（填 API Key 采集笔记）、DeepSeek / Grok 侧边栏，其中 Android 来源复用 `local-wechat-ai/android` 的 `vdisplay`、`vd.jar` 与 `wxui.jar`。
 
 与只有 UI 的小插件不同，它有独立后台、来源状态、失败降级和可重跑的数据管道，适合用来观察一个个人 AI 工具如何从“能用”走到“可维护”。
 

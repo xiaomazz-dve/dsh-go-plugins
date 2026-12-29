@@ -693,11 +693,25 @@
       return '\u0001' + (codes.length - 1) + '\u0001';
     });
     s = s.replace(/\*\*([^\s*][^*\n]*?)\*\*/g, '<strong>$1</strong>');
-    s = s.replace(/^#{1,6}\s+(.+)$/gm, '<strong>$1</strong>');
+    s = s.replace(/^[ \t]*#{1,6}\s+(.+)$/gm, '<strong>$1</strong>');
     s = s.replace(/^\s*[-*]\s+(.+)$/gm, '• $1');
     s = s.replace(/\n/g, '<br>');
     s = s.replace(/\u0001(\d+)\u0001/g, function (m, i) { return codes[Number(i)] || ''; });
     return s;
+  }
+
+  // 收件箱列表摘要用：去掉 Markdown 标记，保留可读文字（不生成 HTML）。
+  function markdownPlainText(text, limit) {
+    var s = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+    s = s.replace(/```[^\n]*\n?/g, ' ');
+    s = s.replace(/^[ \t]*#{1,6}\s+/gm, '');
+    s = s.replace(/^[ \t]*[-*+]\s+/gm, '• ');
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, '$1');
+    s = s.replace(/`([^`\n]+)`/g, '$1');
+    s = s.replace(/\s+/g, ' ').trim();
+    var n = Number(limit) > 0 ? Math.floor(Number(limit)) : 180;
+    if (s.length <= n) return s;
+    return s.slice(0, n) + '…';
   }
 
   // ------------------------------------------------------------ 采集面板（内置 / 自建）纯逻辑
@@ -767,21 +781,12 @@
         action: 'open-import'
       },
       {
-        id: 'link',
-        title: '链接导入',
-        sources: ['链接导入'],
-        sourceLabel: '链接导入',
-        status: '可用',
-        desc: '粘贴网页或分享链接，读取标题和正文后在预览里确认保存。',
-        action: 'open-link'
-      },
-      {
         id: 'share',
         title: '系统分享',
         sources: ['系统分享'],
         sourceLabel: '系统分享',
         status: '可用',
-        desc: '在其它 App 里把文字或链接分享到每日大脑，内容会进入收件箱。',
+        desc: '在其它 App 里把文字分享到每日大脑，内容会进入收件箱；链接先交给得到大脑 App 生成笔记。',
         action: ''
       },
       {
@@ -792,15 +797,6 @@
         status: '可用',
         desc: '点右上角「＋」或下面的按钮，手写一条记录。',
         action: 'open-add'
-      },
-      {
-        id: 'clipboard',
-        title: '剪贴板监听',
-        sources: ['链接导入'],
-        sourceLabel: '链接导入',
-        status: '默认关闭，可开',
-        desc: '打开今日大脑时检查剪贴板里的链接，询问是否导入；纯文字不会触发。',
-        action: 'clipboard-watch'
       }
     ];
   }
@@ -818,11 +814,11 @@
       },
       dedao: {
         title: '得到大脑',
-        desc: '通过得到大脑（知识笔记库）官方接口 getnote 读取笔记。',
+        desc: '先在你的得到大脑 App 里把链接/内容整理成笔记；填好 API Key 后，每日大脑只采集得到大脑笔记。',
         needsVpn: false,
         softwareCategory: 'knowledge_base',
-        configType: 'official_cli',
-        dependencySummary: '已安装并可用的 getnote CLI'
+        configType: 'official_api',
+        dependencySummary: '得到大脑 API Key'
       },
       deepseek: {
         title: 'DeepSeek 读屏',
@@ -908,6 +904,9 @@
     var map = {
       dsh_sessions_dir: 'DSH Go 会话目录',
       getnote_cli: 'getnote 命令行',
+      dedao_api_key: '得到大脑 API Key',
+      api_key: '得到大脑 API Key',
+      dedao_key: '得到大脑 API Key',
       vdisplay: '隐藏虚拟屏工具（vdisplay）',
       wxui: '读屏组件（wxui.jar）',
       vpn: 'VPN'
@@ -964,6 +963,48 @@
       ? (available ? '已开启 · getnote 可用' : '已开启 · 未找到 getnote')
       : '未开启（使用通用网页读取）';
     return { dedaoOfficial: on, getnotePath: path, getnoteAvailable: available, stateText: stateText };
+  }
+
+  // 得到大脑官方接口连接（GET/POST /dedao/settings、POST /dedao/test）的展示值。
+  // 明文 API Key 只提交给后端，不进入这里；这里只有掩码提示和连接状态。
+  function dedaoSettingsView(raw) {
+    raw = raw || {};
+    var hasApiKey = raw.hasApiKey === true || raw.hasApiKey === 1 || String(raw.hasApiKey).toLowerCase() === 'true';
+    var sourceReady = raw.sourceReady === true || raw.sourceReady === 1 || String(raw.sourceReady).toLowerCase() === 'true';
+    var hint = String(raw.apiKeyHint == null ? '' : raw.apiKeyHint).trim();
+    var keyUrl = String(raw.keyUrl == null ? '' : raw.keyUrl).trim() || 'https://www.biji.com/openapi?tab=keys';
+    var baseUrl = String(raw.baseUrl == null ? '' : raw.baseUrl).trim() || 'https://openapi.biji.com';
+    // Client ID 不是密钥：可回填显示；未配置时为空串（使用默认应用）。
+    var clientId = String(raw.clientId == null ? '' : raw.clientId).trim();
+    var defaultClientId = String(raw.defaultClientId == null ? '' : raw.defaultClientId).trim();
+    var message = String(raw.message == null ? '' : raw.message).trim();
+    var badgeText = sourceReady ? '已连接' : (hasApiKey ? '已保存 API Key' : '需配置 API Key');
+    var statusText = sourceReady
+      ? '已连接，可以采集得到大脑笔记'
+      : (hasApiKey ? 'API Key 已保存，但还没有连接成功' : '还没有连接得到大脑');
+    return {
+      hasApiKey: hasApiKey,
+      sourceReady: sourceReady,
+      apiKeyHint: hint,
+      keyUrl: keyUrl,
+      baseUrl: baseUrl,
+      clientId: clientId,
+      defaultClientId: defaultClientId,
+      message: message,
+      badgeText: badgeText,
+      statusText: statusText,
+      tone: sourceReady ? 'good' : 'warn'
+    };
+  }
+
+  // 收件箱记录详情是否按 Markdown 渲染正文：得到大脑笔记的正文本身是 Markdown 总结。
+  function isMarkdownItem(item) {
+    item = item || {};
+    if (String(item.source || '').trim().toLowerCase() === 'dedao') return true;
+    var meta = (item.meta && typeof item.meta === 'object') ? item.meta : {};
+    if (meta.markdown === true || meta.isMarkdown === true || meta.dedaoNote === true || meta.summaryMarkdown === true) return true;
+    var fmt = String(meta.format || meta.contentFormat || meta.bodyFormat || meta.sourceFormat || meta.summaryFormat || meta.render || '').trim().toLowerCase();
+    return fmt === 'markdown' || fmt === 'md';
   }
 
   // ------------------------------------------------------------ 剪贴板监听纯逻辑
@@ -1204,6 +1245,7 @@
 
   return {
     mdLite: mdLite,
+    markdownPlainText: markdownPlainText,
     tutorialHtml: tutorialHtml,
     normalizeLinkUrl: normalizeLinkUrl,
     isHttpLink: isHttpLink,
@@ -1272,6 +1314,8 @@
     normalizeSourceCheck: normalizeSourceCheck,
     sourceCheckText: sourceCheckText,
     linkSettingsView: linkSettingsView,
+    dedaoSettingsView: dedaoSettingsView,
+    isMarkdownItem: isMarkdownItem,
     extractClipboardUrl: extractClipboardUrl,
     clipboardHash: clipboardHash,
     shortUrlText: shortUrlText,

@@ -55,7 +55,8 @@ ACTIONS_PATH = BASE_DIR / "actions.json"
 THINKING_DIR = BASE_DIR / "thinking"
 PLANS_DIR = BASE_DIR / "plans"
 TOPICS_PATH = BASE_DIR / "topics.json"
-# 模型 Key：插件模式放在本机 DSH 目录（权限 600）；独立模式不用文件，改由 secretProvider 注入内存。
+# 密钥：插件模式放在本机 DSH 目录（权限 600；modelApiKey / dedaoApiKey）；独立模式不落盘，
+# 由 secretProvider 按名称（"model" / "dedao"）注入内存。密钥不写 config.json、不进日志/返回值。
 SECRET_PATH = Path(
     os.environ.get(
         "DAILY_MIND_SECRET_PATH",
@@ -79,7 +80,11 @@ _SECRET_PROVIDER = None
 
 
 def set_standalone(token: str, secret_provider) -> None:
-    """独立模式运行时注入：HTTP token 与原生 secretProvider（含 get_api_key/set_api_key）。"""
+    """独立模式运行时注入：HTTP token 与原生 secretProvider。
+
+    secretProvider 支持 get_secret(name)/set_secret(name, value)（模型用 "model"、
+    得到大脑用 "dedao"），旧 get_api_key()/set_api_key(key) 继续兼容。
+    """
     global _RUNTIME_TOKEN, _SECRET_PROVIDER
     _RUNTIME_TOKEN = str(token or "")
     _SECRET_PROVIDER = secret_provider
@@ -117,6 +122,7 @@ DEFAULT_CONFIG = {
         "dedaoOfficial": False,
         "getnotePath": "",
     },
+    "dedaoClientId": "",
     # 阶段 5：个人化与隐私控制（不含任何密钥）
     "personalization": {
         "aiName": "AI 助手",
@@ -424,7 +430,8 @@ def normalize_item(item: dict, cfg: dict) -> dict:
     captured = iso(now_local(cfg))
     created = str(item.get("createdAt") or captured)
     uid = str(item.get("id") or make_id(source, item.get("url") or "", text or title))
-    text_limit = 20000 if kind in {"conversation", "link"} else 8000
+    # 得到大脑笔记的正文是官方接口给出的完整总结，保留上限与其他长记录一致（20000 字）。
+    text_limit = 20000 if (kind in {"conversation", "link"} or source == "dedao") else 8000
     return {
         "id": uid,
         "source": source,
@@ -938,10 +945,47 @@ def _adapter_health_key(name: str, cfg: dict | None) -> tuple:
     link = link if isinstance(link, dict) else {}
     getnote_path = link.get("getnotePath")
     getnote_path = getnote_path.strip() if isinstance(getnote_path, str) else ""
-    return (name, getnote_path)
+    key_fp = ""
+    client_id = ""
+    if name == "dedao":
+        try:
+            api_key = dedao_api_key(cfg if isinstance(cfg, dict) else None)
+            key_fp = hashlib.sha1(api_key.encode("utf-8")).hexdigest()[:12] if api_key else ""
+        except Exception:  # noqa: BLE001
+            key_fp = ""
+        try:
+            value = (cfg or {}).get("dedaoClientId") if isinstance(cfg, dict) else ""
+            client_id = value.strip() if isinstance(value, str) else ""
+        except Exception:  # noqa: BLE001
+            client_id = ""
+    return (name, getnote_path, key_fp, client_id)
+
+
+def _getnote_api_module():
+    """懒加载 adapters.getnote_api；失败时返回 None（不让接口崩溃）。"""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import adapters.getnote_api as getnote_api
+
+        return getnote_api
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _ensure_dedao_runtime() -> None:
+    """把当前模式下读取 dedao Key / 判断独立版的函数注入得到大脑 API 客户端。"""
+    getnote_api = _getnote_api_module()
+    if getnote_api is None:
+        return
+    try:
+        getnote_api.configure_runtime(dedao_api_key, lambda: bool(STANDALONE))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _run_adapter_health(name: str, cfg: dict | None) -> dict:
+    if name == "dedao":
+        _ensure_dedao_runtime()
     try:
         module = load_adapter(name)
     except Exception as exc:  # noqa: BLE001
@@ -1014,6 +1058,17 @@ def _adapter_health(name: str, cfg: dict | None = None, force: bool = False) -> 
             for old_key in list(_ADAPTER_HEALTH_CACHE)[:8]:
                 _ADAPTER_HEALTH_CACHE.pop(old_key, None)
     return dict(result)
+
+
+def _invalidate_adapter_health(name: str | None = None) -> None:
+    """保存/清除密钥后立刻丢弃健康检查缓存，让 /sources 与 /source/check 反映新状态。"""
+    with _ADAPTER_HEALTH_LOCK:
+        if name is None:
+            _ADAPTER_HEALTH_CACHE.clear()
+            return
+        for key in list(_ADAPTER_HEALTH_CACHE):
+            if key and key[0] == name:
+                _ADAPTER_HEALTH_CACHE.pop(key, None)
 
 
 def _adapter_available(name: str, cfg: dict | None = None) -> tuple[bool, str]:
@@ -1394,6 +1449,8 @@ def save_summary_time(value) -> dict:
 def collect_source(name: str, source_cfg: dict, cfg: dict, now: datetime) -> dict:
     status_entry = {"at": iso(now), "ok": False, "added": 0, "error": ""}
     adapter_type = str(source_cfg.get("type") or name)
+    if adapter_type == "dedao":
+        _ensure_dedao_runtime()
     available, unavailable_reason = _adapter_available(adapter_type, cfg)
     if not available:
         status_entry.update({"skipped": True, "error": unavailable_reason})
@@ -1531,7 +1588,7 @@ def configured_model_key(cfg: dict) -> str:
     model = cfg.get("model", {}) or {}
     api_key = str(model.get("apiKey") or "").strip()
     if not api_key:
-        api_key = _provider_get_api_key().strip()
+        api_key = _provider_get_secret("model").strip()
     if not api_key and not STANDALONE:
         api_key = str(read_secrets().get("modelApiKey") or "").strip()
     if not api_key and model.get("apiKeyEnv"):
@@ -1608,9 +1665,9 @@ def save_model_config(payload: dict) -> dict:
     secret = read_secrets()
     if STANDALONE:
         if payload.get("clearApiKey"):
-            _provider_set_api_key("")
+            _provider_set_secret("model", "")
         elif str(payload.get("apiKey") or "").strip():
-            _provider_set_api_key(str(payload["apiKey"]).strip())
+            _provider_set_secret("model", str(payload["apiKey"]).strip())
     else:
         if payload.get("clearApiKey"):
             secret.pop("modelApiKey", None)
@@ -1632,6 +1689,162 @@ def test_model_config(cfg: dict) -> dict:
         return {"ok": False, "reply": "", "error": exc.message, "errorKind": exc.kind}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "reply": "", "error": str(exc)[:500]}
+
+
+# ------------------------------------------------------------ 得到大脑 API Key / 官方接口
+DEDAO_API_BASE = "https://openapi.biji.com"
+DEDAO_KEY_URL = "https://www.biji.com/openapi?tab=keys"
+# 得到大脑官方 CLI 登录对应的默认 OAuth Client ID（不是密钥）；用户自建应用时改填自己的 Client ID。
+DEDAO_DEFAULT_CLIENT_ID = "cli_a1b2c3d4e5f6789012345678abcdef90"
+_DEDAO_CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,128}$")
+
+
+def _provider_get_secret(name: str) -> str:
+    """按名称从原生 secretProvider 读密钥（name="model" 兼容旧的 get_api_key）。"""
+    if _SECRET_PROVIDER is None:
+        return ""
+    key_name = str(name or "").strip() or "model"
+    for method in ("get_secret", "getSecret"):
+        try:
+            fn = getattr(_SECRET_PROVIDER, method, None)
+            if callable(fn):
+                return str(fn(key_name) or "").strip()
+        except Exception:  # noqa: BLE001
+            continue
+    if key_name == "model":
+        return _provider_get_api_key().strip()
+    return ""
+
+
+def _provider_set_secret(name: str, value: str) -> bool:
+    """按名称写原生 secretProvider（name="model" 兼容旧的 set_api_key）。"""
+    if _SECRET_PROVIDER is None:
+        return False
+    key_name = str(name or "").strip() or "model"
+    for method in ("set_secret", "setSecret"):
+        try:
+            fn = getattr(_SECRET_PROVIDER, method, None)
+            if callable(fn):
+                fn(key_name, value)
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    if key_name == "model":
+        return _provider_set_api_key(value)
+    return False
+
+
+def dedao_api_key(cfg: dict | None = None) -> str:
+    """得到大脑 API Key：独立版只用原生 provider；插件版用 secrets.json 或环境变量。"""
+    if STANDALONE:
+        return _provider_get_secret("dedao").strip()
+    key = str(read_secrets().get("dedaoApiKey") or "").strip()
+    if not key:
+        key = os.environ.get("GETNOTE_API_KEY", "").strip()
+    return key
+
+
+def dedao_client_id_setting(cfg: dict | None = None) -> str:
+    """用户已保存的自定义 Client ID（空串表示使用默认 CLI Client ID）。"""
+    cfg = cfg if isinstance(cfg, dict) else load_config()
+    value = cfg.get("dedaoClientId")
+    return value.strip() if isinstance(value, str) else ""
+
+
+def dedao_settings_payload(cfg: dict | None = None) -> dict:
+    """GET/POST /dedao/settings 的统一返回（只给掩码，绝不返回明文）。"""
+    cfg = cfg if isinstance(cfg, dict) else load_config()
+    api_key = dedao_api_key(cfg)
+    health = _adapter_health("dedao", cfg, force=False)
+    return {
+        "ok": True,
+        "hasApiKey": bool(api_key),
+        "apiKeyHint": mask_key(api_key),
+        "clientId": dedao_client_id_setting(cfg),
+        "defaultClientId": DEDAO_DEFAULT_CLIENT_ID,
+        "keyUrl": DEDAO_KEY_URL,
+        "baseUrl": DEDAO_API_BASE,
+        "sourceReady": bool(health.get("ok")),
+        "message": "",
+    }
+
+
+def save_dedao_settings(payload: dict) -> dict:
+    """保存/清除得到大脑 API Key 与可选 Client ID。
+
+    空 apiKey 不覆盖；Client ID 非密钥，存 config.json 的 dedaoClientId（空串=清除、回退默认）。
+    密钥只进 provider 或 secrets.json，绝不写 config.json。
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("保存内容格式不正确")
+    api_key = str(payload.get("apiKey") or "").strip()
+    clear_value = payload.get("clearApiKey")
+    if isinstance(clear_value, str):
+        clear = clear_value.strip().lower() in {"1", "true", "yes", "on"}
+    else:
+        clear = bool(clear_value)
+    client_present = "clientId" in payload
+    new_client_id: str | None = None
+    if client_present:
+        value = payload.get("clientId")
+        if not isinstance(value, str):
+            raise ValueError("Client ID 需要是文字")
+        client_id = value.strip()
+        if client_id and not _DEDAO_CLIENT_ID_RE.match(client_id):
+            raise ValueError(
+                "Client ID 格式不正确：只能包含字母、数字、下划线和短横线，长度 3–128"
+            )
+        new_client_id = client_id
+    if clear:
+        if STANDALONE:
+            _provider_set_secret("dedao", "")
+        else:
+            secret = read_secrets()
+            if "dedaoApiKey" in secret:
+                secret.pop("dedaoApiKey", None)
+                write_secrets(secret)
+    elif api_key:
+        if len(api_key) > 512 or any(ord(ch) < 32 for ch in api_key):
+            raise ValueError("得到大脑 API Key 格式不正确")
+        if STANDALONE:
+            if not _provider_set_secret("dedao", api_key):
+                raise ValueError("当前版本还不能保存 API Key，请更新 App 后再试")
+        else:
+            secret = read_secrets()
+            secret["dedaoApiKey"] = api_key
+            write_secrets(secret)
+    if new_client_id is not None:
+        # Client ID 不是密钥，可写入 config.json；API Key 绝不写入这里。
+        raw = read_raw_config()
+        raw["dedaoClientId"] = new_client_id
+        write_config_file(raw)
+    _invalidate_adapter_health("dedao")
+    return dedao_settings_payload()
+
+
+def test_dedao_settings(cfg: dict | None = None) -> dict:
+    """POST /dedao/test：用已保存的 Key 调 note/list limit=1，不返回上游原文和 Key。"""
+    cfg = cfg if isinstance(cfg, dict) else load_config()
+    api_key = dedao_api_key(cfg)
+    if not api_key:
+        return {
+            "ok": False,
+            "error": "请先在「采集 → 得到大脑」里填写 API Key",
+            "message": "",
+        }
+    getnote_api = _getnote_api_module()
+    if getnote_api is None:
+        return {"ok": False, "error": "得到大脑接口组件不可用，请更新 App 后再试", "message": ""}
+    _ensure_dedao_runtime()
+    try:
+        getnote_api.note_list(api_key, limit=1, config=cfg, timeout=15)
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "error": getnote_api.friendly_error(exc, api_key),
+            "message": "",
+        }
+    return {"ok": True, "error": "", "message": "连接正常，已能读取得到大脑笔记"}
 
 
 # ------------------------------------------------------------------ 链接 / 网页抓取
@@ -1910,6 +2123,7 @@ def _try_dedao_official(url: str, cfg: dict | None) -> tuple[dict | None, str]:
     health = _adapter_health("dedao", cfg, force=False)
     if not health.get("ok"):
         return None, ""
+    _ensure_dedao_runtime()
     try:
         module = load_adapter("dedao")
         fn = getattr(module, "fetch_by_url", None)
@@ -4004,7 +4218,14 @@ def update_item_inbox(cfg: dict, item_id: str, payload: dict) -> dict:
                 item["title"] = title[:200]
             if "text" in payload:
                 text = str(payload.get("text") or "").strip()
-                limit = 20000 if item.get("kind") in {"conversation", "link"} else 8000
+                limit = (
+                    20000
+                    if (
+                        item.get("kind") in {"conversation", "link"}
+                        or item.get("source") == "dedao"
+                    )
+                    else 8000
+                )
                 item["text"] = text[:limit]
             meta = item.get("meta")
             if not isinstance(meta, dict):
@@ -4658,6 +4879,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200 if payload.get("ok") else 404, payload)
             elif url.path == "/link/settings":
                 self._json(200, link_settings_payload())
+            elif url.path == "/dedao/settings":
+                self._json(200, dedao_settings_payload(cfg))
             elif url.path == "/source-logs":
                 import agent_tools as agent_tools_mod
 
@@ -4810,6 +5033,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, save_link_settings(body))
             elif url.path == "/source/check":
                 self._json(200, check_source_environment(body, cfg))
+            elif url.path == "/dedao/settings":
+                self._json(200, save_dedao_settings(body))
+            elif url.path == "/dedao/test":
+                self._json(200, test_dedao_settings(cfg))
             elif url.path == "/link/import":
                 summarize = body.get("summarize")
                 if isinstance(summarize, str):

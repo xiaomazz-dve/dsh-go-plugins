@@ -64,6 +64,7 @@ _SETTING_KEYS = (
     "maxCharsPerItem",
     "maxCharsPerConversation",
     "linkImport",
+    "dedaoClientId",
     "personalization",
     "privacy",
 )

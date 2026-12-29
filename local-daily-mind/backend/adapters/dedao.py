@@ -1,4 +1,8 @@
-"""通过得到大脑官方 CLI 读取指定时间窗口内创建的笔记。"""
+"""通过得到大脑官方 API（或旧版 getnote CLI）读取指定时间窗口内创建的笔记。
+
+独立 App / 已填 API Key 时走 https://openapi.biji.com 的官方 OpenAPI；
+没有 API Key 且非独立模式时保留 getnote CLI 路径，兼容旧 DSH Go 部署。
+"""
 
 from __future__ import annotations
 
@@ -11,25 +15,27 @@ import subprocess
 from datetime import datetime
 from urllib.parse import parse_qs, urlparse
 
+from . import getnote_api
 from .categories import display_meta
 
 NAME = "dedao"
 META = {
     "title": "得到大脑",
-    "description": "通过得到大脑（知识笔记库）官方接口 getnote 读取笔记。",
+    "description": "通过得到大脑（知识笔记库）官方 API 读取笔记，保留得到大脑生成的总结全文。",
     "defaultName": "得到大脑",
     "defaultIntervalHours": 24,
     "method": [
-        "调用官方 getnote CLI 读取笔记列表（官方接口，优先于读屏幕）",
-        "对列表里的新笔记读取详情全文",
+        "用填写在「采集 → 得到大脑」里的 API Key 调用官方 OpenAPI 读取笔记列表",
+        "对时间窗口内的笔记读取详情，完整保留得到大脑生成的总结（Markdown）",
+        "旧 DSH Go 部署没有填写 API Key 时，仍可回退到本机 getnote CLI",
     ],
     "fields": [],
     "standalone": {
         "builtin": False,
         "softwareCategory": "knowledge_base",
-        "configType": "official_cli",
-        "dependencySummary": "已安装并可用的 getnote CLI",
-        "requires": ["getnote_cli"],
+        "configType": "official_api",
+        "dependencySummary": "得到大脑 API Key（在 biji.com/openapi 获取）",
+        "requires": ["dedao_api_key"],
         "tutorial": "tutorials/dedao.md",
         "healthcheck": "check_environment",
     },
@@ -38,6 +44,11 @@ META = {
 GETNOTE_FALLBACK = "/usr/local/bin/getnote"
 _DEDAO_ID_RE = re.compile(r"/(?:note|notes|n|article|detail)/([A-Za-z0-9_-]{4,64})(?:\.html?)?", re.I)
 _DEDAO_QUERY_KEYS = ("note_id", "noteId", "noteid", "id")
+DEDAO_TEXT_LIMIT = 20000
+DEDAO_TEXT_MARKER = "\n……（内容过长，中间已截断）……\n"
+API_PAGE_LIMIT = 100
+API_MAX_PAGES = 10
+API_MAX_DETAILS = 200
 
 
 def _configured_exe(config) -> str:
@@ -94,20 +105,44 @@ def _getnote_exe(config) -> str:
 
 
 def check_environment(settings=None, config=None) -> dict:
-    """检查 getnote CLI 是否存在且 --version 能运行（best-effort，不抛异常）。"""
+    """检查得到大脑是否可用：有 API Key 即可；无 Key 时独立版不可用、插件版回退 CLI。"""
     info = display_meta(META.get("standalone"))
     prefix = f"{META['title']}（{info['softwareTypeLabel']}）· {info['configTypeLabel']}"
     try:
         config = config if isinstance(config, dict) else {}
+        api_key = getnote_api.resolve_api_key(config)
+        if api_key:
+            return {
+                **info,
+                "ok": True,
+                "missing": [],
+                "version_ok": True,
+                "message": f"{prefix} 环境已就绪：已配置得到大脑 API Key",
+            }
+        if getnote_api.is_standalone_mode():
+            return {
+                **info,
+                "ok": False,
+                "missing": ["得到大脑 API Key"],
+                "version_ok": True,
+                "message": (
+                    f"{prefix} 环境未就绪：还没有填写得到大脑 API Key；"
+                    f"请在「采集 → 得到大脑」里填写（获取地址：{getnote_api.KEY_URL}）"
+                ),
+            }
+        # 旧 DSH Go 插件部署：没有 API Key 时保留 getnote CLI 路径
         configured = _configured_exe(config)
         exe = _find_getnote(config)
         if not exe:
             if configured:
-                message = f"{prefix} 环境未就绪：配置的 getnote 路径不可用：{configured}"
+                message = (
+                    f"{prefix} 环境未就绪：还没有填写得到大脑 API Key，"
+                    f"且配置的 getnote 路径不可用：{configured}"
+                )
             else:
                 message = (
-                    f"{prefix} 环境未就绪：未找到可用的 getnote 命令行；"
-                    "安装后可用，或在「采集」→「链接导入」→「得到大脑官方接口」里填写 getnote 路径"
+                    f"{prefix} 环境未就绪：还没有填写得到大脑 API Key，"
+                    "也没有找到可用的 getnote 命令行；请在「采集 → 得到大脑」里填写 API Key"
                 )
             return {
                 **info,
@@ -148,7 +183,7 @@ def check_environment(settings=None, config=None) -> dict:
         return {
             **info,
             "ok": False,
-            "missing": ["未找到可用的 getnote 命令行"],
+            "missing": ["得到大脑 API Key"],
             "version_ok": True,
             "message": f"{prefix} 环境检查失败：{type(exc).__name__}: {exc}",
         }
@@ -195,20 +230,33 @@ def extract_note_id(url: str) -> str:
 def _note_text(note: dict) -> tuple[str, str]:
     """从 getnote 笔记对象里取标题和正文 (title, text)。"""
     title = str(note.get("display_title") or note.get("title") or "").strip()
-    preview = note.get("preview")
-    if isinstance(preview, dict):
-        preview = preview.get("text") or ""
-    web_page = note.get("web_page") if isinstance(note.get("web_page"), dict) else {}
-    text = str(
-        note.get("content")
-        or web_page.get("content")
-        or note.get("ref_content")
-        or preview
-        or ""
-    ).strip()
+    text, _source = _note_summary_text(note)
     if not title:
         title = (text[:40] + "…") if len(text) > 40 else (text or "得到大脑笔记")
     return title, text
+
+
+def _note_summary_text(note: dict) -> tuple[str, str]:
+    """返回（正文, 来源）：content 是得到大脑 AI 总结；没有时回退原文/预览。"""
+    if not isinstance(note, dict):
+        return "", "none"
+    summary = str(note.get("content") or "").strip()
+    if summary:
+        return summary, "summary"
+    web_page = note.get("web_page") if isinstance(note.get("web_page"), dict) else {}
+    web_content = str(web_page.get("content") or "").strip()
+    if web_content:
+        return web_content, "web_page"
+    ref_content = str(note.get("ref_content") or "").strip()
+    if ref_content:
+        return ref_content, "ref_content"
+    preview = note.get("preview")
+    if isinstance(preview, dict):
+        preview = preview.get("text") or ""
+    preview_text = str(preview or "").strip()
+    if preview_text:
+        return preview_text, "preview"
+    return "", "none"
 
 
 def _note_tags(note: dict) -> list[str]:
@@ -221,6 +269,162 @@ def _note_tags(note: dict) -> list[str]:
             else:
                 tags.append(str(tag))
     return [t for t in tags if t]
+
+
+def _parse_note_time(value, tz):
+    """解析 API 时间：数字时间戳（秒/毫秒）或 '2026-12-29 21:12:24' / ISO 字符串。"""
+    if isinstance(value, (int, float)) and value > 0:
+        try:
+            ts = float(value)
+            if ts > 1e12:
+                ts /= 1000.0
+            return datetime.fromtimestamp(ts, tz)
+        except (ValueError, OSError, OverflowError):
+            return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if text.isdigit():
+            try:
+                ts = float(text)
+                if ts > 1e12:
+                    ts /= 1000.0
+                return datetime.fromtimestamp(ts, tz)
+            except (ValueError, OSError, OverflowError):
+                return None
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=tz)
+        return dt.astimezone(tz)
+    return None
+
+
+def _note_dt(note: dict, keys: tuple[str, ...], tz):
+    containers: list[dict] = []
+    timestamps = note.get("timestamps")
+    if isinstance(timestamps, dict):
+        containers.append(timestamps)
+    containers.append(note)
+    for container in containers:
+        for key in keys:
+            if key in container:
+                dt = _parse_note_time(container.get(key), tz)
+                if dt is not None:
+                    return dt
+    return None
+
+
+def _note_created_dt(note: dict, tz):
+    return _note_dt(
+        note,
+        ("created_at", "createdAt", "create_time", "ctime", "record_created_at"),
+        tz,
+    )
+
+
+def _note_updated_dt(note: dict, tz):
+    return _note_dt(
+        note,
+        ("updated_at", "updatedAt", "update_time", "edit_time", "mtime"),
+        tz,
+    )
+
+
+def _truncate_content(text: str, limit: int = DEDAO_TEXT_LIMIT) -> tuple[str, bool]:
+    """总结完整保留，仅超过上限时截掉中间并标记（首尾都保留，尽量不丢亮点）。"""
+    if len(text) <= limit:
+        return text, False
+    head = int(limit * 0.4)
+    tail = limit - head - len(DEDAO_TEXT_MARKER)
+    if tail <= 0:
+        return text[:limit], True
+    return text[:head] + DEDAO_TEXT_MARKER + text[-tail:], True
+
+
+def _note_time_window(note: dict, since, until, tz) -> tuple[bool, object, object]:
+    created_dt = _note_created_dt(note, tz)
+    updated_dt = _note_updated_dt(note, tz)
+    if created_dt is None and updated_dt is None:
+        # 时间字段缺失时无法判断，按列表返回处理，避免静默漏收。
+        return True, created_dt, updated_dt
+    in_window = any(
+        dt is not None and since <= dt < until for dt in (created_dt, updated_dt)
+    )
+    return in_window, created_dt, updated_dt
+
+
+def _build_item(note: dict, since, *, detail_error: str = "") -> dict | None:
+    """把一条得到大脑笔记映射成收件库记录；content（AI 总结）完整保留到 20000 字。"""
+    if not isinstance(note, dict):
+        return None
+    note_id = str(note.get("note_id") or note.get("id") or "").strip()
+    if not note_id:
+        return None
+    tz = since.tzinfo
+    title = str(note.get("display_title") or note.get("title") or "").strip()
+    raw_text, text_from = _note_summary_text(note)
+    full_len = len(raw_text)
+    text, truncated = _truncate_content(raw_text)
+    if not title:
+        title = (text[:40] + "…") if len(text) > 40 else (text or "得到大脑笔记")
+    tags = _note_tags(note)
+    web_page = note.get("web_page") if isinstance(note.get("web_page"), dict) else {}
+    url = str(
+        web_page.get("url") or note.get("note_url") or note.get("url") or ""
+    ).strip()
+    site = ""
+    if url:
+        try:
+            site = (urlparse(url).hostname or "").strip()
+        except ValueError:
+            site = ""
+    note_type = str(note.get("note_type") or "")
+    created_dt = _note_created_dt(note, tz)
+    updated_dt = _note_updated_dt(note, tz)
+    base_dt = created_dt or updated_dt
+    created = (
+        base_dt.isoformat(timespec="seconds")
+        if base_dt is not None
+        else since.isoformat(timespec="seconds")
+    )
+    meta = {
+        "noteId": note_id,
+        "noteType": note_type,
+        "noteUrl": str(note.get("note_url") or ""),
+        "url": url,
+        "site": site,
+        "textFrom": text_from,
+    }
+    if updated_dt is not None:
+        meta["updatedAt"] = updated_dt.isoformat(timespec="seconds")
+    note_source = str(note.get("source") or "").strip()
+    if note_source:
+        meta["source"] = note_source
+    entry_type = str(note.get("entry_type") or "").strip()
+    if entry_type:
+        meta["entryType"] = entry_type
+    if full_len:
+        meta["contentChars"] = full_len
+    if truncated:
+        meta["truncated"] = True
+    if detail_error:
+        meta["detailError"] = getnote_api.sanitize_error(detail_error)[:160]
+    kind = "video" if note_type == "link" and "douyin" in url else "note"
+    return {
+        "id": _sid("dedao", note_id),
+        "source": "dedao",
+        "kind": kind,
+        "title": title[:200],
+        "text": text,
+        "url": url,
+        "tags": tags + ["得到大脑"],
+        "createdAt": created,
+        "meta": meta,
+    }
 
 
 def fetch_by_url(url: str, config: dict | None = None) -> dict:
@@ -320,7 +524,8 @@ def _find_time(note: dict, keys: tuple[str, ...], tz) -> str:
     return ""
 
 
-def collect(settings: dict, config: dict, since, until) -> list[dict]:
+def _collect_via_cli(settings: dict, config: dict, since, until) -> list[dict]:
+    """旧 DSH Go 部署兼容路径：调用本机 getnote CLI（列表 + 详情）。"""
     exe = _getnote_exe(config)
     if not exe:
         raise RuntimeError("没有找到得到大脑 CLI（getnote）")
@@ -364,7 +569,7 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
         if not has_more or not next_cursor:
             break
         cursor = next_cursor
-    tags_filter = settings.get("tags") or []
+    tags_filter = (settings or {}).get("tags") or []
     items = []
     for note in notes:
         if not isinstance(note, dict):
@@ -392,40 +597,102 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
         tags = _note_tags(note)
         if tags_filter and not any(t in tags_filter for t in tags):
             continue
-        note_type = str(note.get("note_type") or "")
-        title, text = _note_text(note)
-        web_page = note.get("web_page") if isinstance(note.get("web_page"), dict) else {}
-        url = str(web_page.get("url") or note.get("note_url") or note.get("url") or "")
-        timestamps = note.get("timestamps") if isinstance(note.get("timestamps"), dict) else {}
-        created = (
-            str(timestamps.get("created_at") or "")
-            or _find_time(
-                note,
-                ("created_at", "createdAt", "create_time", "ctime", "record_created_at"),
-                since.tzinfo,
-            )
-            or since.isoformat(timespec="seconds")
-        )
-        if not title:
-            title = (text[:40] + "…") if len(text) > 40 else (text or "得到大脑笔记")
-        kind = "video" if note_type == "link" and "douyin" in url else (
-            "note" if note_type in ("plain_text", "img_text", "", "ref") else "note"
-        )
-        items.append(
-            {
-                "id": _sid("dedao", note_id),
-                "source": "dedao",
-                "kind": kind,
-                "title": title[:200],
-                "text": text[:6000],
-                "url": url,
-                "tags": tags + ["得到大脑"],
-                "createdAt": created,
-                "meta": {
-                    "noteId": note_id,
-                    "noteType": note_type,
-                    "noteUrl": str(note.get("note_url") or ""),
-                },
-            }
-        )
+        item = _build_item(note, since)
+        if item is not None:
+            items.append(item)
     return items
+
+
+def _collect_via_api(
+    settings: dict, config: dict, since, until, api_key: str
+) -> list[dict]:
+    """官方 OpenAPI 直连：分页拉列表 → 按时间窗口筛选 → 逐条取详情（含 AI 总结）。"""
+    tz = since.tzinfo
+    raw_notes: list[dict] = []
+    cursor = ""
+    seen_cursors: set[str] = set()
+    for _page in range(API_MAX_PAGES):
+        data = getnote_api.note_list(
+            api_key,
+            limit=API_PAGE_LIMIT,
+            cursor=cursor,
+            config=config,
+        )
+        if not isinstance(data, dict):
+            break
+        page_notes = data.get("notes")
+        if not isinstance(page_notes, list):
+            page_notes = data.get("items") if isinstance(data.get("items"), list) else []
+        raw_notes.extend(note for note in page_notes if isinstance(note, dict))
+        has_more = bool(data.get("has_more"))
+        next_cursor = str(
+            data.get("next_cursor") or data.get("cursor") or ""
+        ).strip()
+        if not has_more or not next_cursor or next_cursor == cursor or next_cursor in seen_cursors:
+            break
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+
+    tags_filter = (settings or {}).get("tags") or []
+    items: list[dict] = []
+    seen_ids: set[str] = set()
+    detail_calls = 0
+    for listed in raw_notes:
+        note_id = str(listed.get("note_id") or listed.get("id") or "").strip()
+        if not note_id or note_id in seen_ids:
+            continue
+        seen_ids.add(note_id)
+        in_window, _created_dt, _updated_dt = _note_time_window(
+            listed, since, until, tz
+        )
+        if not in_window:
+            continue
+        note = dict(listed)
+        detail_error = ""
+        if detail_calls < API_MAX_DETAILS:
+            detail_calls += 1
+            try:
+                detail = getnote_api.note_detail(api_key, note_id, config=config)
+            except getnote_api.GetnoteError as exc:
+                if exc.status in (401, 403, 429) or exc.kind in (
+                    "auth",
+                    "forbidden",
+                    "rate_limit",
+                    "membership",
+                ):
+                    raise
+                detail_error = exc.message
+                detail = {}
+            except Exception:  # noqa: BLE001
+                detail_error = "读取这条笔记的详情失败"
+                detail = {}
+            if isinstance(detail, dict) and detail:
+                note = {**listed, **detail}
+        else:
+            detail_error = "本次需要读取的笔记太多，没有逐条读取详情"
+        tags = _note_tags(note)
+        if tags_filter and not any(t in tags_filter for t in tags):
+            continue
+        item = _build_item(note, since, detail_error=detail_error)
+        if item is not None:
+            items.append(item)
+    return items
+
+
+def collect(settings: dict, config: dict, since, until) -> list[dict]:
+    """有 API Key 走官方 OpenAPI；没有 Key 时独立版报错、插件版保留旧 CLI。"""
+    api_key = getnote_api.resolve_api_key(config)
+    if api_key:
+        try:
+            return _collect_via_api(settings, config, since, until, api_key)
+        except getnote_api.GetnoteError as exc:
+            raise RuntimeError(exc.message) from None
+        except RuntimeError:
+            raise
+        except Exception:  # noqa: BLE001
+            raise RuntimeError("读取得到大脑失败，请稍后再试") from None
+    if getnote_api.is_standalone_mode():
+        raise RuntimeError(
+            "还没有填写得到大脑 API Key，请先在「采集 → 得到大脑」里填写"
+        )
+    return _collect_via_cli(settings, config, since, until)

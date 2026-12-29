@@ -25,8 +25,7 @@
     generating: false,
     sources: null,
     sourcesLoading: false,
-    clipboard: { watch: false, seen: [], ignored: [], pending: null, explain: false },
-    linkSettings: { loaded: false, loading: false, saving: false, error: '', data: null },
+    dedaoSettings: { loaded: false, loading: false, saving: false, testing: false, error: '', data: null, testResult: null },
     collectionCheck: {},
     collecting: false,
     collectingSource: '',
@@ -112,10 +111,6 @@
   var AGENT_PILL_KEY = 'dm_agent_pill_behavior';
   var AGENT_FAB_KEY = 'dm_agent_fab_hidden';
   var AI_FAB_POS_KEY = 'dm_ai_fab_pos';
-  var CLIPBOARD_SEEN_KEY = 'dm_clipboard_seen';
-  var CLIPBOARD_IGNORED_KEY = 'dm_clipboard_ignored';
-  var CLIPWATCH_EXPLAIN_KEY = 'dm_clipwatch_explained';
-  var CLIPBOARD_HASH_CAP = 200;
   var SELF_BUILT_TYPES = ['dsh', 'dedao', 'deepseek', 'grok'];
 
   // ------------------------------------------------------------ helpers
@@ -149,6 +144,7 @@
     if (/没能打开.*侧边栏|打不开.*侧边栏/.test(t)) return '没读到：打不开历史对话列表';
     if (/没读到.*历史对话标题/.test(t)) return '没读到：历史列表是空的，或没读出来';
     if (/VPN|闪电猫/.test(t)) return '没读到：VPN 没连上，请手动连好再重试';
+    if (/(API\s*Key|未配置|未连接)/i.test(t) && /得到大脑|dedao/i.test(t)) return '没读到：得到大脑还没连接，请在「采集 → 得到大脑」填写 API Key 并测试连接';
     if (/getnote|得到大脑/.test(t)) return '没读到：得到大脑读取失败，稍后重试';
     if (/zstandard/.test(t)) return '没读到：缺依赖，重启服务后再试';
     if (/时间用尽|没来得及读/.test(t)) return '没读到：时间不够，只记了标题';
@@ -1745,68 +1741,205 @@
   }
 
   function openCollectionPanel() {
-    syncClipboardWatchFromNative();
     state.sheet = { type: 'sources' };
     render();
     loadSources();
-    loadLinkSettings();
+    loadDedaoSettings();
   }
 
-  async function loadLinkSettings() {
-    var ls = state.linkSettings;
-    if (!ls || ls.loading) return;
-    ls.loading = true;
-    ls.error = '';
-    render();
-    try {
-      var res = await api('/link/settings');
-      if (res && res.ok === false) {
-        ls.data = null;
-        ls.error = res.error || '读取设置失败';
-      } else {
-        ls.data = res || null;
-        ls.error = '';
-      }
-      ls.loaded = true;
-    } catch (e) {
-      ls.loaded = true;
-      ls.data = null;
-      ls.error = (e && e.status === 404) ? '' : ((e && e.message) || '');
+  function dedaoView() {
+    var ds = state.dedaoSettings || {};
+    var view;
+    if (Logic.dedaoSettingsView) {
+      view = Logic.dedaoSettingsView(ds.data || {});
+    } else {
+      var d = ds.data || {};
+      var hasKey = d.hasApiKey === true;
+      var ready = d.sourceReady === true;
+      view = {
+        hasApiKey: hasKey,
+        sourceReady: ready,
+        apiKeyHint: String(d.apiKeyHint || ''),
+        keyUrl: String(d.keyUrl || 'https://www.biji.com/openapi?tab=keys'),
+        baseUrl: String(d.baseUrl || ''),
+        clientId: String(d.clientId || '').trim(),
+        defaultClientId: String(d.defaultClientId || '').trim(),
+        message: String(d.message || ''),
+        badgeText: ready ? '已连接' : (hasKey ? '已保存 API Key' : '需配置 API Key'),
+        statusText: ready ? '已连接，可以采集得到大脑笔记' : (hasKey ? 'API Key 已保存，但还没有连接成功' : '还没有连接得到大脑'),
+        tone: ready ? 'good' : 'warn'
+      };
     }
-    ls.loading = false;
+    var check = state.collectionCheck && state.collectionCheck.dedao;
+    if (check && !check.loading && check.available === true && !view.sourceReady) {
+      view.sourceReady = true;
+      view.badgeText = '已连接';
+      view.statusText = '已连接，可以采集得到大脑笔记';
+      view.tone = 'good';
+    }
+    return view;
+  }
+
+  async function loadDedaoSettings() {
+    var ds = state.dedaoSettings;
+    if (!ds || ds.loading) return;
+    ds.loading = true;
+    ds.error = '';
+    ds.testResult = null;
+    render();
+    try {
+      var res = await api('/dedao/settings');
+      if (res && res.ok === false) {
+        ds.data = null;
+        ds.error = res.error || '读取连接状态失败';
+      } else {
+        ds.data = res || null;
+        ds.error = '';
+      }
+      ds.loaded = true;
+    } catch (e) {
+      ds.loaded = true;
+      ds.data = null;
+      ds.error = (e && e.status === 404) ? '' : ((e && e.message) || '');
+    }
+    ds.loading = false;
     render();
   }
 
-  async function saveLinkSettings() {
-    var ls = state.linkSettings;
-    if (!ls || ls.saving) return;
-    var onEl = document.getElementById('link-dedao-official');
-    var pathEl = document.getElementById('link-dedao-path');
-    var payload = {};
-    if (onEl) payload.dedaoOfficial = !!onEl.checked;
-    if (pathEl) payload.getnotePath = String(pathEl.value || '').trim();
-    ls.saving = true;
-    ls.error = '';
+  async function refreshDedaoAfterChange() {
+    await loadSources();
+    try {
+      var res = await api('/source/check', { method: 'POST', body: { type: 'dedao' } });
+      state.collectionCheck.dedao = Logic.normalizeSourceCheck
+        ? Logic.normalizeSourceCheck(res)
+        : { ok: !!(res && (res.ok || res.available)), available: !!(res && (res.ok || res.available)), missing: [], versionOk: true, message: (res && res.message) || '' };
+    } catch (e) {
+      state.collectionCheck.dedao = { ok: false, available: false, missing: [], versionOk: true, message: (e && e.message) || '检测失败' };
+    }
+    render();
+  }
+
+  async function saveDedaoSettings() {
+    var ds = state.dedaoSettings;
+    if (!ds || ds.saving) return;
+    var el = document.getElementById('dedao-api-key');
+    var key = el ? String(el.value || '').trim() : '';
+    var clientEl = document.getElementById('dedao-client-id');
+    var clientId = clientEl ? String(clientEl.value || '').trim() : '';
+    var view = dedaoView();
+    if (!key && !view.hasApiKey) { toast('先粘贴得到大脑 API Key', true); return; }
+    var payload = { clientId: clientId };
+    if (key) payload.apiKey = key;
+    ds.saving = true;
+    ds.error = '';
+    ds.testResult = null;
+    state.collectionCheck.dedao = null;
     render();
     try {
-      var res = await api('/link/settings', { method: 'POST', body: payload });
+      var res = await api('/dedao/settings', { method: 'POST', body: payload });
       if (res && res.ok === false) {
-        ls.error = res.error || '保存失败';
-        toast('保存失败：' + ls.error, true);
-        ls.saving = false;
+        ds.saving = false;
+        ds.error = res.error || '保存失败';
         render();
+        toast('保存失败：' + ds.error, true);
         return;
       }
-      ls.data = res || null;
-      ls.loaded = true;
-      ls.error = '';
-      toast('设置已保存');
+      ds.data = res || ds.data;
+      if (ds.data && ds.data.clientId == null) ds.data.clientId = clientId;
+      ds.loaded = true;
+      ds.saving = false;
+      ds.error = '';
+      var savedKeyEl = document.getElementById('dedao-api-key');
+      if (savedKeyEl) savedKeyEl.value = '';
+      var savedClientEl = document.getElementById('dedao-client-id');
+      if (savedClientEl) savedClientEl.value = String((ds.data && ds.data.clientId) || '');
+      render();
+      toast(key ? '已保存得到大脑 API Key' : (clientId ? '已保存 Client ID' : '已清除自定义 Client ID'));
+      await refreshDedaoAfterChange();
     } catch (e) {
-      ls.error = (e && e.message) || '';
-      toast('保存失败：' + ((e && e.message) || '请稍后再试'), true);
+      ds.saving = false;
+      ds.error = (e && e.message) || '保存失败';
+      render();
+      toast('保存失败：' + (ds.error || '请稍后再试'), true);
     }
-    ls.saving = false;
+  }
+
+  async function clearDedaoSettings() {
+    var ds = state.dedaoSettings;
+    if (!ds || ds.saving) return;
+    ds.saving = true;
+    ds.error = '';
+    ds.testResult = null;
+    state.collectionCheck.dedao = null;
     render();
+    try {
+      var res = await api('/dedao/settings', { method: 'POST', body: { clearApiKey: true } });
+      if (res && res.ok === false) {
+        ds.saving = false;
+        ds.error = res.error || '清除失败';
+        render();
+        toast('清除失败：' + ds.error, true);
+        return;
+      }
+      ds.data = res || null;
+      ds.loaded = true;
+      ds.saving = false;
+      ds.error = '';
+      var clearedKeyEl = document.getElementById('dedao-api-key');
+      if (clearedKeyEl) clearedKeyEl.value = '';
+      var clearedClientEl = document.getElementById('dedao-client-id');
+      if (clearedClientEl) clearedClientEl.value = String((ds.data && ds.data.clientId) || '');
+      render();
+      toast('已清除得到大脑 API Key');
+      await refreshDedaoAfterChange();
+    } catch (e) {
+      ds.saving = false;
+      ds.error = (e && e.message) || '清除失败';
+      render();
+      toast('清除失败：' + (ds.error || '请稍后再试'), true);
+    }
+  }
+
+  async function testDedaoConnection() {
+    var ds = state.dedaoSettings;
+    if (!ds || ds.testing) return;
+    var view = dedaoView();
+    var el = document.getElementById('dedao-api-key');
+    var typedKey = el ? String(el.value || '').trim() : '';
+    var clientEl = document.getElementById('dedao-client-id');
+    var typedClient = clientEl ? String(clientEl.value || '').trim() : '';
+    var savedClient = String(view.clientId || '').trim();
+    if (typedKey || typedClient !== savedClient) {
+      toast('先点「保存」保存 API Key / Client ID，再测试连接', true);
+      return;
+    }
+    ds.testing = true;
+    ds.testResult = null;
+    ds.error = '';
+    state.collectionCheck.dedao = null;
+    render();
+    try {
+      var res = await api('/dedao/test', { method: 'POST', body: {} });
+      ds.testing = false;
+      var ok = !!(res && res.ok);
+      ds.testResult = ok
+        ? { ok: true, message: (res && res.message) || '' }
+        : { ok: false, error: (res && res.error) || '', message: (res && res.message) || '' };
+      render();
+      if (ok) {
+        toast((res && res.message) ? ('连接成功：' + res.message) : '测试连接成功');
+        await refreshDedaoAfterChange();
+      } else {
+        var msg = (res && (res.error || res.message)) || '请检查 API Key 后重试';
+        toast('测试连接失败：' + msg, true);
+        await refreshDedaoAfterChange();
+      }
+    } catch (e) {
+      ds.testing = false;
+      ds.testResult = { ok: false, error: (e && e.message) || '测试失败', message: '' };
+      render();
+      toast('测试连接失败：' + ((e && e.message) || '请稍后再试'), true);
+    }
   }
 
   async function checkSourceEnvironment(type) {
@@ -1867,101 +2000,6 @@
       sheet.error = (e && e.message) || '读取教程失败';
     }
     render();
-  }
-
-  // ------------------------------------------------------------ 剪贴板监听 helpers
-  function loadClipboardPrefs() {
-    var seen = [];
-    var ignored = [];
-    try { seen = JSON.parse(localStorage.getItem(CLIPBOARD_SEEN_KEY) || '[]'); } catch (e) { seen = []; }
-    try { ignored = JSON.parse(localStorage.getItem(CLIPBOARD_IGNORED_KEY) || '[]'); } catch (e) { ignored = []; }
-    state.clipboard.seen = Logic.clipboardHashList ? Logic.clipboardHashList(seen, CLIPBOARD_HASH_CAP) : [];
-    state.clipboard.ignored = Logic.clipboardHashList ? Logic.clipboardHashList(ignored, CLIPBOARD_HASH_CAP) : [];
-    syncClipboardWatchFromNative();
-  }
-
-  function saveClipboardPrefs() {
-    try { localStorage.setItem(CLIPBOARD_SEEN_KEY, JSON.stringify(state.clipboard.seen || [])); } catch (e) { /* ignore */ }
-    try { localStorage.setItem(CLIPBOARD_IGNORED_KEY, JSON.stringify(state.clipboard.ignored || [])); } catch (e) { /* ignore */ }
-  }
-
-  function syncClipboardWatchFromNative() {
-    var bridge = window.DailyMindAndroid;
-    var on = false;
-    if (bridge && typeof bridge.getClipboardWatch === 'function') {
-      try { on = !!bridge.getClipboardWatch(); } catch (e) { on = false; }
-    }
-    state.clipboard.watch = !!on;
-    if (!state.clipboard.watch) state.clipboard.pending = null;
-  }
-
-  function setClipboardWatch(on) {
-    var bridge = window.DailyMindAndroid;
-    if (!bridge || typeof bridge.setClipboardWatch !== 'function') {
-      toast('当前安装的版本还不支持剪贴板监听，请更新每日大脑应用', true);
-      return false;
-    }
-    try {
-      bridge.setClipboardWatch(!!on);
-    } catch (e) {
-      toast('设置剪贴板监听失败，请稍后再试', true);
-      return false;
-    }
-    state.clipboard.watch = !!on;
-    if (!on) {
-      state.clipboard.pending = null;
-      state.clipboard.explain = false;
-    }
-    return true;
-  }
-
-  function syncClipwatchToggleDom() {
-    var el = document.getElementById('clipwatch-toggle');
-    if (el) el.checked = !!state.clipboard.watch;
-  }
-
-  function clipboardOffer(url) {
-    var cp = state.clipboard;
-    if (!cp.watch) return;
-    var offer = Logic.clipboardPrompt
-      ? Logic.clipboardPrompt({ url: url, enabled: cp.watch, seen: cp.seen, ignored: cp.ignored, shortLimit: 42 })
-      : null;
-    if (!offer) return;
-    cp.seen = Logic.rememberClipboardHash ? Logic.rememberClipboardHash(cp.seen, offer.hash, CLIPBOARD_HASH_CAP) : cp.seen;
-    cp.pending = offer;
-    saveClipboardPrefs();
-    render();
-  }
-
-  function clipboardImportPending() {
-    var p = state.clipboard.pending;
-    if (!p || !p.url) return;
-    state.clipboard.pending = null;
-    openLinkImport(p.url);
-    fetchLinkPreview();
-  }
-
-  function clipboardIgnorePending() {
-    var p = state.clipboard.pending;
-    if (!p) return;
-    if (Logic.rememberClipboardHash) {
-      state.clipboard.ignored = Logic.rememberClipboardHash(state.clipboard.ignored, p.hash, CLIPBOARD_HASH_CAP);
-      state.clipboard.seen = Logic.rememberClipboardHash(state.clipboard.seen, p.hash, CLIPBOARD_HASH_CAP);
-    }
-    state.clipboard.pending = null;
-    saveClipboardPrefs();
-    render();
-    toast('已忽略这个链接，之后不再提示');
-  }
-
-  function openLinkImport(url) {
-    state.sheet = {
-      type: 'import', step: 'link', source: '', text: '', zip: '', items: [], result: null, loading: false, error: '', fileName: '',
-      link: Object.assign(newLinkState(), url ? { url: url } : {}), linkLoading: false, linkSaving: false,
-      detectedSource: '', label: '', stats: null
-    };
-    render();
-    loadLinkSettings();
   }
 
   function pasteClipboardToAdd() {
@@ -2920,9 +2958,12 @@
     if ((item.url || item.kind === 'link') && Logic.linkDisplayTitle) {
       cardTitle = linkTitleText(item.title, item.url || '', meta.site || '', '未命名记录');
     }
+    var mdSnippet = Logic.isMarkdownItem ? Logic.isMarkdownItem(item) : false;
     var snippet = item.kind === 'conversation' && Logic.conversationSnippet
       ? Logic.conversationSnippet(item)
-      : String(item.text || '').replace(/\s+/g, ' ').slice(0, 180);
+      : (mdSnippet && Logic.markdownPlainText
+        ? Logic.markdownPlainText(item.text, 180)
+        : String(item.text || '').replace(/\s+/g, ' ').slice(0, 180));
     var kind = item.kind === 'conversation' ? '<span class="badge accent">对话' + (meta.messageCount ? ' · ' + meta.messageCount + ' 条消息' : '') + '</span>' : item.kind === 'video' ? '<span class="badge">视频</span>' : item.kind === 'question' ? '<span class="badge">提问</span>' : item.kind === 'link' ? '<span class="badge">链接</span>' : '';
     var warn = meta.truncated ? '<span class="badge warn">中间内容已截断</span>' : '';
     if (meta.contentError && !meta.contentFetched) warn += '<span class="badge danger">只存了标题：' + esc(meta.contentError) + '</span>';
@@ -3163,8 +3204,7 @@
       '<div class="hint">「粘贴剪贴板」会把剪贴板里的文字或链接填进来；读不到时也可以长按输入框手动粘贴。</div></div>' +
       '<div class="field"><label>标题（可选）</label><input id="add-title" type="text" placeholder="不填会自动取开头"></div>' +
       '<div class="field"><label>链接（可选）</label><input id="add-url" type="text" placeholder="https://…" inputmode="url">' +
-      '<button type="button" class="btn small block mt-8" data-act="add-link-open">读取链接并用模型总结</button>' +
-      '<div class="hint">会先读取标题和正文给你预览，确认后才保存并总结；如果已经写了内容，请直接点下面的「存进收件箱」。</div></div>' +
+      '<div class="hint">记录里可以附一个链接，只会存下来，不会自动抓取网页正文；要整理链接内容，请先在得到大脑 App 里生成笔记，再用「采集 → 得到大脑」采集。</div></div>' +
       '<button class="btn primary block" data-act="add-save">存进收件箱</button>';
   }
 
@@ -4123,7 +4163,20 @@
     if (meta.contentError && !meta.contentFetched) {
       html += '<div class="notice warn"><div class="grow">这次只存到了标题：' + esc(meta.contentError) + '</div></div>';
     }
-    html += '<div class="card">' + (item.kind === 'conversation' ? (conversationTurnsHtml(item.text) || '<div class="pre break">' + esc(item.text || '（这条记录没有正文）') + '</div>') : '<div class="pre break" style="font-size:14px;line-height:1.7">' + esc(item.text || '（这条记录没有正文）') + '</div>') +
+    if (item.tags && item.tags.length) {
+      html += '<div class="row wrap gap-6" style="margin:0 0 8px">' + item.tags.map(function (tag) {
+        return '<span class="badge">' + esc(tag) + '</span>';
+      }).join('') + '</div>';
+    }
+    var itemBodyHtml = '';
+    if (item.kind === 'conversation') {
+      itemBodyHtml = conversationTurnsHtml(item.text) || '<div class="pre break">' + esc(item.text || '（这条记录没有正文）') + '</div>';
+    } else if (Logic.isMarkdownItem && Logic.isMarkdownItem(item) && String(item.text || '').trim()) {
+      itemBodyHtml = '<div class="item-md break">' + md(item.text) + '</div>';
+    } else {
+      itemBodyHtml = '<div class="pre break" style="font-size:14px;line-height:1.7">' + esc(item.text || '（这条记录没有正文）') + '</div>';
+    }
+    html += '<div class="card">' + itemBodyHtml +
       (item.url ? '<div class="row wrap gap-6 mt-8"><span class="tiny muted">来源：' + esc(linkSiteText(meta.site, item.url) || '网页') + '</span>' + openLinkBtnHtml(item.url) + '</div>' : '') + '</div>';
 
     html += '<div class="card"><div class="card-head"><div><h3 class="card-title">这条记录的总结</h3><p class="card-sub">把全文发给已配置的模型，总结附在这条记录上，原文保留</p></div>' +
@@ -4162,19 +4215,9 @@
   }
 
   // ------------------------------------------------------------ import wizard
-  function newLinkState() {
-    return { url: '', title: '', text: '', site: '', error: '', summary: '', summaryError: '', item: null };
-  }
-
-  function ensureLinkState(w) {
-    if (!w.link) w.link = newLinkState();
-    return w.link;
-  }
-
   function openImportWizard() {
     state.sheet = {
       type: 'import', step: 'source', source: '', text: '', zip: '', items: [], result: null, loading: false, error: '', fileName: '',
-      link: newLinkState(), linkLoading: false, linkSaving: false,
       detectedSource: '', label: '', stats: null
     };
     render();
@@ -4198,13 +4241,6 @@
 
   function isStandalone() {
     return !!(state.sources && state.sources.standalone);
-  }
-
-  function knownAppLinkNoticeHtml(url) {
-    var type = Logic.appConversationLink ? Logic.appConversationLink(url) : '';
-    if (!type) return '';
-    return '<div class="notice info app-link-notice"><div class="grow">如需自动采集该 App 完整对话，' +
-      '<button type="button" class="btn-link" data-act="open-collection-tutorial" data-type="' + esc(type) + '">查看自建采集教程 →</button></div></div>';
   }
 
   // 链接卡片只显示站点友好名（如“抖音”）和“打开原链接”，不把带追踪参数的长网址打印出来。
@@ -4231,77 +4267,19 @@
     var w = state.sheet;
     var stepIndex = { source: 0, guide: 1, input: 2, preview: 3, result: 4 };
     var titles = {
-      source: '导入聊天记录', guide: '怎么导出', input: '选择文件', preview: '预览', result: '导入完成',
-      link: '导入链接 / 网页', linkpreview: '预览链接', linkresult: '已保存'
+      source: '导入聊天记录', guide: '怎么导出', input: '选择文件', preview: '预览', result: '导入完成'
     };
-    var isLink = w.step === 'link' || w.step === 'linkpreview' || w.step === 'linkresult';
     var idx = stepIndex[w.step] || 0;
-    var headerExtra = isLink
-      ? '<p class="tiny muted" style="margin:0 0 8px">读取网页正文，用你自己的模型总结；原文会保存在收件箱。</p>'
-      : '<div class="row" style="gap:6px;margin-bottom:10px">' + [0, 1, 2, 3, 4].map(function (i) {
-        return '<span class="badge ' + (i <= idx ? 'accent' : '') + '">' + (i + 1) + '</span>';
-      }).join('') + '</div>';
+    var headerExtra = '<div class="row" style="gap:6px;margin-bottom:10px">' + [0, 1, 2, 3, 4].map(function (i) {
+      return '<span class="badge ' + (i <= idx ? 'accent' : '') + '">' + (i + 1) + '</span>';
+    }).join('') + '</div>';
     var html = sheetHeader(titles[w.step] || '导入聊天记录', headerExtra);
-    if (w.step === 'link') {
-      var link = ensureLinkState(w);
-      var ls = state.linkSettings || {};
-      var lsView = (ls.loaded && Logic.linkSettingsView) ? Logic.linkSettingsView(ls.data || {}) : null;
-      html += '<p class="small muted">粘贴一个文章或网页链接（http / https），先读取标题和正文，确认后再保存；读取本身不会改动你的记录。</p>' +
-        '<div class="field"><label>网页链接</label><input id="link-url" type="text" value="' + esc(link.url || '') + '" placeholder="https://example.com/article" inputmode="url" autocomplete="off"></div>' +
-        (link.error ? '<div class="notice danger" role="alert"><div class="grow">' + esc(link.error) + '</div></div>' : '') +
-        '<button type="button" class="btn primary block mt-8" data-act="link-fetch"' + (w.linkLoading ? ' disabled' : '') + '>' + (w.linkLoading ? '正在读取网页…' : '读取链接') + '</button>' +
-        (lsView ? '<div class="tiny muted mt-4">得到大脑官方接口：' + esc(lsView.stateText) + '</div>' : '') +
-        '<p class="tiny muted mt-4">支持普通网页、DeepSeek 分享对话、抖音视频简介；需要登录或只能在 App 里看的页面可能读不到，读不到时可以把文字贴进「记一条」。</p>' +
-        '<button type="button" class="btn ghost block mt-8" data-act="link-back">← 返回</button>';
-      return html;
-    }
-    if (w.step === 'linkpreview') {
-      var linkPreview = ensureLinkState(w);
-      var chars = linkPreview.text ? String(linkPreview.text).length : 0;
-      var previewText = Logic.linkSnippet ? Logic.linkSnippet(linkPreview.text || '', 1200) : String(linkPreview.text || '').slice(0, 1200);
-      var previewSite = linkSiteText(linkPreview.site, linkPreview.url) || '网页';
-      var previewTitle = linkTitleText(linkPreview.title, linkPreview.url, linkPreview.site, '未命名网页');
-      html += '<div class="card"><div class="card-head"><div><h3 class="card-title">' + esc(previewTitle) + '</h3>' +
-        '<p class="card-sub">' + esc(previewSite) + ' · 正文约 ' + chars + ' 字</p></div></div>' +
-        '<div class="row wrap gap-6" style="margin-bottom:8px">' + openLinkBtnHtml(linkPreview.url) + '</div>' +
-        '<div class="link-preview-box">' + esc(previewText) + '</div></div>' +
-        (w.error ? '<div class="notice danger" role="alert"><div class="grow">' + esc(w.error) + '</div></div>' : '') +
-        '<div class="notice info"><div class="grow">保存时会重新抓取全文并存入收件箱；「保存并总结」会把网页正文发给你配置的模型，总结附在记录上，原文保留。</div></div>' +
-        '<button type="button" class="btn primary block mt-8" data-act="link-save" data-summarize="1" ' + (w.linkSaving ? 'disabled' : '') + '>' + (w.linkSaving ? '正在保存…' : '保存并总结') + '</button>' +
-        '<button type="button" class="btn block mt-8" data-act="link-save" data-summarize="0" ' + (w.linkSaving ? 'disabled' : '') + '>' + (w.linkSaving ? '请稍候…' : '只保存，不总结') + '</button>' +
-        '<button type="button" class="btn ghost block mt-8" data-act="link-back">← 换一个链接</button>';
-      return html;
-    }
-    if (w.step === 'linkresult') {
-      var linkDone = w.link || newLinkState();
-      var doneItem = linkDone.item || {};
-      var summary = String(linkDone.summary || '');
-      var summaryError = String(linkDone.summaryError || '');
-      var doneUrl = linkDone.url || doneItem.url || '';
-      var doneSite = linkSiteText(linkDone.site || (doneItem.meta && doneItem.meta.site) || '', doneUrl) || '网页';
-      var doneTitle = linkTitleText(doneItem.title || linkDone.title, doneUrl, linkDone.site || (doneItem.meta && doneItem.meta.site) || '', '网页记录');
-      html += '<div class="empty" style="padding:14px 4px 8px"><div class="empty-icon">' + (summary ? '✨' : '✅') + '</div>' +
-        '<div class="empty-title">' + (summary ? '已保存并总结' : '已保存到收件箱') + '</div>' +
-        '<div class="empty-text">' + (summary ? '总结已附在这条记录上，原文保留。' : (summaryError ? '记录已保存，但总结没成功。' : '之后也可以在记录里再点「总结这条记录」。')) + '</div></div>';
-      html += '<div class="card"><div class="card-head"><div><h3 class="card-title">' + esc(doneTitle) + '</h3>' +
-        '<p class="card-sub">链接导入 · ' + esc(doneSite) + '</p></div></div>' +
-        (summary ? '<div class="ai-summary">' + md(summary) + '</div>' : '') +
-        (summaryError ? '<div class="notice warn mt-8"><div class="grow">总结没成功：' + esc(summaryError) + '。记录已保存，可以到收件箱里点「总结这条记录」再试。</div></div>' : '') +
-        (doneUrl ? '<div class="row wrap gap-6 mt-8">' + openLinkBtnHtml(doneUrl) + '</div>' : '') +
-        (doneItem.id ? '<button type="button" class="btn small mt-8" data-act="link-open-item" data-id="' + esc(doneItem.id) + '">查看这条记录</button>' : '') +
-        '</div>' +
-        knownAppLinkNoticeHtml(linkDone.url || doneItem.url || '') +
-        '<button type="button" class="btn primary block" data-act="link-again">再导入一个链接</button>' +
-        '<button type="button" class="btn ghost block mt-8" data-act="close-sheet">完成</button>';
-      return html;
-    }
     if (w.step === 'source') {
       html += '<p class="small muted">选要导入哪个 App 的聊天记录。</p>' +
         '<div class="row" style="gap:8px"><button class="btn primary grow" data-act="import-source" data-source="deepseek">DeepSeek</button>' +
         '<button class="btn primary grow" data-act="import-source" data-source="grok">Grok</button></div>' +
         '<p class="tiny muted mt-8">一次选一个。导出后在这里选文件，解析时会自动识别是 DeepSeek 还是 Grok 导出，并自动区分新增和重复。</p>' +
-        '<button type="button" class="btn block mt-8" data-act="import-link-start">链接 / 网页</button>' +
-        '<p class="tiny muted mt-4">或者粘贴一篇网页 / 文章链接，用自己的模型读取正文并总结。</p>' +
+        '<p class="tiny muted mt-4">要导入链接内容：先在得到大脑 App 里生成笔记，再到「采集 → 得到大脑」连接并采集；每日大脑不再直接粘贴链接读取。</p>' +
         '<button class="btn ghost block mt-8" data-act="close-sheet">取消</button>';
       return html;
     }
@@ -4465,93 +4443,6 @@
     loadSources();
   }
 
-  async function fetchLinkPreview() {
-    var w = state.sheet;
-    if (!w || w.type !== 'import' || w.linkLoading) return;
-    var link = ensureLinkState(w);
-    var input = document.getElementById('link-url');
-    var raw = input ? input.value : (link.url || '');
-    var normalized = Logic.normalizeLinkUrl ? Logic.normalizeLinkUrl(raw) : String(raw || '').trim();
-    link.url = normalized;
-    link.error = '';
-    if (!normalized) {
-      link.error = '先粘贴一个网页链接';
-      render();
-      return;
-    }
-    if (Logic.isHttpLink && !Logic.isHttpLink(normalized)) {
-      link.error = '只支持 http:// 或 https:// 开头的网页链接';
-      render();
-      return;
-    }
-    w.linkLoading = true;
-    render();
-    try {
-      var res = await api('/link/fetch', { method: 'POST', body: { url: normalized } });
-      if (state.sheet !== w) return;
-      w.linkLoading = false;
-      if (res && res.ok) {
-        w.link = {
-          url: res.url || normalized,
-          title: res.title || '',
-          text: res.text || '',
-          site: res.site || '',
-          error: '', summary: '', summaryError: '', item: null
-        };
-        w.error = '';
-        w.step = 'linkpreview';
-      } else {
-        ensureLinkState(w).error = (res && res.error) || '这个链接抓不到正文（可能是视频或需要登录），可以直接把文字贴进来';
-      }
-    } catch (e) {
-      if (state.sheet !== w) return;
-      w.linkLoading = false;
-      ensureLinkState(w).error = (e && e.message) ? e.message : '读取链接失败，请稍后再试';
-    }
-    render();
-  }
-
-  async function saveLinkImport(withSummary) {
-    var w = state.sheet;
-    if (!w || w.type !== 'import' || w.linkSaving) return;
-    var link = ensureLinkState(w);
-    if (!link.url) {
-      w.step = 'link';
-      link.error = '先粘贴并读取一个链接';
-      render();
-      return;
-    }
-    w.linkSaving = true;
-    w.error = '';
-    render();
-    try {
-      var res = await api('/link/import', { method: 'POST', body: { url: link.url, summarize: !!withSummary } });
-      if (state.sheet !== w) return;
-      w.linkSaving = false;
-      if (res && res.ok) {
-        w.link.item = res.item || null;
-        if (w.link.item && w.link.item.title) w.link.title = w.link.item.title;
-        w.link.summary = String(res.summary || '');
-        w.link.summaryError = String(res.error || '');
-        w.link.error = '';
-        w.error = '';
-        w.step = 'linkresult';
-        render();
-        loadToday();
-        if (state.tab === 'inbox') loadInbox(true);
-        else if (state.inbox && state.inbox.loaded) loadInbox(true);
-      } else {
-        w.error = (res && res.error) || '保存失败，请稍后再试';
-        render();
-      }
-    } catch (e) {
-      if (state.sheet !== w) return;
-      w.linkSaving = false;
-      w.error = (e && e.message) ? e.message : '保存失败，请稍后再试';
-      render();
-    }
-  }
-
   function runImportAuto(sourceType) {
     var sid = sourceIdByType(sourceType);
     if (!sid) { toast('还没有配置 ' + sourceLabel(sourceType) + ' 来源，去「采集」添加', true); return; }
@@ -4563,10 +4454,9 @@
     var s = state.sources;
     var standalone = isStandalone();
     var subtitle = standalone
-      ? '内置采集开箱即用；自建采集需要在本机自己准备环境，配好后同样能用。'
+      ? '内置采集开箱即用；得到大脑填 API Key 连接；其余自建采集需要在本机自己准备环境。'
       : '和 DSH Go 插件共用同一份配置，两边改的是同一份。';
     var html = sheetHeader('采集', '<div class="muted tiny" style="margin-bottom:8px">' + subtitle + '</div>');
-    html += clipboardBannerHtml();
     if (!s) {
       html += '<div class="empty"><span class="loading"></span> <span class="muted small">正在读取采集方式…</span></div>';
       html += '<button class="btn ghost block mt-8" data-act="close-sheet">完成</button>';
@@ -4575,7 +4465,7 @@
     var sources = s.sources || [];
     html += '<div class="section-label" style="margin-top:6px"><h3>内置采集</h3><span class="tiny muted">默认可用，零配置</span></div>';
     html += builtinCollectionHtml();
-    html += '<div class="section-label"><h3>自建采集</h3><span class="tiny muted">App 不内置，看教程自己配</span></div>';
+    html += '<div class="section-label"><h3>自建采集 / 连接</h3><span class="tiny muted">得到大脑填 API Key；其余看教程自己配</span></div>';
     html += selfBuiltCollectionHtml();
     html += '<details class="adv" data-keep="sources-summary"><summary>每日总结时间（' + esc(s.summaryTime || '12:00') + '）</summary>' +
       '<div class="row" style="gap:8px"><input id="summ-time" type="time" value="' + esc(s.summaryTime || '12:00') + '"><button class="btn small" data-act="summ-time-save">保存</button></div></details>';
@@ -4588,40 +4478,13 @@
     return html;
   }
 
-  function clipboardBannerHtml() {
-    var p = state.clipboard.pending;
-    if (!p) return '';
-    var site = Logic.linkSiteLabel ? (Logic.linkSiteLabel(p.url || '') || '网页') : '网页';
-    return '<div class="notice info clipboard-banner"><div class="grow">检测到剪贴板链接：<span class="break">' + esc(site) + '</span></div>' +
-      '<button type="button" class="btn small primary" data-act="clipboard-import">导入</button>' +
-      '<button type="button" class="btn small" data-act="clipboard-ignore">忽略</button></div>';
-  }
-
-  function linkSettingsCardHtml() {
-    var ls = state.linkSettings || {};
-    var view = Logic.linkSettingsView ? Logic.linkSettingsView(ls.data || {}) : { dedaoOfficial: false, getnotePath: '', getnoteAvailable: false, stateText: '' };
-    var html = '<details class="adv" data-keep="link-dedao"><summary>得到大脑官方接口（' + esc(view.stateText || '未开启') + '）</summary>';
-    if (ls.loading && !ls.loaded) {
-      html += '<div class="tiny muted" style="margin-top:8px"><span class="loading"></span> 正在读取设置…</div>';
-    } else {
-      if (ls.error) html += '<div class="notice warn" style="margin-top:8px"><div class="grow">读取设置失败：' + esc(ls.error) + '</div></div>';
-      html += '<div class="switch-row"><span class="small">启用得到大脑官方接口</span><input id="link-dedao-official" type="checkbox" ' + (view.dedaoOfficial ? 'checked' : '') + '></div>' +
-        '<div class="field"><label>getnote 路径（可选）</label><input id="link-dedao-path" type="text" value="' + esc(view.getnotePath) + '" placeholder="例如 /system/bin/getnote 或命令名" autocomplete="off"></div>' +
-        '<div class="tiny muted">默认关闭。开启后，导入得到大脑链接时优先用官方接口；关闭时照常使用通用网页读取。</div>' +
-        '<div class="tiny muted mt-4">' + (view.getnoteAvailable ? '本机检测到 getnote 可用。' : '本机还没检测到 getnote；保存后由后台检查。') + '</div>' +
-        '<button type="button" class="btn small primary mt-8" data-act="link-settings-save" ' + (ls.saving ? 'disabled' : '') + '>' + (ls.saving ? '保存中…' : '保存') + '</button>';
-    }
-    html += '</details>';
-    return html;
-  }
-
   function builtinCollectionHtml() {
     var cards = Logic.builtinCollectionCards ? Logic.builtinCollectionCards() : [];
     var html = '';
     for (var i = 0; i < cards.length; i++) {
       var c = cards[i] || {};
-      var cardStatus = c.id === 'clipboard' ? (state.clipboard.watch ? '已开启' : '默认关闭，可开') : (c.status || '可用');
-      var cardStatusClass = c.id === 'clipboard' ? (state.clipboard.watch ? 'good' : 'warn') : 'good';
+      var cardStatus = c.status || '可用';
+      var cardStatusClass = 'good';
       html += '<div class="source-edit-card collection-card" data-card="' + esc(c.id || '') + '">';
       html += '<div class="row between top"><div class="grow"><div class="source-name">' + esc(c.title || '') + '</div>' +
         '<div class="tiny muted">来源：' + esc(c.sourceLabel || '') + '</div></div>' +
@@ -4629,20 +4492,10 @@
       if (c.desc) html += '<div class="small muted mt-4">' + esc(c.desc) + '</div>';
       if (c.id === 'import-file') {
         html += '<button type="button" class="btn small primary mt-8" data-act="import-open">导入聊天记录</button>';
-      } else if (c.id === 'link') {
-        html += '<button type="button" class="btn small primary mt-8" data-act="collection-open-link">粘贴链接</button>';
-        html += linkSettingsCardHtml();
       } else if (c.id === 'share') {
         html += '<div class="tiny muted mt-4">在其它 App 里选择「分享」→「每日大脑」即可，内容会自动进入收件箱。</div>';
       } else if (c.id === 'manual') {
         html += '<button type="button" class="btn small primary mt-8" data-act="open-add">记一条</button>';
-      } else if (c.id === 'clipboard') {
-        html += '<div class="switch-row"><span class="small">开启剪贴板监听</span><input id="clipwatch-toggle" type="checkbox" ' + (state.clipboard.watch ? 'checked' : '') + '></div>';
-        html += '<div class="tiny muted">默认关闭；开启后从其它 App 复制链接回到每日大脑时会询问是否导入。</div>';
-        if (state.clipboard.explain) {
-          html += '<div class="notice info" style="margin-top:8px"><div class="grow">仅在打开今日大脑时检查剪贴板，不后台常驻；只识别 http/https 链接。</div>' +
-            '<button type="button" class="btn-link" data-act="clipwatch-explain-ok">知道了</button></div>';
-        }
       }
       html += '</div>';
     }
@@ -4679,17 +4532,70 @@
     return html;
   }
 
+  function dedaoConnectionCardHtml() {
+    var ds = state.dedaoSettings || { loaded: false, loading: false, saving: false, testing: false, error: '', data: null, testResult: null };
+    var view = dedaoView();
+    var html = '<div class="dedao-connect" data-dedao-connect="1">';
+    html += '<div class="row between top"><div class="grow"><div class="source-name">连接得到大脑</div>' +
+      '<div class="tiny muted">在得到大脑 App 里把链接/内容整理成笔记，这里填 API Key（自建应用再填 Client ID）后只读采集笔记</div></div>' +
+      '<span class="badge ' + (view.sourceReady ? 'good' : 'warn') + '">' + esc(view.badgeText) + '</span></div>';
+    if (ds.loading && !ds.loaded) {
+      html += '<div class="tiny muted mt-8"><span class="loading"></span> 正在读取连接状态…</div>';
+      return html + '</div>';
+    }
+    if (ds.error) html += '<div class="notice warn mt-8"><div class="grow">' + esc(ds.error) + '</div></div>';
+    html += '<div class="small mt-8">' + esc(view.statusText) + '</div>';
+    if (view.hasApiKey) html += '<div class="tiny muted mt-4">已保存的 API Key：' + esc(view.apiKeyHint || '••••') + '</div>';
+    if (view.message) {
+      html += '<div class="notice ' + (view.sourceReady ? 'good' : 'warn') + ' mt-8"><div class="grow">' + esc(view.message) + '</div></div>';
+    }
+    if (ds.testResult) {
+      var tr = ds.testResult;
+      html += '<div class="notice ' + (tr.ok ? 'good' : 'warn') + ' mt-8"><div class="grow">' +
+        (tr.ok ? ('测试连接成功' + (tr.message ? '：' + esc(tr.message) : '')) : ('测试连接失败：' + esc(tr.error || tr.message || '请检查 API Key'))) +
+        '</div></div>';
+    }
+    html += '<div class="field" style="margin-top:10px"><label>API Key</label>' +
+      '<input id="dedao-api-key" type="password" placeholder="粘贴得到大脑 API Key" autocomplete="off" autocapitalize="off" spellcheck="false">' +
+      '<div class="hint">只保存在这台手机上；保存后输入框会清空，以后只显示掩码（如 ' + esc(view.apiKeyHint || '••••1234') + '）。</div></div>' +
+      '<div class="field"><label>Client ID（可选）</label>' +
+      '<input id="dedao-client-id" type="text" value="' + esc(view.clientId || '') + '" placeholder="留空使用默认应用；自建应用的填 cli_ 开头的 Client ID" autocomplete="off" autocapitalize="off" spellcheck="false">' +
+      '<div class="hint">用 getnote 命令行登录拿到的 Key，只填 API Key 即可；如果你在得到大脑开放平台自己创建应用并生成 API Key，请把该应用的 Client ID（cli_ 开头）填在这里。Client ID 不是密钥，会保存在这台手机上，下次会显示。</div>' +
+      (view.defaultClientId ? '<div class="tiny muted mt-4">留空时使用默认应用的 Client ID：' + esc(view.defaultClientId) + '</div>' : '') +
+      '</div>' +
+      '<div class="row wrap gap-6" style="margin-top:8px">' +
+      '<button type="button" class="btn small primary" data-act="dedao-save"' + ((ds.saving || ds.testing) ? ' disabled' : '') + '>' + (ds.saving ? '保存中…' : '保存') + '</button>' +
+      '<button type="button" class="btn small" data-act="dedao-test"' + ((ds.saving || ds.testing) ? ' disabled' : '') + '>' + (ds.testing ? '测试中…' : '测试连接') + '</button>' +
+      (view.hasApiKey ? '<button type="button" class="btn small ghost danger-text" data-act="dedao-clear"' + (ds.saving ? ' disabled' : '') + '>清除</button>' : '') +
+      '<a class="btn small" href="' + esc(view.keyUrl) + '" target="_blank" rel="noopener noreferrer">去获取 API Key ↗</a>' +
+      '</div>';
+    html += '<div class="tiny muted mt-8">流程：在得到大脑 App 里生成笔记 → 这里填 API Key（自建应用再填 Client ID）并保存 → 保存并测试 → 添加来源（如还没加）→ 立即导入。</div>';
+    html += '</div>';
+    return html;
+  }
+
   function selfBuiltCardHtml(type, meta, rows) {
+    var isDedao = type === 'dedao';
     var fallback = selfBuiltMeta(type);
     meta = meta || {};
     var title = fallback.title || meta.title;
-    var desc = meta.description || fallback.desc || '';
-    var needsVpn = !!meta.needsVpn || !!fallback.needsVpn;
+    var desc = isDedao ? (fallback.desc || '') : (meta.description || fallback.desc || '');
+    var needsVpn = isDedao ? false : (!!meta.needsVpn || !!fallback.needsVpn);
     var standalone = isStandalone();
     var check = state.collectionCheck[type] || null;
+    var dedaoConn = isDedao ? dedaoView() : null;
     var available = meta ? (meta.available !== false) : !standalone;
     if (!meta || !meta.type) available = !standalone;
     if (check && check.available === true) available = true;
+    if (isDedao) {
+      var ds = state.dedaoSettings || {};
+      var settingsReady = ds.loaded ? !!(ds.data && ds.data.sourceReady === true) : null;
+      available = settingsReady !== null ? settingsReady : false;
+      if (check && !check.loading) {
+        if (check.available === true) available = true;
+        else if (check.ok === false && check.available === false && settingsReady !== true) available = false;
+      }
+    }
     var standaloneInfo = (meta && meta.standalone && typeof meta.standalone === 'object') ? meta.standalone : {};
     // 软件类型 / 配置类型：接口有就按接口；每张来源配置里填了自定义统称时优先展示
     var typeMeta = (standaloneInfo && (standaloneInfo.softwareCategory || standaloneInfo.configType || standaloneInfo.configTypeLabel)) ? meta : fallback;
@@ -4703,13 +4609,30 @@
     var requires = Array.isArray(standaloneInfo.requires) ? standaloneInfo.requires : (Array.isArray(meta.requires) ? meta.requires : []);
     var html = '<div class="source-edit-card selfbuilt-card" data-selfbuilt="' + esc(type) + '">';
     html += '<div class="row between top"><div class="grow"><div class="source-name">' + esc(title) + '</div>' +
-      '<div class="tiny muted">来源：' + esc(sourceLabel(type)) + '</div></div>' +
-      '<div class="row wrap gap-6">' +
-      (needsVpn ? '<span class="badge warn">需 VPN</span>' : '') +
-      (available ? '<span class="badge good">已就绪</span>' : '<span class="badge warn">需自建</span>') +
-      '</div></div>';
-    if (types.text) html += '<div class="small selfbuilt-types">' + esc(types.text) + '</div>';
+      '<div class="tiny muted">来源：' + esc(sourceLabel(type)) + '</div></div>';
+    if (isDedao) {
+      html += '<div class="row wrap gap-6"><span class="badge ' + (dedaoConn.sourceReady ? 'good' : 'warn') + '">' + esc(dedaoConn.badgeText) + '</span></div>';
+    } else {
+      html += '<div class="row wrap gap-6">' +
+        (needsVpn ? '<span class="badge warn">需 VPN</span>' : '') +
+        (available ? '<span class="badge good">已就绪</span>' : '<span class="badge warn">需自建</span>') +
+        '</div>';
+    }
+    html += '</div>';
+    if (!isDedao && types.text) html += '<div class="small selfbuilt-types">' + esc(types.text) + '</div>';
     if (desc) html += '<div class="small muted mt-4">' + esc(desc) + '</div>';
+    if (isDedao) {
+      html += dedaoConnectionCardHtml();
+      if (available && !rows.length) {
+        html += '<div class="row wrap gap-6" style="margin-top:8px"><button type="button" class="btn small primary" data-act="source-type" data-type="dedao">添加来源</button></div>';
+      }
+      rows.forEach(function (src) {
+        if (available) html += sourceRowHtml(src, { available: true, description: '在得到大脑 App 里保存的笔记，通过得到大脑官方接口同步到收件箱（只读）。', hideMethod: true });
+        else html += sourceCompactRowHtml(src, '填好 API Key 并连接成功后，这里会自动出现「立即导入」和调度设置。');
+      });
+      html += '</div>';
+      return html;
+    }
     var reqText = types.dependencySummary || '';
     if (!reqText && requires.length) {
       reqText = requires.map(function (r) {
@@ -4738,7 +4661,7 @@
     return html;
   }
 
-  function sourceCompactRowHtml(src) {
+  function sourceCompactRowHtml(src, hint) {
     var name = src.name || src.id || '';
     var last = '';
     if (src.lastOk === true) last = '上次导入 ' + (src.lastFetched || 0) + ' 条 · 新增 ' + (src.lastAdded || 0) + (src.lastAt ? ' · ' + fmtDateTime(src.lastAt) : '');
@@ -4748,7 +4671,7 @@
       '<div class="row between top"><div class="grow"><div class="source-name">' + esc(name) + '</div>' +
       '<div class="tiny muted">' + esc(last) + (src.enabled === false ? ' · 已停用' : '') + '</div></div>' +
       '<button type="button" class="btn tiny ghost danger-text" data-act="source-delete" data-id="' + esc(src.id) + '">删除</button></div>' +
-      '<div class="tiny muted">配置会保留，不会丢失；自建环境就绪后，这里会重新出现「立即导入」和调度设置。</div></div>';
+      '<div class="tiny muted">' + esc(hint || '配置会保留，不会丢失；自建环境就绪后，这里会重新出现「立即导入」和调度设置。') + '</div></div>';
   }
 
   function sourceRowHtml(src, opts) {
@@ -4765,8 +4688,9 @@
     else if (src.lastOk === false) last = '上次导入失败：' + esc(humanError(src.lastError) || '失败');
     else last = '还没有导入过';
     html += '<div class="tiny muted">' + esc(last) + (src.nextRunAt ? ' · 下次 ' + fmtDateTime(src.nextRunAt) : '') + '</div>';
-    if (meta.description) html += '<div class="small muted mt-4">' + esc(meta.description) + '</div>';
-    if (meta.method && meta.method.length) {
+    var rowDesc = opts.description != null ? opts.description : meta.description;
+    if (rowDesc) html += '<div class="small muted mt-4">' + esc(rowDesc) + '</div>';
+    if (!opts.hideMethod && meta.method && meta.method.length) {
       html += '<details class="adv tiny"><summary>实际怎么导入</summary><ol class="method-list">' + meta.method.map(function (m) { return '<li>' + esc(m) + '</li>'; }).join('') + '</ol></details>';
     }
     html += '<div class="src-form">' +
@@ -4793,22 +4717,25 @@
     var s = state.sheet;
     var catalog = (state.sources && state.sources.catalog) || [];
     if (!s.typeInfo) {
-      var available = catalog.filter(function (c) { return c.available !== false; });
+      var dedaoReady = dedaoView().sourceReady;
+      var available = catalog.filter(function (c) { return c.available !== false || (c.type === 'dedao' && dedaoReady); });
       var html = sheetHeader('添加导入来源', '<div class="muted tiny" style="margin-bottom:8px">以后加新软件时：本机文件或官方接口优先，没有才读隐藏屏，再不行用系统分享或手动记录。</div>');
       if (!available.length) {
         html += '<div class="empty"><div class="empty-title">当前版本没有可自动采集的来源</div><div class="empty-text">用「导入聊天记录」导入导出的文件，或直接分享 / 手动记录。</div></div>';
       }
       html += available.map(function (c) {
+        var pickDesc = c.type === 'dedao' ? '连接得到大脑后，采集你在得到大脑 App 里保存的笔记。' : c.description;
         return '<button class="source-pick" data-act="source-type" data-type="' + esc(c.type) + '">' +
           '<div class="source-name">' + esc(c.title) + '</div>' +
-          '<div class="small muted">' + esc(c.description) + '</div></button>';
+          '<div class="small muted">' + esc(pickDesc) + '</div></button>';
       }).join('');
       html += '<button class="btn ghost block mt-8" data-act="close-sheet">取消</button>';
       return html;
     }
     var meta = s.typeInfo;
     var html = sheetHeader('添加 ' + esc(meta.title));
-    html += '<div class="small muted" style="margin-bottom:8px">' + esc(meta.description) + '</div>';
+    var addDesc = meta.type === 'dedao' ? '在得到大脑 App 里整理/保存的笔记，填好 API Key 后可以采集。' : meta.description;
+    html += '<div class="small muted" style="margin-bottom:8px">' + esc(addDesc) + '</div>';
     html += '<div class="field"><label>名称</label><input id="ns-name" type="text" value="' + esc(meta.defaultName || meta.title) + '"></div>' +
       '<div class="field"><label>导入时间</label><input id="ns-time" type="time" value="12:00"></div>' +
       '<div class="field"><label>调度方式</label>' +
@@ -5055,15 +4982,6 @@
     if (act === 'report-chip') { fetchReport(state.reportType, el.dataset.date); return; }
     if (act === 'report-gen' || act === 'gen-report-inline') { generateReport(); return; }
     if (act === 'add-paste-clipboard') { pasteClipboardToAdd(); return; }
-    if (act === 'add-link-open') {
-      var addUrlEl = document.getElementById('add-url');
-      var addRaw = addUrlEl ? addUrlEl.value : '';
-      var addUrl = Logic.normalizeLinkUrl ? Logic.normalizeLinkUrl(addRaw) : String(addRaw || '').trim();
-      if (!addUrl) { toast('先在链接框里粘贴一个网页地址', true); return; }
-      openLinkImport(addUrl);
-      fetchLinkPreview();
-      return;
-    }
     if (act === 'add-save') { submitManualAdd(); return; }
     if (act === 'ask-submit') { askToday(); return; }
     if (act === 'collect-one') { collectSource(el.dataset.id); return; }
@@ -5104,46 +5022,6 @@
       }
       return;
     }
-    if (act === 'import-link-start') {
-      if (state.sheet && state.sheet.type === 'import') {
-        state.sheet.link = newLinkState();
-        state.sheet.linkLoading = false;
-        state.sheet.linkSaving = false;
-        state.sheet.error = '';
-        state.sheet.step = 'link';
-        render();
-        loadLinkSettings();
-      }
-      return;
-    }
-    if (act === 'link-fetch') { fetchLinkPreview(); return; }
-    if (act === 'link-save') { saveLinkImport(el.dataset.summarize === '1'); return; }
-    if (act === 'link-back') {
-      if (state.sheet && state.sheet.type === 'import') {
-        if (state.sheet.step === 'linkpreview') {
-          state.sheet.step = 'link';
-          state.sheet.error = '';
-          if (state.sheet.link) state.sheet.link.error = '';
-        } else {
-          state.sheet.step = 'source';
-          state.sheet.error = '';
-        }
-        render();
-      }
-      return;
-    }
-    if (act === 'link-again') {
-      if (state.sheet && state.sheet.type === 'import') {
-        state.sheet.link = newLinkState();
-        state.sheet.linkLoading = false;
-        state.sheet.linkSaving = false;
-        state.sheet.error = '';
-        state.sheet.step = 'link';
-        render();
-      }
-      return;
-    }
-    if (act === 'link-open-item') { openItem(el.dataset.id || ''); return; }
     if (act === 'scroll-summary') {
       var summaryEl = document.getElementById('today-summary');
       if (summaryEl && typeof summaryEl.scrollIntoView === 'function') {
@@ -5151,11 +5029,9 @@
       }
       return;
     }
-    if (act === 'collection-open-link') { openLinkImport(''); return; }
-    if (act === 'link-settings-save') { saveLinkSettings(); return; }
-    if (act === 'clipboard-import') { clipboardImportPending(); return; }
-    if (act === 'clipboard-ignore') { clipboardIgnorePending(); return; }
-    if (act === 'clipwatch-explain-ok') { state.clipboard.explain = false; render(); return; }
+    if (act === 'dedao-save') { saveDedaoSettings(); return; }
+    if (act === 'dedao-clear') { clearDedaoSettings(); return; }
+    if (act === 'dedao-test') { testDedaoConnection(); return; }
     if (act === 'tutorial-open') { openTutorial(el.dataset.type || ''); return; }
     if (act === 'tutorial-back') { openCollectionPanel(); return; }
     if (act === 'source-check') { checkSourceEnvironment(el.dataset.type || ''); return; }
@@ -5472,28 +5348,6 @@
       var modelNameEl = document.getElementById('set-name');
       if (modelNameEl) modelNameEl.value = e.target.value;
       if (state.modelForm) state.modelForm.name = e.target.value;
-    } else if (id === 'clipwatch-toggle') {
-      var wantWatch = !!e.target.checked;
-      if (wantWatch) {
-        if (!state.clipboard.watch) {
-          if (!setClipboardWatch(true)) {
-            render();
-            syncClipwatchToggleDom();
-            return;
-          }
-          var explained = false;
-          try { explained = localStorage.getItem(CLIPWATCH_EXPLAIN_KEY) === '1'; } catch (err) { explained = false; }
-          if (!explained) {
-            state.clipboard.explain = true;
-            try { localStorage.setItem(CLIPWATCH_EXPLAIN_KEY, '1'); } catch (err) { /* ignore */ }
-          }
-          toast('剪贴板监听已开启');
-        }
-      } else if (state.clipboard.watch) {
-        if (setClipboardWatch(false)) toast('剪贴板监听已关闭');
-      }
-      render();
-      syncClipwatchToggleDom();
     }
   });
 
@@ -5535,8 +5389,8 @@
 
   window.__dshSharePing = function () { consumeNativeShares(); };
 
-  // 原生侧在 App 回到前台、且剪贴板监听已开启时回调：只接受 http/https 链接；纯文本不会触发。
-  window.__dmClipboard = function (url) { clipboardOffer(url); };
+  // 粘贴链接导入和剪贴板监听入口已移除；保留原生回调占位，避免旧版原生代码调用时报错。
+  window.__dmClipboard = function () { /* 已停用：每日大脑不再从剪贴板提示导入链接 */ };
 
   window.__dmSaveFileResult = function (ok, message) {
     var s = state.sheet;
@@ -5577,7 +5431,6 @@
 
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) return;
-    syncClipboardWatchFromNative();
     consumeNativeShares();
     refreshCurrent();
   });
@@ -5595,14 +5448,18 @@
     state.online = (typeof navigator === 'undefined' || navigator.onLine !== false);
     applyTheme();
     loadAppPrefs();
-    loadClipboardPrefs();
+    // 粘贴链接导入和剪贴板监听入口已移除；如旧版本开启过剪贴板监听，启动时关闭，避免继续读剪贴板。
+    try {
+      if (window.DailyMindAndroid && typeof window.DailyMindAndroid.setClipboardWatch === 'function') {
+        window.DailyMindAndroid.setClipboardWatch(false);
+      }
+    } catch (e) { /* ignore */ }
     initAiFabDrag();
     render();
     onViewRendered();
     loadToday();
     loadModel();
     loadPreferences();
-    loadLinkSettings();
     consumeNativeShares();
   }
 

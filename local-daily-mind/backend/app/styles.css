@@ -935,6 +935,20 @@ a.btn { text-decoration: none; }
 [data-theme="dark"] .tutorial-md pre { background: #151b2a; }
 [data-theme="dark"] .selfbuilt-card .source-edit-card { background: #20283a; }
 
+/* 得到大脑连接区块（API Key 输入、状态与操作按钮） */
+.dedao-connect {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+.dedao-connect .btn { flex: none; }
+.dedao-connect .field { margin-top: 10px; }
+.dedao-connect .field .hint { margin-top: 4px; }
+
+/* 收件箱记录详情：得到大脑笔记的 Markdown 正文 */
+.item-md { font-size: 14px; line-height: 1.75; word-break: break-word; }
+.item-md strong { font-weight: 700; }
+
 @media (max-width: 360px) {
   .clipboard-banner .btn { padding: 4px 8px; }
   .collection-card .btn.small { font-size: 11.5px; }

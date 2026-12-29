@@ -8,6 +8,7 @@ import android.util.Base64;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.util.Locale;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -22,7 +23,11 @@ public final class SecretStore {
     private static final String ANDROID_KEYSTORE = "AndroidKeyStore";
     private static final String KEY_ALIAS = "dailymind_model_api_key";
     private static final String PREFS = "daily_mind_secret";
+    /** 旧版模型 Key 的 SharedPreferences key，必须保持不变以兼容已存密文。 */
     private static final String PREF_KEY = "encrypted";
+    /** 其它命名密钥的 key 前缀；名字会做安全字符校验后才拼进来。 */
+    private static final String PREF_KEY_PREFIX = "encrypted_";
+    private static final int MAX_NAME_LENGTH = 32;
 
     private final Context context;
 
@@ -32,7 +37,23 @@ public final class SecretStore {
 
     /** 给 Python 调用：返回内存明文，不落明文。 */
     public String get_api_key() {
-        String enc = prefs().getString(PREF_KEY, null);
+        return get_secret("model");
+    }
+
+    /** 给 Python 调用：保存/清除模型 Key（写 Keystore 加密后的密文）。 */
+    public void set_api_key(String key) {
+        set_secret("model", key);
+    }
+
+    /**
+     * 给 Python 调用：按名字返回已保存的密钥明文（不落盘）。
+     * "model" 复用旧 key "encrypted"；其它名字存到 "encrypted_" + name。
+     * 名字非法、未保存或解密失败时返回空串，不抛异常。
+     */
+    public String get_secret(String name) {
+        String prefKey = prefKeyFor(name);
+        if (prefKey == null) return "";
+        String enc = prefs().getString(prefKey, null);
         if (enc == null || enc.isEmpty()) return "";
         try {
             return decrypt(enc);
@@ -41,17 +62,46 @@ public final class SecretStore {
         }
     }
 
-    /** 给 Python 调用：保存/清除 Key（写 Keystore 加密后的密文）。 */
-    public void set_api_key(String key) {
-        if (key == null || key.isEmpty()) {
-            prefs().edit().remove(PREF_KEY).apply();
+    /**
+     * 给 Python 调用：按名字保存或清除密钥。空串/null 会移除对应条目。
+     * 加密失败或名字非法时什么都不写，绝不以明文落盘，也不抛异常。
+     */
+    public void set_secret(String name, String value) {
+        String prefKey = prefKeyFor(name);
+        if (prefKey == null) return;
+        if (value == null || value.isEmpty()) {
+            prefs().edit().remove(prefKey).apply();
             return;
         }
         try {
-            prefs().edit().putString(PREF_KEY, encrypt(key)).apply();
+            prefs().edit().putString(prefKey, encrypt(value)).apply();
         } catch (Throwable t) {
             // 加密失败就丢弃，绝不落明文
         }
+    }
+
+    /** 名字 → SharedPreferences key；名字不合法时返回 null（调用方不读也不写）。 */
+    private static String prefKeyFor(String name) {
+        String normalized = normalizeName(name);
+        if (normalized.isEmpty()) return null;
+        if ("model".equals(normalized)) return PREF_KEY;
+        return PREF_KEY_PREFIX + normalized;
+    }
+
+    /** 名字只允许小写字母、数字、下划线和连字符，去首尾空格并转小写。 */
+    private static String normalizeName(String name) {
+        if (name == null) return "";
+        String normalized = name.trim().toLowerCase(Locale.ROOT);
+        if (normalized.isEmpty() || normalized.length() > MAX_NAME_LENGTH) return "";
+        for (int i = 0; i < normalized.length(); i++) {
+            char c = normalized.charAt(i);
+            boolean allowed = (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || c == '_'
+                    || c == '-';
+            if (!allowed) return "";
+        }
+        return normalized;
     }
 
     private SharedPreferences prefs() {

@@ -29,6 +29,7 @@
     "dedaoOfficial": false,
     "getnotePath": ""
   },
+  "dedaoClientId": "",
   "maxItemsPerSummary": 80,
   "maxCharsPerItem": 1500
 }

@@ -11,7 +11,8 @@ Android 通过 Chaquopy 调用本模块的公开接口：
 - 数据根指向应用私有目录（`filesDir/dailymind/`），锁放在数据目录内，不依赖 `/tmp`；
 - 本地 HTTP 只监听 `127.0.0.1` 随机端口，每次启动由原生生成 token；
 - 模型只走 Bearer Key，不复用 DSH 登录态，`SECRET_PATH` 不用；
-- API Key 由原生 secretProvider 注入内存明文，不落盘。
+- API Key 由原生 secretProvider 注入内存明文，不落盘；支持按名称读写
+  （get_secret(name)/set_secret(name, value)，"model" 兼容旧 get_api_key/set_api_key）。
 
 必须先在调用 `start` 时设置好环境变量再导入 daily_mind，这样 daily_mind 模块级
 路径（BASE_DIR / 锁 / SECRET_PATH 等）才会绑定到私有目录。
@@ -51,7 +52,8 @@ def start(port, token, dataDir, secretProvider=None, webDir=None):
     port：只监听 127.0.0.1 的随机端口（由原生分配）。
     token：每次启动随机生成，HTTP 请求需携带。
     dataDir：应用私有数据目录（filesDir/dailymind/）。
-    secretProvider：原生对象，提供 get_api_key()/set_api_key(key)。
+    secretProvider：原生对象，提供 get_secret(name)/set_secret(name, value)，
+    并兼容旧 get_api_key()/set_api_key(key)。
     webDir：Web 前端目录（原生从 assets 解包到私有目录后传入）。
     """
     global _server, _started

@@ -93,7 +93,7 @@ flowchart LR
     subgraph Phone[Android / DSH Go 本机]
         P[DSH Go 原生面板]
         A1[DSH 会话文件]
-        A2[得到大脑 getnote CLI]
+        A2[得到大脑官方 API（API Key）]
         A3[DeepSeek App]
         A4[Grok App]
     end
@@ -126,7 +126,7 @@ flowchart LR
 | 来源 | 读取方式 | 读取内容 | 副作用 |
 | --- | --- | --- | --- |
 | `dsh` | 读取本地压缩会话文件（`zstandard`） | 按对话框读用户消息 + 助手每轮最后一段正式回答 | 只读文件 |
-| `dedao` | 调用得到大脑官方 `getnote` CLI | 笔记标题、正文、标签、链接 | 只读 |
+| `dedao` | 调用得到大脑官方 OpenAPI（在 App「采集 → 得到大脑」填写 API Key；自建应用另填对应 Client ID） | 笔记标题、正文、标签、链接 | 只读 |
 | `deepseek` | 自带 `vdisplay`、`vd.jar`、`wxui.jar` 读无障碍结构树 | 历史侧边栏「今天 / 昨天」的对话标题；默认点开对话，从最新消息向上滑读完整正文（用户靠右、助手靠左，双方都读），超长截中间并标注，读失败保留标题并写明原因 | 只读；用页面「打开侧边栏」按钮返回，不发送消息 |
 | `grok` | 同上，需要 VPN | 侧边栏最近对话（首次只建立基线）；点开对话先「滚动至底部」再向上滑读双方完整正文，正文快照变化时更新同一条记录；超长截中间并标注 | 自动开关 VPN；只读 |
 DeepSeek / Grok 适配器使用的 Android 辅助工具来自仓库里的 [`local-wechat-ai/android`](../local-wechat-ai/android)，需要先按该插件的说明部署到手机（`/data/local/tmp/vdisplay`、`/data/local/tmp/vd.jar`、`/data/local/tmp/wxui.jar`），并确保 ADB 连接可用。
@@ -149,7 +149,7 @@ DeepSeek / Grok 适配器使用的 Android 辅助工具来自仓库里的 [`loca
 要求 Python 3.10+。完整功能还需要：
 
 - `dsh` 来源：`zstandard`；
-- `dedao`：可执行的 `getnote` CLI；
+- `dedao`：得到大脑开放平台的 API Key（在 App「采集 → 得到大脑」里填写并测试连接；自己创建应用时还需对应 Client ID）；
 - `deepseek` / `grok`：Android ADB + 手机端 `vdisplay` / `vd.jar` / `wxui.jar`；
 - 总结模型：OpenAI 兼容的 `/chat/completions` 接口。
 
@@ -291,7 +291,7 @@ npm test
 - **首次基线**：Grok 首次运行只记录已有标题作为基线，不把历史全部算进当天。
 - **模型质量**：总结依赖模型遵守 JSON 格式；失败时保底返回按来源列出的原始摘要。
 - **单机自用**：HTTP 接口只绑定回环地址，没有面向公网的多用户认证和并发控制；数据保护依赖设备本身。
-- **依赖外部工具**：`getnote` CLI、ADB、`vdisplay`、`vd.jar`、`wxui.jar` 需要单独准备，仓库不打包这些运行的二进制环境。
+- **依赖外部工具/接口**：得到大脑 API Key、ADB、`vdisplay`、`vd.jar`、`wxui.jar` 需要单独准备，仓库不打包这些运行的二进制环境。
 
 ## 后续可以做什么
 
