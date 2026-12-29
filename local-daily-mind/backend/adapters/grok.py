@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 import xml.etree.ElementTree as ET
@@ -38,6 +39,12 @@ META = {
         {"key": "fetchContent", "label": "自动补漏（补全对话正文）", "type": "toggle", "default": True},
         {"key": "maxContentChars", "label": "每条对话正文上限字数", "type": "number", "integer": True, "min": 500, "max": 12000, "default": 6000},
     ],
+    "standalone": {
+        "builtin": False,
+        "requires": ["vdisplay", "wxui", "vpn"],
+        "tutorial": "tutorials/grok.md",
+        "healthcheck": "check_environment",
+    },
 }
 V = "/data/local/tmp/vdisplay"
 WX_DUMP = "CLASSPATH=/data/local/tmp/wxui.jar app_process /system/bin wxui.WxUiMain dump"
@@ -69,6 +76,107 @@ NOISE_PATTERNS = (
     re.compile(r"^[•·\-*]$"),
     re.compile(r"^\d+[.、)]$"),
 )
+WXUI_JAR = "/data/local/tmp/wxui.jar"
+VPN_REQUIREMENT = "闪电猫 VPN（需手动开启）"
+
+
+def _configured_tool(config, key: str) -> str:
+    if isinstance(config, dict):
+        value = config.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _find_file_on_path(name: str) -> str:
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        if not directory:
+            continue
+        candidate = os.path.join(directory, name)
+        try:
+            if os.path.isfile(candidate):
+                return candidate
+        except OSError:
+            continue
+    return ""
+
+
+def _find_vdisplay(config) -> str:
+    """找 vdisplay：配置/环境变量优先，其次 /data/local/tmp/vdisplay 或 PATH。"""
+    configured = _configured_tool(config, "vdisplayPath") or os.environ.get(
+        "DAILY_MIND_VDISPLAY", ""
+    ).strip()
+    if configured:
+        candidates = [configured]
+        if os.sep not in configured:
+            candidates.append(shutil.which(configured) or "")
+    else:
+        candidates = [V, shutil.which("vdisplay") or ""]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+        except OSError:
+            continue
+    return ""
+
+
+def _find_wxui_jar(config) -> str:
+    """找 wxui.jar：配置/环境变量优先，其次 /data/local/tmp/wxui.jar 或 PATH。"""
+    configured = _configured_tool(config, "wxuiJar") or os.environ.get(
+        "DAILY_MIND_WXUI_JAR", ""
+    ).strip()
+    if configured:
+        candidates = [configured]
+        if os.sep not in configured:
+            candidates.append(_find_file_on_path(configured))
+    else:
+        candidates = [WXUI_JAR, _find_file_on_path("wxui.jar")]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            if os.path.isfile(candidate):
+                return candidate
+        except OSError:
+            continue
+    return ""
+
+
+def check_environment(settings=None, config=None) -> dict:
+    """检查 Grok 所需的读屏工具与 VPN 条件（VPN 只能提示，无法自动检测）。"""
+    try:
+        vdisplay = _find_vdisplay(config)
+        wxui = _find_wxui_jar(config)
+        missing: list[str] = []
+        if not vdisplay:
+            missing.append("vdisplay（虚拟屏工具）")
+        if not wxui:
+            missing.append("wxui.jar（无障碍读屏组件）")
+        # VPN 状态无法在 Python 侧可靠探测：始终在 missing/消息里提示，但不阻止卡片可用。
+        missing.append(VPN_REQUIREMENT)
+        if not (vdisplay and wxui):
+            return {
+                "ok": False,
+                "missing": missing,
+                "version_ok": True,
+                "message": "缺少读屏工具；还需要在系统设置中开启无障碍/读屏权限，还需要开启闪电猫 VPN（需手动开启，这里无法自动检测）",
+            }
+        return {
+            "ok": True,
+            "missing": missing,
+            "version_ok": True,
+            "message": "vdisplay 与 wxui.jar 已就位；还需要在系统设置中开启无障碍/读屏权限，还需要开启闪电猫 VPN（需手动开启，这里无法自动检测）",
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "missing": ["vdisplay（虚拟屏工具）", "wxui.jar（无障碍读屏组件）", VPN_REQUIREMENT],
+            "version_ok": True,
+            "message": f"检查 Grok 环境失败：{type(exc).__name__}: {exc}",
+        }
 
 
 def _sid(*parts: str) -> str:

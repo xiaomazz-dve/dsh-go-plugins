@@ -505,3 +505,262 @@ test('数字滚动：位数一致时从上一次滚入，位数不同或首次�
   assert.equal(Logic.rollDigits(null, '7').from.join(''), '0')
   assert.equal(Logic.rollDigits('1', ''), null)
 })
+
+// ------------------------------------------------------------ 采集面板升级（内置 / 自建）
+test('采集面板：独立版自建来源全部未配置时，首页进度不再说来源都齐了', () => {
+  assert.equal(Logic.isSelfBuiltSource('dsh'), true)
+  assert.equal(Logic.isSelfBuiltSource('dedao'), true)
+  assert.equal(Logic.isSelfBuiltSource('deepseek-1a2b3c'), true)
+  assert.equal(Logic.isSelfBuiltSource('grok'), true)
+  assert.equal(Logic.isSelfBuiltSource('link'), false)
+  assert.equal(Logic.isSelfBuiltSource('unknown'), false)
+  assert.equal(Logic.selfBuiltSourceTypeOf({ source: 'grok-1a2b' }), 'grok')
+  assert.equal(Logic.selfBuiltSourceTypeOf({ type: 'dedao', id: 'custom-name' }), 'dedao')
+
+  const allUnavailable = Logic.collectionStatusText({
+    standalone: true,
+    enabled: [
+      { source: 'dsh', ok: true, available: false },
+      { source: 'dedao-abc123', ok: true, unavailable: true }
+    ]
+  })
+  assert.equal(allUnavailable, '内置采集可用 · 自建来源未配置')
+
+  // 非独立版（插件共用配置）保持原有文案
+  assert.equal(
+    Logic.collectionStatusText({ standalone: false, enabled: [{ source: 'dsh', ok: true, available: false }] }),
+    '来源都齐了'
+  )
+  // 独立版里有一个自建来源可用时，仍按原逻辑
+  assert.equal(
+    Logic.collectionStatusText({ standalone: true, enabled: [{ source: 'dsh', type: 'dsh', ok: true, available: true }] }),
+    '来源都齐了'
+  )
+  // 失败 / 待读 仍保持原样（非独立版）
+  assert.equal(
+    Logic.collectionStatusText({ standalone: false, enabled: [{ source: 'dsh', ok: false }, { source: 'dedao', ok: true }] }),
+    '1 个来源失败'
+  )
+  assert.equal(
+    Logic.collectionStatusText({ standalone: false, enabled: [{ source: 'dsh', pending: true }] }),
+    '1 个来源还没读'
+  )
+  // 没有配置来源时不显示状态
+  assert.equal(Logic.collectionStatusText({ standalone: true, enabled: [] }), '')
+  assert.equal(Logic.collectionStatusText({ standalone: false, enabled: [] }), '')
+  assert.equal(Logic.collectionStatusText(null), '')
+})
+
+test('采集面板：内置采集 5 张卡片，自建来源兜底文案与 Grok 需 VPN', () => {
+  const cards = Logic.builtinCollectionCards()
+  assert.equal(cards.length, 5)
+  assert.equal(cards[0].id, 'import-file')
+  assert.equal(cards[0].title, '导出文件导入')
+  assert.equal(cards[0].sourceLabel, 'DeepSeek / Grok')
+  assert.equal(cards[0].status, '可用')
+  assert.equal(cards[0].action, 'open-import')
+  assert.equal(cards[1].id, 'link')
+  assert.equal(cards[1].title, '链接导入')
+  assert.equal(cards[1].sourceLabel, '链接导入')
+  assert.equal(cards[2].id, 'share')
+  assert.equal(cards[2].title, '系统分享')
+  assert.equal(cards[2].status, '可用')
+  assert.equal(cards[3].id, 'manual')
+  assert.equal(cards[3].title, '手动记录')
+  assert.equal(cards[4].id, 'clipboard')
+  assert.equal(cards[4].title, '剪贴板监听')
+  assert.equal(cards[4].sourceLabel, '链接导入')
+  assert.equal(cards[4].status, '默认关闭，可开')
+
+  assert.equal(Logic.selfBuiltCollectionMeta('dsh').title, 'DSH Go 对话')
+  assert.equal(Logic.selfBuiltCollectionMeta('dedao').title, '得到大脑')
+  assert.equal(Logic.selfBuiltCollectionMeta('deepseek').title, 'DeepSeek 读屏')
+  assert.equal(Logic.selfBuiltCollectionMeta('grok').title, 'Grok 读屏')
+  assert.equal(Logic.selfBuiltCollectionMeta('grok').needsVpn, true)
+  assert.equal(Logic.selfBuiltCollectionMeta('dsh').needsVpn, false)
+  assert.equal(Logic.selfBuiltCollectionMeta('unknown').title, 'unknown')
+  assert.equal(Logic.requirementLabel('dsh_sessions_dir'), 'DSH Go 会话目录')
+  assert.equal(Logic.requirementLabel('getnote_cli'), 'getnote 命令行')
+  assert.equal(Logic.requirementLabel('vpn'), '闪电猫 VPN')
+  assert.equal(Logic.requirementLabel('custom_tool'), 'custom_tool')
+})
+
+test('自建采集：检测结果文案（已就绪 / 缺 xxx / 版本不匹配 + message）', () => {
+  const ok = Logic.sourceCheckText({ ok: true, type: 'dsh', available: true, missing: [], versionOk: true, message: '检测通过' })
+  assert.equal(ok.ok, true)
+  assert.equal(ok.label, '已就绪')
+  assert.equal(ok.tone, 'good')
+  assert.equal(ok.text, '已就绪：检测通过')
+
+  const missing = Logic.sourceCheckText({ ok: false, available: false, missing: ['getnote', 'node'], versionOk: true, message: '请先安装' })
+  assert.equal(missing.ok, false)
+  assert.equal(missing.label, '缺 getnote、node')
+  assert.ok(missing.text.includes('请先安装'))
+
+  const version = Logic.sourceCheckText({ ok: false, available: false, missing: [], versionOk: false, message: '版本太低' })
+  assert.equal(version.label, '版本不匹配')
+  assert.ok(version.text.includes('版本太低'))
+
+  const both = Logic.sourceCheckText({ ok: false, available: false, missing: ['adb'], versionOk: false, message: '' })
+  assert.equal(both.label, '缺 adb') // 有缺失项时只说缺什么，不误导成版本问题
+
+  const empty = Logic.sourceCheckText(null)
+  assert.equal(empty.ok, false)
+  assert.equal(empty.label, '还没就绪')
+  assert.equal(empty.text, '还没就绪')
+
+  const norm = Logic.normalizeSourceCheck({ ok: true, missing: ['a', ' ', 'b'], message: 'ok' })
+  assert.equal(norm.available, true)
+  assert.equal(norm.ok, true)
+  assert.equal(norm.missing.length, 2)
+  assert.equal(norm.missing[0], 'a')
+  assert.equal(norm.versionOk, true)
+  const fromError = Logic.normalizeSourceCheck({ error: '出错了', versionOK: false })
+  assert.equal(fromError.message, '出错了')
+  assert.equal(fromError.versionOk, false)
+})
+
+test('链接导入：得到大脑官方接口设置默认关闭，开启状态文案清晰', () => {
+  const off = Logic.linkSettingsView(null)
+  assert.equal(off.dedaoOfficial, false)
+  assert.equal(off.getnotePath, '')
+  assert.equal(off.stateText, '未开启（使用通用网页读取）')
+
+  const on = Logic.linkSettingsView({ dedaoOfficial: true, getnotePath: '/data/bin/getnote', getnoteAvailable: true })
+  assert.equal(on.dedaoOfficial, true)
+  assert.equal(on.getnotePath, '/data/bin/getnote')
+  assert.equal(on.getnoteAvailable, true)
+  assert.equal(on.stateText, '已开启 · getnote 可用')
+
+  const onNo = Logic.linkSettingsView({ dedaoOfficial: true, getnoteAvailable: false })
+  assert.equal(onNo.stateText, '已开启 · 未找到 getnote')
+})
+
+test('剪贴板监听：只识别 http/https 链接，哈希去重与 200 条上限', () => {
+  assert.equal(Logic.extractClipboardUrl('看看这个 https://example.com/a?x=1，好'), 'https://example.com/a?x=1')
+  assert.equal(Logic.extractClipboardUrl('https://example.com/a'), 'https://example.com/a')
+  assert.equal(Logic.extractClipboardUrl('javascript:alert(1)'), '')
+  assert.equal(Logic.extractClipboardUrl('只是一段文字'), '')
+  assert.equal(Logic.extractClipboardUrl(''), '')
+  assert.equal(Logic.extractClipboardUrl(null), '')
+
+  const h1 = Logic.clipboardHash('https://example.com/a')
+  const h2 = Logic.clipboardHash('https://example.com/a')
+  const h3 = Logic.clipboardHash('https://example.com/b')
+  assert.equal(h1.length, 8)
+  assert.equal(h1, h2)
+  assert.notEqual(h1, h3)
+  assert.equal(Logic.clipboardHash(''), '')
+
+  const short = Logic.shortUrlText('https://example.com/very/long/link/path', 20)
+  assert.equal(short.length, 20)
+  assert.ok(short.endsWith('…'))
+  assert.equal(Logic.shortUrlText('https://a.b', 20), 'https://a.b')
+
+  const p1 = Logic.clipboardPrompt({ url: 'https://example.com/a', enabled: true, seen: [], ignored: [] })
+  assert.ok(p1)
+  assert.equal(p1.url, 'https://example.com/a')
+  assert.equal(p1.hash, h1)
+  assert.ok(p1.short.length > 0)
+  // 关闭时、已见、已忽略、纯文本都不弹
+  assert.equal(Logic.clipboardPrompt({ url: 'https://example.com/a', enabled: false, seen: [], ignored: [] }), null)
+  assert.equal(Logic.clipboardPrompt({ url: 'https://example.com/a', enabled: true, seen: [h1], ignored: [] }), null)
+  assert.equal(Logic.clipboardPrompt({ url: 'https://example.com/a', enabled: true, seen: [], ignored: [h1] }), null)
+  assert.equal(Logic.clipboardPrompt({ url: '普通文字', enabled: true, seen: [], ignored: [] }), null)
+
+  // 哈希列表去重并保留最近 200 条
+  let list = []
+  for (let i = 0; i < 205; i++) list = Logic.rememberClipboardHash(list, 'h' + i, 200)
+  assert.equal(list.length, 200)
+  assert.equal(list[0], 'h5')
+  assert.equal(list[199], 'h204')
+  const updated = Logic.rememberClipboardHash(['a', 'b', 'c'], 'a', 3)
+  assert.equal(updated.length, 3)
+  assert.equal(updated[2], 'a')
+  const cleaned = Logic.clipboardHashList(['x', '', 'x', ' y '], 2)
+  assert.equal(cleaned.length, 2)
+})
+
+test('导出文件预览：只用前 50 条渲染，统计与省略提示正确，确认仍按全部选中导入', () => {
+  const items = []
+  for (let i = 0; i < 120; i++) items.push({ title: 'T' + i, status: i < 5 ? 'dup' : 'new', _selected: i >= 5 })
+  const stats = { new: 115, dup: 5, failed: 0, total: 120 }
+  const view = Logic.importPreviewView({ items, stats, limit: 50, source: 'deepseek', detectedSource: 'grok', label: 'Grok' })
+  assert.equal(view.total, 120)
+  assert.equal(view.newCount, 115)
+  assert.equal(view.dupCount, 5)
+  assert.equal(view.failedCount, 0)
+  assert.equal(view.shownCount, 50)
+  assert.equal(view.hiddenCount, 70)
+  assert.equal(view.shown.length, 50)
+  assert.equal(view.shown[0].title, 'T0')
+  assert.equal(view.shown[49].title, 'T49')
+  assert.ok(view.note.includes('前 50'))
+  assert.ok(view.note.includes('70'))
+  assert.equal(view.label, 'Grok')
+  assert.equal(view.detectedSource, 'grok')
+
+  // 没有 stats 时从条目回退统计，失败数从 failed/error 统计
+  const fallback = Logic.importPreviewView({
+    items: [
+      { status: 'new' }, { status: 'dup' }, { status: 'failed' }, { status: 'error' }, { status: 'new' }
+    ],
+    limit: 3
+  })
+  assert.equal(fallback.total, 5)
+  assert.equal(fallback.newCount, 2)
+  assert.equal(fallback.dupCount, 1)
+  assert.equal(fallback.failedCount, 2)
+  assert.equal(fallback.shownCount, 3)
+  assert.equal(fallback.hiddenCount, 2)
+  assert.ok(fallback.note.includes('2'))
+
+  // 不超过 50 条不显示省略提示
+  const small = Logic.importPreviewView({ items: [{ status: 'new' }] })
+  assert.equal(small.shownCount, 1)
+  assert.equal(small.hiddenCount, 0)
+  assert.equal(small.note, '')
+  assert.equal(small.limit, 50)
+})
+
+test('记一条粘贴剪贴板：纯链接进链接框，文字进内容框', () => {
+  const a = Logic.addFieldsFromClipboard('https://example.com/a')
+  assert.equal(a.url, 'https://example.com/a')
+  assert.equal(a.text, '')
+  const b = Logic.addFieldsFromClipboard('今天想到一件事')
+  assert.equal(b.text, '今天想到一件事')
+  assert.equal(b.url, '')
+  const c = Logic.addFieldsFromClipboard('看看这篇 https://example.com/post 不错')
+  assert.equal(c.text, '看看这篇 https://example.com/post 不错')
+  assert.equal(c.url, 'https://example.com/post')
+  const d = Logic.addFieldsFromClipboard('   ')
+  assert.equal(d.text, '')
+  assert.equal(d.url, '')
+})
+
+test('链接导入结果：已知 App 对话链接才提示查看自建采集教程', () => {
+  assert.equal(Logic.appConversationLink('https://chat.deepseek.com/share/abc'), 'deepseek')
+  assert.equal(Logic.appConversationLink('https://grok.com/share/xyz'), 'grok')
+  assert.equal(Logic.appConversationLink('https://x.com/i/grok/share/xyz'), 'grok')
+  assert.equal(Logic.appConversationLink('https://www.dedao.cn/article/abc'), 'dedao')
+  assert.equal(Logic.appConversationLink('https://example.com/article'), '')
+  assert.equal(Logic.appConversationLink(''), '')
+  assert.equal(Logic.appConversationLink('不是链接'), '')
+})
+
+test('自建采集教程：Markdown 渲染标题/列表/段落/代码/链接并转义', () => {
+  const md = '# 安装教程\n\n先准备好环境。\n\n- 第一步\n- 第二步\n\n1. 打开设置\n2. 填入路径\n\n```\ncmd --run <x>\n```\n\n看 [官方文档](https://example.com/doc)，**提醒**，`code` 和 <script>alert(1)</script>'
+  const html = Logic.tutorialHtml(md)
+  assert.ok(html.includes('<h3>安装教程</h3>'))
+  assert.ok(html.includes('<p>先准备好环境。</p>'))
+  assert.ok(html.includes('<ul><li>第一步</li><li>第二步</li></ul>'))
+  assert.ok(html.includes('<ol><li>打开设置</li><li>填入路径</li></ol>'))
+  assert.ok(html.includes('<pre><code>cmd --run &lt;x&gt;</code></pre>'))
+  assert.ok(html.includes('<strong>提醒</strong>'))
+  assert.ok(html.includes('<code>code</code>'))
+  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'))
+  assert.ok(!html.includes('<script>'))
+  assert.ok(html.includes('href="https://example.com/doc"'))
+  assert.equal(Logic.tutorialHtml(''), '')
+  assert.equal(Logic.tutorialHtml(null), '')
+})

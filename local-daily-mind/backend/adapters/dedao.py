@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 import shutil
 import subprocess
 from datetime import datetime
+from urllib.parse import parse_qs, urlparse
 
 NAME = "dedao"
 META = {
@@ -19,7 +22,262 @@ META = {
         "对列表里的新笔记读取详情全文",
     ],
     "fields": [],
+    "standalone": {
+        "builtin": False,
+        "requires": ["getnote_cli"],
+        "tutorial": "tutorials/dedao.md",
+        "healthcheck": "check_environment",
+    },
 }
+
+GETNOTE_FALLBACK = "/usr/local/bin/getnote"
+_DEDAO_ID_RE = re.compile(r"/(?:note|notes|n|article|detail)/([A-Za-z0-9_-]{4,64})(?:\.html?)?", re.I)
+_DEDAO_QUERY_KEYS = ("note_id", "noteId", "noteid", "id")
+
+
+def _configured_exe(config) -> str:
+    """读取 linkImport.getnotePath（用户手动指定的 getnote 路径）。"""
+    try:
+        link = (config or {}).get("linkImport") if isinstance(config, dict) else {}
+        link = link if isinstance(link, dict) else {}
+        raw = link.get("getnotePath")
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _find_getnote(config) -> str:
+    """找可用的 getnote：先看配置路径，再查 PATH，最后看常见安装位置。"""
+    configured = _configured_exe(config)
+    if configured:
+        resolved = _resolve_command(configured)
+        if resolved:
+            return resolved
+        return ""
+    found = shutil.which("getnote")
+    if found:
+        return found
+    try:
+        if os.path.isfile(GETNOTE_FALLBACK) and os.access(GETNOTE_FALLBACK, os.X_OK):
+            return GETNOTE_FALLBACK
+    except OSError:
+        pass
+    return ""
+
+
+def _resolve_command(configured: str) -> str:
+    """配置项既可以是完整路径，也可以是命令名（如 getnote）。"""
+    try:
+        if os.path.isfile(configured) and os.access(configured, os.X_OK):
+            return configured
+        if os.sep not in configured:
+            found = shutil.which(configured)
+            if found:
+                return found
+    except OSError:
+        pass
+    return ""
+
+
+def _getnote_exe(config) -> str:
+    configured = _configured_exe(config)
+    if configured:
+        return _resolve_command(configured) or configured
+    return shutil.which("getnote") or GETNOTE_FALLBACK
+
+
+def check_environment(settings=None, config=None) -> dict:
+    """检查 getnote CLI 是否存在且 --version 能运行（best-effort，不抛异常）。"""
+    try:
+        config = config if isinstance(config, dict) else {}
+        configured = _configured_exe(config)
+        exe = _find_getnote(config)
+        if not exe:
+            if configured:
+                message = f"配置的 getnote 路径不可用：{configured}"
+            else:
+                message = (
+                    "没有找到得到大脑命令行工具（getnote）；"
+                    "安装后可用，或在「链接导入设置」里填写 getnote 路径"
+                )
+            return {
+                "ok": False,
+                "missing": ["getnote 命令行"],
+                "version_ok": True,
+                "message": message,
+            }
+        version_ok = False
+        version_text = ""
+        try:
+            proc = subprocess.run(
+                [exe, "--version"], capture_output=True, text=True, timeout=5
+            )
+            if proc.returncode == 0:
+                version_ok = True
+                version_text = (proc.stdout or proc.stderr or "").strip()
+        except Exception:  # noqa: BLE001
+            version_ok = False
+        if not version_ok:
+            return {
+                "ok": False,
+                "missing": [],
+                "version_ok": False,
+                "message": f"找到了 getnote 命令行（{exe}），但 --version 运行失败，可能版本不兼容",
+            }
+        first_line = version_text.splitlines()[0].strip()[:80] if version_text else ""
+        message = f"已找到 getnote 命令行：{exe}" + (f"（{first_line}）" if first_line else "")
+        return {"ok": True, "missing": [], "version_ok": True, "message": message}
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "missing": ["getnote 命令行"],
+            "version_ok": True,
+            "message": f"检查 getnote 环境失败：{type(exc).__name__}: {exc}",
+        }
+
+
+def is_dedao_url(url: str) -> bool:
+    """按主机名粗略判断是不是得到大脑链接。"""
+    try:
+        host = (urlparse(str(url or "")).hostname or "").lower()
+    except ValueError:
+        return False
+    return "dedao" in host
+
+
+def extract_note_id(url: str) -> str:
+    """从得到大脑链接路径/查询参数里提取笔记编号；认不出时返回空字符串。"""
+    try:
+        parsed = urlparse(str(url or ""))
+    except ValueError:
+        return ""
+    m = _DEDAO_ID_RE.search(parsed.path or "")
+    if m:
+        return m.group(1)
+    try:
+        query = parse_qs(parsed.query or "")
+    except Exception:  # noqa: BLE001
+        query = {}
+    for key in _DEDAO_QUERY_KEYS:
+        vals = query.get(key) or []
+        if vals:
+            value = str(vals[0] or "").strip()
+            if re.fullmatch(r"[A-Za-z0-9_-]{4,64}", value):
+                return value
+    parts = [p for p in (parsed.path or "").split("/") if p]
+    if parts:
+        last = parts[-1]
+        if last.lower().endswith((".html", ".htm")):
+            last = last.rsplit(".", 1)[0]
+        if re.fullmatch(r"[A-Za-z0-9_-]{6,64}", last) and any(ch.isdigit() for ch in last):
+            return last
+    return ""
+
+
+def _note_text(note: dict) -> tuple[str, str]:
+    """从 getnote 笔记对象里取标题和正文 (title, text)。"""
+    title = str(note.get("display_title") or note.get("title") or "").strip()
+    preview = note.get("preview")
+    if isinstance(preview, dict):
+        preview = preview.get("text") or ""
+    web_page = note.get("web_page") if isinstance(note.get("web_page"), dict) else {}
+    text = str(
+        note.get("content")
+        or web_page.get("content")
+        or note.get("ref_content")
+        or preview
+        or ""
+    ).strip()
+    if not title:
+        title = (text[:40] + "…") if len(text) > 40 else (text or "得到大脑笔记")
+    return title, text
+
+
+def _note_tags(note: dict) -> list[str]:
+    tags: list[str] = []
+    raw_tags = note.get("tags")
+    if isinstance(raw_tags, list):
+        for tag in raw_tags:
+            if isinstance(tag, dict):
+                tags.append(str(tag.get("name") or tag.get("title") or ""))
+            else:
+                tags.append(str(tag))
+    return [t for t in tags if t]
+
+
+def fetch_by_url(url: str, config: dict | None = None) -> dict:
+    """按得到大脑笔记链接读取一条笔记（官方 getnote 接口，best-effort，不抛异常）。"""
+    result = {
+        "ok": False,
+        "url": str(url or ""),
+        "title": "",
+        "text": "",
+        "tags": [],
+        "noteId": "",
+        "error": "",
+    }
+    try:
+        raw_url = str(url or "").strip()
+        if not is_dedao_url(raw_url):
+            result["error"] = "不是得到大脑链接"
+            return result
+        note_id = extract_note_id(raw_url)
+        if not note_id:
+            result["error"] = "没从链接里认出得到大脑笔记编号"
+            return result
+        result["noteId"] = note_id
+        exe = _getnote_exe(config)
+        if not exe:
+            result["error"] = "没有找到 getnote 命令行"
+            return result
+        try:
+            proc = subprocess.run(
+                [exe, "note", note_id, "-o", "json"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        except Exception as exc:  # noqa: BLE001
+            result["error"] = f"getnote 运行失败：{type(exc).__name__}"
+            return result
+        if proc.returncode != 0:
+            result["error"] = (proc.stderr or proc.stdout or "getnote 调用失败").strip()[:200]
+            return result
+        try:
+            payload = json.loads(proc.stdout)
+        except ValueError:
+            result["error"] = "getnote 返回不是 JSON"
+            return result
+        if not isinstance(payload, dict) or not payload.get("success"):
+            err = payload.get("error") if isinstance(payload, dict) else {}
+            err = err if isinstance(err, dict) else {}
+            result["error"] = str(err.get("message") or err.get("code") or "得到大脑返回失败")
+            return result
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        note = data.get("note") if isinstance(data.get("note"), dict) else data
+        if not isinstance(note, dict):
+            result["error"] = "得到大脑没有返回笔记"
+            return result
+        title, text = _note_text(note)
+        web_page = note.get("web_page") if isinstance(note.get("web_page"), dict) else {}
+        note_url = str(web_page.get("url") or note.get("note_url") or note.get("url") or raw_url)
+        result.update(
+            {
+                "ok": bool(text),
+                "title": title[:200],
+                "text": text[:6000],
+                "url": note_url,
+                "tags": _note_tags(note),
+            }
+        )
+        if not text:
+            result["error"] = "笔记里没有可读正文"
+        return result
+    except Exception as exc:  # noqa: BLE001
+        result["error"] = f"读取得到大脑笔记失败：{type(exc).__name__}"
+        return result
 
 
 def _sid(*parts: str) -> str:
@@ -47,7 +305,7 @@ def _find_time(note: dict, keys: tuple[str, ...], tz) -> str:
 
 
 def collect(settings: dict, config: dict, since, until) -> list[dict]:
-    exe = shutil.which("getnote") or "/usr/local/bin/getnote"
+    exe = _getnote_exe(config)
     if not exe:
         raise RuntimeError("没有找到得到大脑 CLI（getnote）")
     base = [
@@ -115,30 +373,12 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
             detail = {}
         if isinstance(detail, dict) and detail:
             note = {**note, **detail}
-        tags = []
-        raw_tags = note.get("tags")
-        if isinstance(raw_tags, list):
-            for tag in raw_tags:
-                if isinstance(tag, dict):
-                    tags.append(str(tag.get("name") or tag.get("title") or ""))
-                else:
-                    tags.append(str(tag))
-        tags = [t for t in tags if t]
+        tags = _note_tags(note)
         if tags_filter and not any(t in tags_filter for t in tags):
             continue
         note_type = str(note.get("note_type") or "")
-        title = str(note.get("display_title") or note.get("title") or "").strip()
-        preview = note.get("preview")
-        if isinstance(preview, dict):
-            preview = preview.get("text") or ""
+        title, text = _note_text(note)
         web_page = note.get("web_page") if isinstance(note.get("web_page"), dict) else {}
-        text = str(
-            note.get("content")
-            or web_page.get("content")
-            or note.get("ref_content")
-            or preview
-            or ""
-        ).strip()
         url = str(web_page.get("url") or note.get("note_url") or note.get("url") or "")
         timestamps = note.get("timestamps") if isinstance(note.get("timestamps"), dict) else {}
         created = (

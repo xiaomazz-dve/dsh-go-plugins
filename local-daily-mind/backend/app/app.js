@@ -25,6 +25,9 @@
     generating: false,
     sources: null,
     sourcesLoading: false,
+    clipboard: { watch: false, seen: [], ignored: [], pending: null, explain: false },
+    linkSettings: { loaded: false, loading: false, saving: false, error: '', data: null },
+    collectionCheck: {},
     collecting: false,
     collectingSource: '',
     collectResult: null,
@@ -109,6 +112,11 @@
   var AGENT_PILL_KEY = 'dm_agent_pill_behavior';
   var AGENT_FAB_KEY = 'dm_agent_fab_hidden';
   var AI_FAB_POS_KEY = 'dm_ai_fab_pos';
+  var CLIPBOARD_SEEN_KEY = 'dm_clipboard_seen';
+  var CLIPBOARD_IGNORED_KEY = 'dm_clipboard_ignored';
+  var CLIPWATCH_EXPLAIN_KEY = 'dm_clipwatch_explained';
+  var CLIPBOARD_HASH_CAP = 200;
+  var SELF_BUILT_TYPES = ['dsh', 'dedao', 'deepseek', 'grok'];
 
   // ------------------------------------------------------------ helpers
   function todayStr() {
@@ -1208,7 +1216,7 @@
       a.open = false;
       if (page === 'item') { render(); openItem(action.itemId || ''); return; }
       if (page === 'settings') { render(); state.modelTest = null; resetModelFormUi(); openSheet({ type: 'settings' }); loadModel(); return; }
-      if (page === 'sources') { render(); openSheet({ type: 'sources' }); loadSources(); return; }
+      if (page === 'sources') { render(); openCollectionPanel(); return; }
       if (page === 'import') { render(); openImportWizard(); return; }
       if (page === 'learning' || page === 'action') { switchTab('action'); return; }
       if (page === 'today' || page === 'inbox' || page === 'reports') { switchTab(page); return; }
@@ -1665,6 +1673,288 @@
 
   function sourceById(id) {
     return ((state.sources && state.sources.sources) || []).filter(function (s) { return s.id === id; })[0] || null;
+  }
+
+  // ------------------------------------------------------------ 采集面板 helpers
+  function rowType(row, info) {
+    var candidate = {
+      type: (info && info.type) || (row && row.type) || '',
+      source: (row && (row.source || row.id)) || '',
+      id: (info && info.id) || (row && row.id) || ''
+    };
+    if (Logic.selfBuiltSourceTypeOf) return Logic.selfBuiltSourceTypeOf(candidate);
+    return String(candidate.type || candidate.source || '').trim().toLowerCase();
+  }
+
+  function sourceIsUnavailable(row, info) {
+    if (row && row.available === false) return true;
+    if (info && info.available === false) return true;
+    if (row && row.needSelfBuilt === true) return true;
+    var cat = sourceMetaOf(rowType(row, info));
+    if (cat && cat.available === false) return true;
+    return false;
+  }
+
+  function selfBuiltMeta(type) {
+    var key = String(type || '').trim().toLowerCase();
+    var meta = Logic.selfBuiltCollectionMeta ? Logic.selfBuiltCollectionMeta(key) : null;
+    if (meta) return meta;
+    return { title: key || '自建来源', desc: '', needsVpn: key === 'grok' };
+  }
+
+  function tutorialMetaFor(type) {
+    var cat = sourceMetaOf(type) || {};
+    var fb = selfBuiltMeta(type);
+    return { title: fb.title || cat.title, needsVpn: !!(cat.needsVpn || fb.needsVpn) };
+  }
+
+  function openCollectionPanel() {
+    syncClipboardWatchFromNative();
+    state.sheet = { type: 'sources' };
+    render();
+    loadSources();
+    loadLinkSettings();
+  }
+
+  async function loadLinkSettings() {
+    var ls = state.linkSettings;
+    if (!ls || ls.loading) return;
+    ls.loading = true;
+    ls.error = '';
+    render();
+    try {
+      var res = await api('/link/settings');
+      if (res && res.ok === false) {
+        ls.data = null;
+        ls.error = res.error || '读取设置失败';
+      } else {
+        ls.data = res || null;
+        ls.error = '';
+      }
+      ls.loaded = true;
+    } catch (e) {
+      ls.loaded = true;
+      ls.data = null;
+      ls.error = (e && e.status === 404) ? '' : ((e && e.message) || '');
+    }
+    ls.loading = false;
+    render();
+  }
+
+  async function saveLinkSettings() {
+    var ls = state.linkSettings;
+    if (!ls || ls.saving) return;
+    var onEl = document.getElementById('link-dedao-official');
+    var pathEl = document.getElementById('link-dedao-path');
+    var payload = {};
+    if (onEl) payload.dedaoOfficial = !!onEl.checked;
+    if (pathEl) payload.getnotePath = String(pathEl.value || '').trim();
+    ls.saving = true;
+    ls.error = '';
+    render();
+    try {
+      var res = await api('/link/settings', { method: 'POST', body: payload });
+      if (res && res.ok === false) {
+        ls.error = res.error || '保存失败';
+        toast('保存失败：' + ls.error, true);
+        ls.saving = false;
+        render();
+        return;
+      }
+      ls.data = res || null;
+      ls.loaded = true;
+      ls.error = '';
+      toast('链接导入设置已保存');
+    } catch (e) {
+      ls.error = (e && e.message) || '';
+      toast('保存失败：' + ((e && e.message) || '请稍后再试'), true);
+    }
+    ls.saving = false;
+    render();
+  }
+
+  async function checkSourceEnvironment(type) {
+    var key = String(type || '').trim().toLowerCase();
+    if (!key) return;
+    var cur = state.collectionCheck[key];
+    if (cur && cur.loading) return;
+    state.collectionCheck[key] = { loading: true };
+    render();
+    try {
+      var res = await api('/source/check', { method: 'POST', body: { type: key } });
+      var normalized = Logic.normalizeSourceCheck
+        ? Logic.normalizeSourceCheck(res)
+        : { ok: !!(res && res.ok), available: !!(res && (res.ok || res.available)), missing: [], versionOk: true, message: (res && res.message) || '' };
+      state.collectionCheck[key] = normalized;
+      if (normalized.ok || normalized.available) {
+        toast(selfBuiltMeta(key).title + ' 环境检测通过，可以使用了');
+        await loadSources();
+      } else {
+        render();
+      }
+    } catch (e) {
+      state.collectionCheck[key] = { ok: false, available: false, missing: [], versionOk: true, message: (e && e.message) || '检测失败' };
+      toast('检测失败：' + ((e && e.message) || '请稍后再试'), true);
+      render();
+    }
+  }
+
+  function openTutorial(source) {
+    var type = String(source || '').trim().toLowerCase();
+    if (!type) return;
+    var meta = tutorialMetaFor(type);
+    state.sheet = { type: 'tutorial', id: type, source: type, loading: true, error: '', title: meta.title + ' · 自建采集教程', markdown: '' };
+    render();
+    loadTutorial(type);
+  }
+
+  async function loadTutorial(source) {
+    var sheet = state.sheet;
+    if (!sheet || sheet.type !== 'tutorial' || sheet.source !== source) return;
+    try {
+      var res = await api('/tutorial?source=' + encodeURIComponent(source));
+      if (state.sheet !== sheet) return;
+      sheet.loading = false;
+      if (res && res.ok !== false && typeof res.markdown === 'string') {
+        sheet.markdown = res.markdown;
+        var tm = tutorialMetaFor(source);
+        sheet.title = (tm.title || res.title || '自建来源') + ' · 自建采集教程';
+        sheet.error = '';
+      } else {
+        sheet.markdown = '';
+        sheet.error = (res && res.error) || '教程暂时打不开，稍后再试';
+      }
+    } catch (e) {
+      if (state.sheet !== sheet) return;
+      sheet.loading = false;
+      sheet.markdown = '';
+      sheet.error = (e && e.message) || '读取教程失败';
+    }
+    render();
+  }
+
+  // ------------------------------------------------------------ 剪贴板监听 helpers
+  function loadClipboardPrefs() {
+    var seen = [];
+    var ignored = [];
+    try { seen = JSON.parse(localStorage.getItem(CLIPBOARD_SEEN_KEY) || '[]'); } catch (e) { seen = []; }
+    try { ignored = JSON.parse(localStorage.getItem(CLIPBOARD_IGNORED_KEY) || '[]'); } catch (e) { ignored = []; }
+    state.clipboard.seen = Logic.clipboardHashList ? Logic.clipboardHashList(seen, CLIPBOARD_HASH_CAP) : [];
+    state.clipboard.ignored = Logic.clipboardHashList ? Logic.clipboardHashList(ignored, CLIPBOARD_HASH_CAP) : [];
+    syncClipboardWatchFromNative();
+  }
+
+  function saveClipboardPrefs() {
+    try { localStorage.setItem(CLIPBOARD_SEEN_KEY, JSON.stringify(state.clipboard.seen || [])); } catch (e) { /* ignore */ }
+    try { localStorage.setItem(CLIPBOARD_IGNORED_KEY, JSON.stringify(state.clipboard.ignored || [])); } catch (e) { /* ignore */ }
+  }
+
+  function syncClipboardWatchFromNative() {
+    var bridge = window.DailyMindAndroid;
+    var on = false;
+    if (bridge && typeof bridge.getClipboardWatch === 'function') {
+      try { on = !!bridge.getClipboardWatch(); } catch (e) { on = false; }
+    }
+    state.clipboard.watch = !!on;
+    if (!state.clipboard.watch) state.clipboard.pending = null;
+  }
+
+  function setClipboardWatch(on) {
+    var bridge = window.DailyMindAndroid;
+    if (!bridge || typeof bridge.setClipboardWatch !== 'function') {
+      toast('当前安装的版本还不支持剪贴板监听，请更新每日大脑应用', true);
+      return false;
+    }
+    try {
+      bridge.setClipboardWatch(!!on);
+    } catch (e) {
+      toast('设置剪贴板监听失败，请稍后再试', true);
+      return false;
+    }
+    state.clipboard.watch = !!on;
+    if (!on) {
+      state.clipboard.pending = null;
+      state.clipboard.explain = false;
+    }
+    return true;
+  }
+
+  function syncClipwatchToggleDom() {
+    var el = document.getElementById('clipwatch-toggle');
+    if (el) el.checked = !!state.clipboard.watch;
+  }
+
+  function clipboardOffer(url) {
+    var cp = state.clipboard;
+    if (!cp.watch) return;
+    var offer = Logic.clipboardPrompt
+      ? Logic.clipboardPrompt({ url: url, enabled: cp.watch, seen: cp.seen, ignored: cp.ignored, shortLimit: 42 })
+      : null;
+    if (!offer) return;
+    cp.seen = Logic.rememberClipboardHash ? Logic.rememberClipboardHash(cp.seen, offer.hash, CLIPBOARD_HASH_CAP) : cp.seen;
+    cp.pending = offer;
+    saveClipboardPrefs();
+    render();
+  }
+
+  function clipboardImportPending() {
+    var p = state.clipboard.pending;
+    if (!p || !p.url) return;
+    state.clipboard.pending = null;
+    openLinkImport(p.url);
+    fetchLinkPreview();
+  }
+
+  function clipboardIgnorePending() {
+    var p = state.clipboard.pending;
+    if (!p) return;
+    if (Logic.rememberClipboardHash) {
+      state.clipboard.ignored = Logic.rememberClipboardHash(state.clipboard.ignored, p.hash, CLIPBOARD_HASH_CAP);
+      state.clipboard.seen = Logic.rememberClipboardHash(state.clipboard.seen, p.hash, CLIPBOARD_HASH_CAP);
+    }
+    state.clipboard.pending = null;
+    saveClipboardPrefs();
+    render();
+    toast('已忽略这个链接，之后不再提示');
+  }
+
+  function openLinkImport(url) {
+    state.sheet = {
+      type: 'import', step: 'link', source: '', text: '', zip: '', items: [], result: null, loading: false, error: '', fileName: '',
+      link: Object.assign(newLinkState(), url ? { url: url } : {}), linkLoading: false, linkSaving: false,
+      detectedSource: '', label: '', stats: null
+    };
+    render();
+    loadLinkSettings();
+  }
+
+  function pasteClipboardToAdd() {
+    function fill(text) {
+      var fields = Logic.addFieldsFromClipboard ? Logic.addFieldsFromClipboard(text) : { text: String(text || '').trim(), url: '' };
+      if (!fields.text && !fields.url) {
+        toast('剪贴板是空的', true);
+        return;
+      }
+      var textEl = document.getElementById('add-text');
+      var urlEl = document.getElementById('add-url');
+      if (textEl && fields.text) textEl.value = fields.text;
+      if (urlEl && fields.url) urlEl.value = fields.url;
+      toast(fields.url && !fields.text ? '已粘贴链接' : '已粘贴剪贴板内容');
+    }
+    var bridge = window.DailyMindAndroid;
+    if (bridge && typeof bridge.getClipboardText === 'function') {
+      var raw = '';
+      try { raw = String(bridge.getClipboardText() || ''); } catch (e) { raw = ''; }
+      fill(raw);
+      return;
+    }
+    if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+      navigator.clipboard.readText().then(function (text) { fill(text || ''); }, function () {
+        toast('读不到剪贴板，请长按输入框手动粘贴', true);
+      });
+      return;
+    }
+    toast('当前安装的版本不支持读取剪贴板，请长按输入框手动粘贴', true);
   }
 
   async function saveSourceRow(id) {
@@ -2208,12 +2498,14 @@
     return [
       sheet.type || '',
       sheet.id || '',
+      sheet.source || '',
       sheet.view || '',
       sheet.step || '',
       sheet.view ? 'view' : '',
       sheet.loading ? 'loading' : '',
       sheet.draft ? (sheet.draft.id || sheet.draft.topic || '') : '',
       sheet.error || '',
+      sheet.markdown ? 'md' : '',
       state.thinkLoading ? 'think' : '',
       state.thinkMode || '',
       state.summarizeLoading ? 'sum' : '',
@@ -2311,12 +2603,31 @@
     else if (state.sources && state.sources.sources) rows = state.sources.sources.slice();
 
     var enabled = rows.filter(function (s) { return s.enabled !== false; });
+    var infoById = {};
+    ((state.sources && state.sources.sources) || []).forEach(function (s) {
+      if (s && s.id) infoById[s.id] = s;
+    });
+    var statusRows = enabled.map(function (s) {
+      var info = infoById[s.source || s.id] || null;
+      var unavailable = sourceIsUnavailable(s, info);
+      return {
+        source: s.source || s.id || '',
+        type: rowType(s, info),
+        ok: s.ok,
+        pending: s.pending,
+        unavailable: unavailable,
+        available: !unavailable
+      };
+    });
     var failedToday = enabled.filter(function (s) { return s.ok === false; });
     var pendingToday = enabled.filter(function (s) { return s.pending === true; });
     var doneToday = enabled.filter(function (s) { return s.ok === true; });
 
     var parts = ['今天已导入 ' + rollHtml(todayCount, 'today-count') + ' 条记录'];
-    if (enabled.length) {
+    if (Logic.collectionStatusText) {
+      var statusText = Logic.collectionStatusText({ standalone: isStandalone(), enabled: statusRows });
+      if (statusText) parts.push(statusText);
+    } else if (enabled.length) {
       if (failedToday.length) parts.push(failedToday.length + ' 个来源失败');
       else if (pendingToday.length) parts.push(pendingToday.length + ' 个来源还没读');
       else if (doneToday.length === enabled.length) parts.push('来源都齐了');
@@ -2324,9 +2635,9 @@
     var subtitle = parts.join(' · ');
 
     var html = '<div class="card" id="today-progress"><div class="card-head"><div><h3 class="card-title">今天进度</h3><p class="card-sub">' + subtitle + '</p></div>' +
-      '<button class="btn small" data-act="open-sources">管理来源</button></div>';
+      '<button class="btn small" data-act="open-sources">采集</button></div>';
     if (!rows.length) {
-      html += '<p class="muted small mb-0">还没有导入来源。点「管理来源」添加，再用下面的「导入聊天记录」导进来。</p>';
+      html += '<p class="muted small mb-0">还没有导入来源。点「采集」添加，再用下面的「导入聊天记录」导进来。</p>';
     } else {
       html += '<div class="source-list">' + rows.map(function (s) {
         var name = s.name || s.label || s.id || s.source || '';
@@ -2723,13 +3034,17 @@
     else if (s.type === 'sources') body = sourcesSheetHtml();
     else if (s.type === 'source-add') body = sourceAddSheetHtml();
     else if (s.type === 'import') body = importWizardHtml();
+    else if (s.type === 'tutorial') body = tutorialSheetHtml();
     else if (s.type === 'confirm') body = confirmSheetHtml();
     return '<div class="sheet-backdrop" data-act="sheet-backdrop"><div class="sheet" role="dialog" aria-modal="true"><div class="sheet-handle"></div>' + body + '</div></div>';
   }
 
   function addSheetHtml() {
     return sheetHeader('记一条') +
-      '<div class="field"><label>内容</label><textarea id="add-text" placeholder="想法、看到的一句话、想查的问题…"></textarea></div>' +
+      '<div class="field"><label>内容</label>' +
+      '<button type="button" class="btn small block" data-act="add-paste-clipboard" style="margin-bottom:6px">粘贴剪贴板</button>' +
+      '<textarea id="add-text" placeholder="想法、看到的一句话、想查的问题…"></textarea>' +
+      '<div class="hint">「粘贴剪贴板」会把剪贴板里的文字或链接填进来；读不到时也可以长按输入框手动粘贴。</div></div>' +
       '<div class="field"><label>标题（可选）</label><input id="add-title" type="text" placeholder="不填会自动取开头"></div>' +
       '<div class="field"><label>链接（可选）</label><input id="add-url" type="text" placeholder="https://…" inputmode="url">' +
       '<button type="button" class="btn small block mt-8" data-act="add-link-open">读取链接并用模型总结</button>' +
@@ -3739,7 +4054,8 @@
   function openImportWizard() {
     state.sheet = {
       type: 'import', step: 'source', source: '', text: '', zip: '', items: [], result: null, loading: false, error: '', fileName: '',
-      link: newLinkState(), linkLoading: false, linkSaving: false
+      link: newLinkState(), linkLoading: false, linkSaving: false,
+      detectedSource: '', label: '', stats: null
     };
     render();
   }
@@ -3764,6 +4080,13 @@
     return !!(state.sources && state.sources.standalone);
   }
 
+  function knownAppLinkNoticeHtml(url) {
+    var type = Logic.appConversationLink ? Logic.appConversationLink(url) : '';
+    if (!type) return '';
+    return '<div class="notice info app-link-notice"><div class="grow">如需自动采集该 App 完整对话，' +
+      '<button type="button" class="btn-link" data-act="open-collection-tutorial" data-type="' + esc(type) + '">查看自建采集教程 →</button></div></div>';
+  }
+
   function importWizardHtml() {
     var w = state.sheet;
     var stepIndex = { source: 0, guide: 1, input: 2, preview: 3, result: 4 };
@@ -3781,10 +4104,13 @@
     var html = sheetHeader(titles[w.step] || '导入聊天记录', headerExtra);
     if (w.step === 'link') {
       var link = ensureLinkState(w);
+      var ls = state.linkSettings || {};
+      var lsView = (ls.loaded && Logic.linkSettingsView) ? Logic.linkSettingsView(ls.data || {}) : null;
       html += '<p class="small muted">粘贴一个文章或网页链接（http / https），先读取标题和正文，确认后再保存；读取本身不会改动你的记录。</p>' +
         '<div class="field"><label>网页链接</label><input id="link-url" type="text" value="' + esc(link.url || '') + '" placeholder="https://example.com/article" inputmode="url" autocomplete="off"></div>' +
         (link.error ? '<div class="notice danger" role="alert"><div class="grow">' + esc(link.error) + '</div></div>' : '') +
         '<button type="button" class="btn primary block mt-8" data-act="link-fetch"' + (w.linkLoading ? ' disabled' : '') + '>' + (w.linkLoading ? '正在读取网页…' : '读取链接') + '</button>' +
+        (lsView ? '<div class="tiny muted mt-4">得到大脑官方接口：' + esc(lsView.stateText) + '</div>' : '') +
         '<p class="tiny muted mt-4">支持普通网页、DeepSeek 分享对话、抖音视频简介；需要登录或只能在 App 里看的页面可能读不到，读不到时可以把文字贴进「记一条」。</p>' +
         '<button type="button" class="btn ghost block mt-8" data-act="link-back">← 返回</button>';
       return html;
@@ -3818,6 +4144,7 @@
         (summaryError ? '<div class="notice warn mt-8"><div class="grow">总结没成功：' + esc(summaryError) + '。记录已保存，可以到收件箱里点「总结这条记录」再试。</div></div>' : '') +
         (doneItem.id ? '<button type="button" class="btn small mt-8" data-act="link-open-item" data-id="' + esc(doneItem.id) + '">查看这条记录</button>' : '') +
         '</div>' +
+        knownAppLinkNoticeHtml(linkDone.url || doneItem.url || '') +
         '<button type="button" class="btn primary block" data-act="link-again">再导入一个链接</button>' +
         '<button type="button" class="btn ghost block mt-8" data-act="close-sheet">完成</button>';
       return html;
@@ -3826,7 +4153,7 @@
       html += '<p class="small muted">选要导入哪个 App 的聊天记录。</p>' +
         '<div class="row" style="gap:8px"><button class="btn primary grow" data-act="import-source" data-source="deepseek">DeepSeek</button>' +
         '<button class="btn primary grow" data-act="import-source" data-source="grok">Grok</button></div>' +
-        '<p class="tiny muted mt-8">一次选一个。导出后在这里选文件，会自动区分新增和重复，重复的可以一键跳过。</p>' +
+        '<p class="tiny muted mt-8">一次选一个。导出后在这里选文件，解析时会自动识别是 DeepSeek 还是 Grok 导出，并自动区分新增和重复。</p>' +
         '<button type="button" class="btn block mt-8" data-act="import-link-start">链接 / 网页</button>' +
         '<p class="tiny muted mt-4">或者粘贴一篇网页 / 文章链接，用自己的模型读取正文并总结。</p>' +
         '<button class="btn ghost block mt-8" data-act="close-sheet">取消</button>';
@@ -3869,20 +4196,34 @@
       return html;
     }
     if (w.step === 'preview') {
-      var items = w.items || [];
-      var news = items.filter(function (it) { return it.status === 'new'; });
-      var dups = items.filter(function (it) { return it.status === 'dup'; });
-      var chosen = items.filter(function (it) { return it._selected; });
-      html += '<div class="notice ' + (news.length ? 'info' : 'warn') + '"><div class="grow">共解析 ' + items.length + ' 条 · 新增 ' + news.length + ' 条 · 重复 ' + dups.length + ' 条</div></div>';
-      if (dups.length) {
-        html += '<button class="btn small block mt-8" data-act="import-skip-dup">一键跳过重复（' + dups.length + ' 条）</button>';
+      var allItems = w.items || [];
+      var view = Logic.importPreviewView
+        ? Logic.importPreviewView({ items: allItems, stats: w.stats, limit: 50, source: w.source, detectedSource: w.detectedSource, label: w.label })
+        : {
+          total: allItems.length,
+          newCount: allItems.filter(function (it) { return it.status === 'new'; }).length,
+          dupCount: allItems.filter(function (it) { return it.status === 'dup'; }).length,
+          failedCount: 0,
+          shown: allItems.slice(0, 50),
+          shownCount: Math.min(50, allItems.length),
+          hiddenCount: Math.max(0, allItems.length - 50),
+          note: allItems.length > 50 ? '只显示前 50 条；确认导入仍会导入所有选中的新条目。' : ''
+        };
+      var chosen = allItems.filter(function (it) { return it && it._selected; });
+      var sourceText = w.label || sourceLabel(w.detectedSource || w.source || 'deepseek');
+      html += '<div class="notice ' + (view.newCount ? 'info' : 'warn') + '"><div class="grow">共解析 ' + view.total + ' 条 · 新增 ' + view.newCount + ' 条 · 重复 ' + view.dupCount + ' 条 · 失败 ' + view.failedCount + ' 条</div></div>';
+      html += '<div class="row wrap gap-6" style="margin-bottom:6px"><span class="badge accent">来源：' + esc(sourceText) + '</span>' +
+        (w.detectedSource ? '<span class="badge good">已自动识别</span>' : '') + '</div>';
+      if (view.dupCount) {
+        html += '<button class="btn small block mt-8" data-act="import-skip-dup">一键跳过重复（' + view.dupCount + ' 条）</button>';
       }
-      html += '<div class="source-list" style="margin-top:8px">' + items.map(function (it, i) {
-        var badge = it.status === 'dup' ? '<span class="badge warn">重复</span>' : '<span class="badge good">新增</span>';
+      html += '<div class="source-list" style="margin-top:8px">' + view.shown.map(function (it, i) {
+        var badge = it.status === 'dup' ? '<span class="badge warn">重复</span>' : (it.status === 'failed' || it.status === 'error' ? '<span class="badge danger">失败</span>' : '<span class="badge good">新增</span>');
         return '<div class="source-row"><div class="grow"><div class="source-name">' + esc(it.title || '未命名') + ' ' + badge + '</div>' +
           '<div class="muted tiny">' + esc(String(it.preview || '').slice(0, 80)) + '</div></div>' +
           '<input type="checkbox" data-act="import-toggle" data-idx="' + i + '" ' + (it._selected ? 'checked' : '') + '></div>';
       }).join('') + '</div>';
+      if (view.note) html += '<div class="notice info" style="margin-top:8px"><div class="grow">' + esc(view.note) + '</div></div>';
       if (w.error) html += '<div class="notice danger"><div class="grow">' + esc(w.error) + '</div></div>';
       html += '<button class="btn primary block mt-8" data-act="import-commit" ' + (w.loading || !chosen.length ? 'disabled' : '') + '>' +
         (w.loading ? '导入中…' : '确认导入 ' + chosen.length + ' 条') + '</button>' +
@@ -3890,8 +4231,9 @@
       return html;
     }
     var r = w.result || {};
+    var resultSource = r.label || sourceLabel(r.source || w.source || 'deepseek');
     html += '<div class="empty" style="padding:14px 4px 8px"><div class="empty-icon">✅</div><div class="empty-title">导入完成</div>' +
-      '<div class="empty-text">新增 ' + (r.added || 0) + ' 条，重复跳过 ' + (r.skipped || 0) + ' 条。</div></div>' +
+      '<div class="empty-text">来源：' + esc(resultSource) + ' · 新增 ' + (r.added || 0) + ' 条，重复跳过 ' + (r.skipped || 0) + ' 条。</div></div>' +
       '<button class="btn primary block" data-act="close-sheet">完成</button>';
     return html;
   }
@@ -3933,7 +4275,12 @@
     render();
     try {
       var res = await api('/import/preview', { method: 'POST', body: { source: w.source || 'deepseek', text: w.text || '', zip: w.zip || '' } });
-      w.items = (res.items || []).map(function (it) { it._selected = it.status === 'new'; return it; });
+      w.items = ((res && res.items) || []).map(function (it) { it._selected = it.status === 'new'; return it; });
+      var detected = String((res && (res.detectedSource || res.source)) || '').trim().toLowerCase();
+      if (detected === 'deepseek' || detected === 'grok') w.source = detected;
+      w.detectedSource = String((res && res.detectedSource) || '').trim().toLowerCase();
+      w.label = (res && res.label) || sourceLabel(w.source || 'deepseek');
+      w.stats = (res && res.stats && typeof res.stats === 'object') ? res.stats : null;
       w.step = 'preview';
     } catch (e) {
       w.error = humanError(e.message) || e.message;
@@ -3953,9 +4300,16 @@
     try {
       var res = await api('/import/commit', { method: 'POST', body: { items: chosen } });
       var skipped = (w.items || []).filter(function (it) { return !it._selected; }).length;
-      w.result = { added: res.added || 0, skipped: skipped };
+      w.result = {
+        added: (res && res.added) || 0,
+        skipped: skipped,
+        source: w.source || 'deepseek',
+        label: w.label || sourceLabel(w.source || 'deepseek'),
+        detectedSource: w.detectedSource || '',
+        stats: w.stats || null
+      };
       w.step = 'result';
-      toast('导入完成，新增 ' + (res.added || 0) + ' 条');
+      toast('导入完成，新增 ' + ((res && res.added) || 0) + ' 条');
     } catch (e) {
       w.error = humanError(e.message) || e.message;
     }
@@ -4054,28 +4408,29 @@
 
   function runImportAuto(sourceType) {
     var sid = sourceIdByType(sourceType);
-    if (!sid) { toast('还没有配置 ' + sourceLabel(sourceType) + ' 来源，去「管理来源」添加', true); return; }
+    if (!sid) { toast('还没有配置 ' + sourceLabel(sourceType) + ' 来源，去「采集」添加', true); return; }
     closeSheet();
     collectSource(sid);
   }
 
   function sourcesSheetHtml() {
     var s = state.sources;
-    if (!s) return sheetHeader('导入来源') + '<div class="empty"><span class="loading"></span> <span class="muted small">正在读取导入来源…</span></div>';
     var standalone = isStandalone();
     var subtitle = standalone
-      ? '独立版不包含自动采集，用「文件导入 / 系统分享 / 手动记录」即可。'
+      ? '内置采集开箱即用；自建采集需要在本机自己准备环境，配好后同样能用。'
       : '和 DSH Go 插件共用同一份配置，两边改的是同一份。';
-    var html = sheetHeader('导入来源', '<div class="muted tiny" style="margin-bottom:8px">' + subtitle + '</div>');
-    var sources = s.sources || [];
-    if (!sources.length) {
-      html += standalone
-        ? '<div class="empty"><div class="empty-title">不需要配置来源</div><div class="empty-text">从其它 App 分享内容进来，点右上角「＋」手动记一条，或用「导入聊天记录」导入导出的文件。</div></div>'
-        : '<div class="empty"><div class="empty-title">还没有导入来源</div><div class="empty-text">点下面的按钮添加一个。</div></div>';
+    var html = sheetHeader('采集', '<div class="muted tiny" style="margin-bottom:8px">' + subtitle + '</div>');
+    html += clipboardBannerHtml();
+    if (!s) {
+      html += '<div class="empty"><span class="loading"></span> <span class="muted small">正在读取采集方式…</span></div>';
+      html += '<button class="btn ghost block mt-8" data-act="close-sheet">完成</button>';
+      return html;
     }
-    sources.forEach(function (src) {
-      html += sourceRowHtml(src);
-    });
+    var sources = s.sources || [];
+    html += '<div class="section-label" style="margin-top:6px"><h3>内置采集</h3><span class="tiny muted">默认可用，零配置</span></div>';
+    html += builtinCollectionHtml();
+    html += '<div class="section-label"><h3>自建采集</h3><span class="tiny muted">App 不内置，看教程自己配</span></div>';
+    html += selfBuiltCollectionHtml();
     html += '<details class="adv" data-keep="sources-summary"><summary>每日总结时间（' + esc(s.summaryTime || '12:00') + '）</summary>' +
       '<div class="row" style="gap:8px"><input id="summ-time" type="time" value="' + esc(s.summaryTime || '12:00') + '"><button class="btn small" data-act="summ-time-save">保存</button></div></details>';
     if (!standalone) {
@@ -4087,19 +4442,166 @@
     return html;
   }
 
-  function sourceRowHtml(src) {
+  function clipboardBannerHtml() {
+    var p = state.clipboard.pending;
+    if (!p) return '';
+    return '<div class="notice info clipboard-banner"><div class="grow">检测到剪贴板链接：<span class="break">' + esc(p.short || p.url || '') + '</span></div>' +
+      '<button type="button" class="btn small primary" data-act="clipboard-import">导入</button>' +
+      '<button type="button" class="btn small" data-act="clipboard-ignore">忽略</button></div>';
+  }
+
+  function linkSettingsCardHtml() {
+    var ls = state.linkSettings || {};
+    var view = Logic.linkSettingsView ? Logic.linkSettingsView(ls.data || {}) : { dedaoOfficial: false, getnotePath: '', getnoteAvailable: false, stateText: '' };
+    var html = '<details class="adv" data-keep="link-dedao"><summary>得到大脑官方接口（' + esc(view.stateText || '未开启') + '）</summary>';
+    if (ls.loading && !ls.loaded) {
+      html += '<div class="tiny muted" style="margin-top:8px"><span class="loading"></span> 正在读取设置…</div>';
+    } else {
+      if (ls.error) html += '<div class="notice warn" style="margin-top:8px"><div class="grow">读取设置失败：' + esc(ls.error) + '</div></div>';
+      html += '<div class="switch-row"><span class="small">启用得到大脑官方接口</span><input id="link-dedao-official" type="checkbox" ' + (view.dedaoOfficial ? 'checked' : '') + '></div>' +
+        '<div class="field"><label>getnote 路径（可选）</label><input id="link-dedao-path" type="text" value="' + esc(view.getnotePath) + '" placeholder="例如 /system/bin/getnote 或命令名" autocomplete="off"></div>' +
+        '<div class="tiny muted">默认关闭。开启后，导入得到大脑链接时优先用官方接口；关闭时照常使用通用网页读取。</div>' +
+        '<div class="tiny muted mt-4">' + (view.getnoteAvailable ? '本机检测到 getnote 可用。' : '本机还没检测到 getnote；保存后由后台检查。') + '</div>' +
+        '<button type="button" class="btn small primary mt-8" data-act="link-settings-save" ' + (ls.saving ? 'disabled' : '') + '>' + (ls.saving ? '保存中…' : '保存') + '</button>';
+    }
+    html += '</details>';
+    return html;
+  }
+
+  function builtinCollectionHtml() {
+    var cards = Logic.builtinCollectionCards ? Logic.builtinCollectionCards() : [];
+    var html = '';
+    for (var i = 0; i < cards.length; i++) {
+      var c = cards[i] || {};
+      var cardStatus = c.id === 'clipboard' ? (state.clipboard.watch ? '已开启' : '默认关闭，可开') : (c.status || '可用');
+      var cardStatusClass = c.id === 'clipboard' ? (state.clipboard.watch ? 'good' : 'warn') : 'good';
+      html += '<div class="source-edit-card collection-card" data-card="' + esc(c.id || '') + '">';
+      html += '<div class="row between top"><div class="grow"><div class="source-name">' + esc(c.title || '') + '</div>' +
+        '<div class="tiny muted">来源：' + esc(c.sourceLabel || '') + '</div></div>' +
+        '<span class="badge ' + cardStatusClass + '">' + esc(cardStatus) + '</span></div>';
+      if (c.desc) html += '<div class="small muted mt-4">' + esc(c.desc) + '</div>';
+      if (c.id === 'import-file') {
+        html += '<button type="button" class="btn small primary mt-8" data-act="import-open">导入聊天记录</button>';
+      } else if (c.id === 'link') {
+        html += '<button type="button" class="btn small primary mt-8" data-act="collection-open-link">粘贴链接</button>';
+        html += linkSettingsCardHtml();
+      } else if (c.id === 'share') {
+        html += '<div class="tiny muted mt-4">在其它 App 里选择「分享」→「每日大脑」即可，内容会自动进入收件箱。</div>';
+      } else if (c.id === 'manual') {
+        html += '<button type="button" class="btn small primary mt-8" data-act="open-add">记一条</button>';
+      } else if (c.id === 'clipboard') {
+        html += '<div class="switch-row"><span class="small">开启剪贴板监听</span><input id="clipwatch-toggle" type="checkbox" ' + (state.clipboard.watch ? 'checked' : '') + '></div>';
+        html += '<div class="tiny muted">默认关闭；开启后从其它 App 复制链接回到每日大脑时会询问是否导入。</div>';
+        if (state.clipboard.explain) {
+          html += '<div class="notice info" style="margin-top:8px"><div class="grow">仅在打开今日大脑时检查剪贴板，不后台常驻；只识别 http/https 链接。</div>' +
+            '<button type="button" class="btn-link" data-act="clipwatch-explain-ok">知道了</button></div>';
+        }
+      }
+      html += '</div>';
+    }
+    return html;
+  }
+
+  function selfBuiltCollectionHtml() {
+    var sources = (state.sources && state.sources.sources) || [];
+    var catalog = (state.sources && state.sources.catalog) || [];
+    var types = SELF_BUILT_TYPES.slice();
+    var html = '';
+    for (var i = 0; i < types.length; i++) {
+      var type = types[i];
+      var meta = null;
+      for (var j = 0; j < catalog.length; j++) {
+        if (catalog[j] && catalog[j].type === type) { meta = catalog[j]; break; }
+      }
+      var rows = sources.filter(function (s) {
+        if (!s) return false;
+        var st = Logic.selfBuiltSourceTypeOf ? Logic.selfBuiltSourceTypeOf(s) : (s.type || s.id || '');
+        return st === type;
+      });
+      html += selfBuiltCardHtml(type, meta, rows);
+    }
+    var others = sources.filter(function (s) {
+      if (!s) return false;
+      var st = Logic.selfBuiltSourceTypeOf ? Logic.selfBuiltSourceTypeOf(s) : (s.type || s.id || '');
+      return types.indexOf(st) === -1;
+    });
+    if (others.length) {
+      html += '<div class="section-label"><h3 style="font-size:13px">其它来源</h3></div>';
+      others.forEach(function (src) { html += sourceRowHtml(src, { available: true }); });
+    }
+    return html;
+  }
+
+  function selfBuiltCardHtml(type, meta, rows) {
+    var fallback = selfBuiltMeta(type);
+    meta = meta || {};
+    var title = fallback.title || meta.title;
+    var desc = meta.description || fallback.desc || '';
+    var needsVpn = !!meta.needsVpn || !!fallback.needsVpn;
+    var standalone = isStandalone();
+    var check = state.collectionCheck[type] || null;
+    var available = meta ? (meta.available !== false) : !standalone;
+    if (!meta || !meta.type) available = !standalone;
+    if (check && check.available === true) available = true;
+    var standaloneInfo = (meta && meta.standalone && typeof meta.standalone === 'object') ? meta.standalone : {};
+    var requires = Array.isArray(standaloneInfo.requires) ? standaloneInfo.requires : (Array.isArray(meta.requires) ? meta.requires : []);
+    var html = '<div class="source-edit-card selfbuilt-card" data-selfbuilt="' + esc(type) + '">';
+    html += '<div class="row between top"><div class="grow"><div class="source-name">' + esc(title) + '</div>' +
+      '<div class="tiny muted">来源：' + esc(sourceLabel(type)) + '</div></div>' +
+      '<div class="row wrap gap-6">' +
+      (needsVpn ? '<span class="badge warn">需 VPN</span>' : '') +
+      (available ? '<span class="badge good">已就绪</span>' : '<span class="badge warn">需自建</span>') +
+      '</div></div>';
+    if (desc) html += '<div class="small muted mt-4">' + esc(desc) + '</div>';
+    if (requires.length) {
+      var reqText = requires.map(function (r) {
+        if (r == null) return '';
+        if (typeof r === 'object') return String(r.label || r.text || r.key || '').trim();
+        return String(Logic.requirementLabel ? Logic.requirementLabel(r) : r).trim();
+      }).filter(Boolean).join('、');
+      if (reqText) html += '<div class="tiny muted mt-4">需要：' + esc(reqText) + '</div>';
+    }
+    html += '<div class="row wrap gap-6" style="margin-top:8px">' +
+      '<button type="button" class="btn small" data-act="tutorial-open" data-type="' + esc(type) + '">看教程</button>' +
+      '<button type="button" class="btn small" data-act="source-check" data-type="' + esc(type) + '"' + (check && check.loading ? ' disabled' : '') + '>' + (check && check.loading ? '检测中…' : '检测环境') + '</button>' +
+      (available && !rows.length ? '<button type="button" class="btn small primary" data-act="source-type" data-type="' + esc(type) + '">添加来源</button>' : '') +
+      '</div>';
+    if (check && check.loading) {
+      html += '<div class="tiny muted mt-8"><span class="loading"></span> 正在检测环境…</div>';
+    } else if (check) {
+      var view = Logic.sourceCheckText ? Logic.sourceCheckText(check) : { ok: !!check.ok, text: check.message || (check.ok ? '已就绪' : '还没就绪') };
+      html += '<div class="notice ' + (view.ok ? 'good' : 'warn') + '" style="margin-top:8px"><div class="grow">' + esc(view.text) + '</div></div>';
+    }
+    rows.forEach(function (src) {
+      if (available) html += sourceRowHtml(src, { available: true });
+      else html += sourceCompactRowHtml(src);
+    });
+    html += '</div>';
+    return html;
+  }
+
+  function sourceCompactRowHtml(src) {
+    var name = src.name || src.id || '';
+    var last = '';
+    if (src.lastOk === true) last = '上次导入 ' + (src.lastFetched || 0) + ' 条 · 新增 ' + (src.lastAdded || 0) + (src.lastAt ? ' · ' + fmtDateTime(src.lastAt) : '');
+    else if (src.lastOk === false) last = '上次导入失败：' + (humanError(src.lastError) || '失败');
+    else last = '还没有导入过';
+    return '<div class="src-form source-compact">' +
+      '<div class="row between top"><div class="grow"><div class="source-name">' + esc(name) + '</div>' +
+      '<div class="tiny muted">' + esc(last) + (src.enabled === false ? ' · 已停用' : '') + '</div></div>' +
+      '<button type="button" class="btn tiny ghost danger-text" data-act="source-delete" data-id="' + esc(src.id) + '">删除</button></div>' +
+      '<div class="tiny muted">配置会保留，不会丢失；自建环境就绪后，这里会重新出现「立即导入」和调度设置。</div></div>';
+  }
+
+  function sourceRowHtml(src, opts) {
+    opts = opts || {};
+    if (opts.available !== true && src.available === false) return sourceCompactRowHtml(src);
     var meta = src.meta || {};
-    var unavailable = src.available === false;
-    var actionBtn = unavailable
-      ? '<span class="badge warn">不可用</span>'
-      : '<button class="btn tiny" data-act="collect-one" data-id="' + esc(src.id) + '" ' + (state.collecting ? 'disabled' : '') + '>立即导入</button>';
+    var actionBtn = '<button class="btn tiny" data-act="collect-one" data-id="' + esc(src.id) + '" ' + (state.collecting ? 'disabled' : '') + '>立即导入</button>';
     var html = '<div class="source-edit-card"><div class="row between top"><div class="grow"><div class="source-name">' + esc(src.name || src.id) + '</div>' +
       '<div class="tiny muted">' + esc(meta.title || src.type) + '</div></div>' +
       '<div class="row" style="gap:6px">' + actionBtn +
       '<button class="btn tiny ghost danger-text" data-act="source-delete" data-id="' + esc(src.id) + '">删除</button></div></div>';
-    if (unavailable) {
-      html += '<div class="tiny muted">' + esc(src.unavailableReason || meta.unavailableReason || '这个来源在独立版不可用') + '</div>';
-    }
     var last = '';
     if (src.lastOk === true) last = '上次导入 ' + (src.lastFetched || 0) + ' 条 · 新增 ' + (src.lastAdded || 0) + (src.lastAt ? ' · ' + fmtDateTime(src.lastAt) : '');
     else if (src.lastOk === false) last = '上次导入失败：' + esc(humanError(src.lastError) || '失败');
@@ -4164,6 +4666,39 @@
     });
     html += '<button class="btn primary block" data-act="source-add-save" data-type="' + esc(meta.type) + '">添加</button>';
     html += '<button class="btn ghost block mt-8" data-act="source-add-back">返回选择</button>';
+    return html;
+  }
+
+  function tutorialSheetHtml() {
+    var s = state.sheet;
+    var type = s.source || '';
+    var meta = tutorialMetaFor(type);
+    var check = state.collectionCheck[type] || null;
+    var headerExtra = '<div class="row wrap gap-6" style="margin-bottom:8px"><span class="badge warn">需自建</span>' +
+      (meta.needsVpn ? '<span class="badge warn">需 VPN</span>' : '') +
+      '<span class="badge">' + esc(meta.title) + '</span></div>';
+    var html = sheetHeader(s.title || (meta.title + ' 自建采集教程'), headerExtra);
+    if (s.loading) {
+      html += '<div class="empty"><span class="loading"></span> <span class="muted small">正在读取教程…</span></div>';
+    } else if (s.error) {
+      html += '<div class="notice warn"><div class="grow">' + esc(s.error) + '</div></div>';
+    } else if (!s.markdown) {
+      html += '<div class="empty"><div class="empty-title">教程还没准备好</div><div class="empty-text">可以先点下面的「检测环境」看看缺什么。</div></div>';
+    } else {
+      html += '<div class="tutorial-md">' + (Logic.tutorialHtml ? Logic.tutorialHtml(s.markdown) : esc(s.markdown)) + '</div>';
+    }
+    html += '<div class="card" style="margin-top:12px"><div class="row between top"><div class="grow"><div class="source-name">检测环境</div>' +
+      '<div class="tiny muted">检查这台手机是否已经满足这个自建来源的条件。</div></div>' +
+      '<button type="button" class="btn small primary" data-act="source-check" data-type="' + esc(type) + '"' + (check && check.loading ? ' disabled' : '') + '>' + (check && check.loading ? '检测中…' : '检测环境') + '</button></div>';
+    if (check && check.loading) {
+      html += '<div class="tiny muted mt-8"><span class="loading"></span> 正在检测环境…</div>';
+    } else if (check) {
+      var view = Logic.sourceCheckText ? Logic.sourceCheckText(check) : { ok: !!check.ok, text: check.message || (check.ok ? '已就绪' : '还没就绪') };
+      html += '<div class="notice ' + (view.ok ? 'good' : 'warn') + '" style="margin-top:8px"><div class="grow">' + esc(view.text) + '</div></div>';
+    }
+    html += '</div>';
+    html += '<button type="button" class="btn primary block mt-8" data-act="tutorial-back">← 返回采集</button>';
+    html += '<button type="button" class="btn ghost block mt-8" data-act="close-sheet">关闭</button>';
     return html;
   }
 
@@ -4360,16 +4895,13 @@
     }
     if (act === 'report-chip') { fetchReport(state.reportType, el.dataset.date); return; }
     if (act === 'report-gen' || act === 'gen-report-inline') { generateReport(); return; }
+    if (act === 'add-paste-clipboard') { pasteClipboardToAdd(); return; }
     if (act === 'add-link-open') {
       var addUrlEl = document.getElementById('add-url');
       var addRaw = addUrlEl ? addUrlEl.value : '';
       var addUrl = Logic.normalizeLinkUrl ? Logic.normalizeLinkUrl(addRaw) : String(addRaw || '').trim();
       if (!addUrl) { toast('先在链接框里粘贴一个网页地址', true); return; }
-      state.sheet = {
-        type: 'import', step: 'link', source: '', text: '', zip: '', items: [], result: null, loading: false, error: '', fileName: '',
-        link: Object.assign(newLinkState(), { url: addUrl }), linkLoading: false, linkSaving: false
-      };
-      render();
+      openLinkImport(addUrl);
       fetchLinkPreview();
       return;
     }
@@ -4421,6 +4953,7 @@
         state.sheet.error = '';
         state.sheet.step = 'link';
         render();
+        loadLinkSettings();
       }
       return;
     }
@@ -4459,7 +4992,16 @@
       }
       return;
     }
-    if (act === 'open-sources') { openSheet({ type: 'sources' }); loadSources(); return; }
+    if (act === 'collection-open-link') { openLinkImport(''); return; }
+    if (act === 'link-settings-save') { saveLinkSettings(); return; }
+    if (act === 'clipboard-import') { clipboardImportPending(); return; }
+    if (act === 'clipboard-ignore') { clipboardIgnorePending(); return; }
+    if (act === 'clipwatch-explain-ok') { state.clipboard.explain = false; render(); return; }
+    if (act === 'tutorial-open') { openTutorial(el.dataset.type || ''); return; }
+    if (act === 'tutorial-back') { openCollectionPanel(); return; }
+    if (act === 'source-check') { checkSourceEnvironment(el.dataset.type || ''); return; }
+    if (act === 'open-collection-tutorial') { openTutorial(el.dataset.type || ''); return; }
+    if (act === 'open-sources') { openCollectionPanel(); return; }
     if (act === 'source-save') { saveSourceRow(el.dataset.id); return; }
     if (act === 'source-delete') { deleteSourceAsk(el.dataset.id); return; }
     if (act === 'source-add-open') { state.sheet = { type: 'source-add' }; render(); return; }
@@ -4771,6 +5313,28 @@
       var modelNameEl = document.getElementById('set-name');
       if (modelNameEl) modelNameEl.value = e.target.value;
       if (state.modelForm) state.modelForm.name = e.target.value;
+    } else if (id === 'clipwatch-toggle') {
+      var wantWatch = !!e.target.checked;
+      if (wantWatch) {
+        if (!state.clipboard.watch) {
+          if (!setClipboardWatch(true)) {
+            render();
+            syncClipwatchToggleDom();
+            return;
+          }
+          var explained = false;
+          try { explained = localStorage.getItem(CLIPWATCH_EXPLAIN_KEY) === '1'; } catch (err) { explained = false; }
+          if (!explained) {
+            state.clipboard.explain = true;
+            try { localStorage.setItem(CLIPWATCH_EXPLAIN_KEY, '1'); } catch (err) { /* ignore */ }
+          }
+          toast('剪贴板监听已开启');
+        }
+      } else if (state.clipboard.watch) {
+        if (setClipboardWatch(false)) toast('剪贴板监听已关闭');
+      }
+      render();
+      syncClipwatchToggleDom();
     }
   });
 
@@ -4812,6 +5376,9 @@
 
   window.__dshSharePing = function () { consumeNativeShares(); };
 
+  // 原生侧在 App 回到前台、且剪贴板监听已开启时回调：只接受 http/https 链接；纯文本不会触发。
+  window.__dmClipboard = function (url) { clipboardOffer(url); };
+
   window.__dmSaveFileResult = function (ok, message) {
     var s = state.sheet;
     if (!s || s.type !== 'data' || s.view !== 'export') {
@@ -4851,6 +5418,7 @@
 
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) return;
+    syncClipboardWatchFromNative();
     consumeNativeShares();
     refreshCurrent();
   });
@@ -4868,12 +5436,14 @@
     state.online = (typeof navigator === 'undefined' || navigator.onLine !== false);
     applyTheme();
     loadAppPrefs();
+    loadClipboardPrefs();
     initAiFabDrag();
     render();
     onViewRendered();
     loadToday();
     loadModel();
     loadPreferences();
+    loadLinkSettings();
     consumeNativeShares();
   }
 

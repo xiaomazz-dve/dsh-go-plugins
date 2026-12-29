@@ -108,6 +108,10 @@ DEFAULT_CONFIG = {
     "maxItemsPerSummary": 80,
     "maxCharsPerItem": 1500,
     "maxCharsPerConversation": 6000,
+    "linkImport": {
+        "dedaoOfficial": False,
+        "getnotePath": "",
+    },
     # 阶段 5：个人化与隐私控制（不含任何密钥）
     "personalization": {
         "aiName": "AI 助手",
@@ -608,17 +612,85 @@ def parse_import_zip(zip_b64: str, source: str) -> list[dict]:
     return items
 
 
+_IMPORT_BRAND_PATTERNS = {
+    "deepseek": re.compile(r"(?i)\bdeepseek\b"),
+    "grok": re.compile(r"(?i)\b(?:grok|x\.ai|xai)\b"),
+}
+
+
+def _zip_detection_text(zip_b64: str) -> str:
+    """只读小体积的 zip 条目名和文本内容，用来判断导出文件的来源品牌。"""
+    import base64
+    import io
+    import zipfile
+
+    try:
+        raw = base64.b64decode(zip_b64 or "", validate=False)
+    except Exception:  # noqa: BLE001
+        return ""
+    chunks: list[str] = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            for index, name in enumerate(zf.namelist()):
+                if index > 200:
+                    break
+                chunks.append(str(name))
+                if str(name).endswith((".json", ".txt", ".md")):
+                    try:
+                        with zf.open(name) as fh:
+                            data = fh.read(20000)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    chunks.append(data.decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001
+        return ""
+    return "\n".join(chunks)
+
+
+def detect_import_source(text: str, zip_b64: str = "") -> str:
+    """根据导出文件内容里的品牌线索自动判断来源：deepseek / grok / 无法判断为空。
+
+    只认明确的品牌标记（deepseek、grok、x.ai、xai）；同时出现两边的标记视为
+    不确定，返回空字符串，由用户选择的来源生效。
+    """
+    try:
+        combined = str(text or "")
+        if zip_b64:
+            zip_text = _zip_detection_text(zip_b64)
+            if zip_text:
+                combined += "\n" + zip_text
+        brands = set()
+        for name, pattern in _IMPORT_BRAND_PATTERNS.items():
+            if pattern.search(combined):
+                brands.add(name)
+        if brands == {"deepseek"}:
+            return "deepseek"
+        if brands == {"grok"}:
+            return "grok"
+        return ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def import_preview(text: str, source: str, cfg: dict, zip_b64: str = "") -> dict:
-    source = str(source or "manual").strip().lower()
+    requested = str(source or "manual").strip().lower()
+    detected = detect_import_source(text, zip_b64)
+    source = detected or requested
     parsed = parse_import_zip(zip_b64, source) if zip_b64 else parse_import_text(text, source)
     existing = {it["id"]: it for it in load_inbox()}
     label = source_name(source)
     items = []
+    new_count = 0
+    dup_count = 0
     for p in parsed:
         body = p["text"]
         title = p["title"] or (body[:40] + ("…" if len(body) > 40 else ""))
         uid = make_id(source, "", body or title)
         status = "dup" if uid in existing else "new"
+        if status == "dup":
+            dup_count += 1
+        else:
+            new_count += 1
         items.append(
             {
                 "id": uid,
@@ -631,7 +703,20 @@ def import_preview(text: str, source: str, cfg: dict, zip_b64: str = "") -> dict
                 "preview": body[:200],
             }
         )
-    return {"ok": True, "source": source, "label": label, "items": items}
+    return {
+        "ok": True,
+        "source": source,
+        "label": label,
+        "items": items,
+        "requestedSource": requested,
+        "detectedSource": detected,
+        "stats": {
+            "new": new_count,
+            "dup": dup_count,
+            "failed": 0,
+            "total": new_count + dup_count,
+        },
+    }
 
 
 def import_commit(items: list[dict], cfg: dict) -> dict:
@@ -707,6 +792,65 @@ def write_config_file(raw: dict) -> None:
     tmp.replace(CONFIG_PATH)
 
 
+def link_import_config(raw: dict | None = None) -> dict:
+    """归一化 linkImport 设置（缺省/脏数据都给出安全默认值）。"""
+    raw = raw if isinstance(raw, dict) else {}
+    section = raw.get("linkImport")
+    section = section if isinstance(section, dict) else {}
+    official = section.get("dedaoOfficial", False)
+    if isinstance(official, str):
+        official = official.strip().lower() in {"1", "true", "yes", "on"}
+    else:
+        official = bool(official)
+    path = section.get("getnotePath", "")
+    path = path.strip() if isinstance(path, str) else ""
+    return {"dedaoOfficial": official, "getnotePath": path}
+
+
+def link_settings_payload() -> dict:
+    """前端「链接导入设置」当前值（GET /link/settings）。"""
+    cfg = load_config()
+    settings = link_import_config(cfg)
+    health = _adapter_health("dedao", cfg, force=False)
+    return {
+        "ok": True,
+        "dedaoOfficial": bool(settings["dedaoOfficial"]),
+        "getnotePath": settings["getnotePath"],
+        "getnoteAvailable": bool(health.get("ok")),
+    }
+
+
+def save_link_settings(payload: dict) -> dict:
+    """保存「链接导入设置」；保留无关配置，写法与其他配置保存一致（带 .bak）。"""
+    if not isinstance(payload, dict):
+        raise ValueError("保存内容格式不正确")
+    raw = read_raw_config()
+    section = raw.get("linkImport")
+    section = dict(section) if isinstance(section, dict) else {}
+    if "dedaoOfficial" in payload:
+        value = payload.get("dedaoOfficial")
+        if isinstance(value, str):
+            value = value.strip().lower() in {"1", "true", "yes", "on"}
+        section["dedaoOfficial"] = bool(value)
+    if "getnotePath" in payload:
+        value = payload.get("getnotePath")
+        if value is None:
+            value = ""
+        if not isinstance(value, str):
+            raise ValueError("getnote 路径需要是文字")
+        path = value.strip()
+        if len(path) > 500:
+            raise ValueError("getnote 路径太长了")
+        if any(ord(ch) < 32 or ch == "\x7f" for ch in path):
+            raise ValueError("getnote 路径里不能有控制字符")
+        section["getnotePath"] = path
+    section.setdefault("dedaoOfficial", False)
+    section.setdefault("getnotePath", "")
+    raw["linkImport"] = section
+    write_config_file(raw)
+    return link_settings_payload()
+
+
 def validate_hhmm(text) -> tuple[int, int]:
     match = re.match(r"^(\d{1,2}):(\d{2})$", str(text or "").strip())
     if not match:
@@ -776,21 +920,136 @@ def coerce_field_value(field: dict, value) -> object:
     return text
 
 
-_ADAPTER_UNAVAILABLE_REASON = {
-    "dsh": "需要读取 DSH Go 的本地会话文件，独立版不包含这项能力",
-    "dedao": "需要得到大脑官方命令行工具（getnote），独立版不包含",
-    "deepseek": "需要隐藏虚拟屏 + 无障碍读屏，独立版暂不包含，可用文件导入代替",
-    "grok": "需要隐藏虚拟屏 + 无障碍读屏，独立版暂不包含，可用文件导入代替",
-}
+# 独立版里需要自建环境的四个适配器；其余适配器保持插件模式可用。
+_SELF_MADE_ADAPTERS = ("dsh", "dedao", "deepseek", "grok")
+_SOURCE_CHECK_TYPES = _SELF_MADE_ADAPTERS
+_ADAPTER_HEALTH_TTL = 25.0
+_ADAPTER_HEALTH_CACHE: dict[tuple, tuple[float, dict]] = {}
+_ADAPTER_HEALTH_LOCK = threading.Lock()
 
 
-def _adapter_available(name: str) -> tuple[bool, str]:
-    if STANDALONE and name in _ADAPTER_UNAVAILABLE_REASON:
-        return False, _ADAPTER_UNAVAILABLE_REASON[name]
-    return True, ""
+def _adapter_health_key(name: str, cfg: dict | None) -> tuple:
+    link = (cfg or {}).get("linkImport") if isinstance(cfg, dict) else {}
+    link = link if isinstance(link, dict) else {}
+    getnote_path = link.get("getnotePath")
+    getnote_path = getnote_path.strip() if isinstance(getnote_path, str) else ""
+    return (name, getnote_path)
 
 
-def adapter_catalog() -> list[dict]:
+def _run_adapter_health(name: str, cfg: dict | None) -> dict:
+    try:
+        module = load_adapter(name)
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "missing": ["未知来源"],
+            "version_ok": True,
+            "message": f"没有找到这个来源适配器：{type(exc).__name__}: {exc}",
+        }
+    fn = getattr(module, "check_environment", None)
+    if not callable(fn):
+        return {
+            "ok": False,
+            "missing": ["未知来源"],
+            "version_ok": True,
+            "message": "这个来源不支持环境检查",
+        }
+    try:
+        result = fn({}, cfg if isinstance(cfg, dict) else {})
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "missing": [],
+            "version_ok": True,
+            "message": f"环境检查失败：{type(exc).__name__}: {exc}",
+        }
+    if not isinstance(result, dict):
+        return {
+            "ok": False,
+            "missing": [],
+            "version_ok": True,
+            "message": "环境检查没有返回有效结果",
+        }
+    missing = [
+        str(item) for item in (result.get("missing") or []) if str(item or "").strip()
+    ]
+    return {
+        "ok": bool(result.get("ok")),
+        "missing": missing,
+        "version_ok": bool(result.get("version_ok", True)),
+        "message": str(result.get("message") or ""),
+    }
+
+
+def _adapter_health(name: str, cfg: dict | None = None, force: bool = False) -> dict:
+    """检查适配器运行环境；非强制时缓存约 25 秒，避免 /sources 反复跑子进程。"""
+    key = _adapter_health_key(name, cfg)
+    if not force:
+        now = time.monotonic()
+        with _ADAPTER_HEALTH_LOCK:
+            cached = _ADAPTER_HEALTH_CACHE.get(key)
+            if cached and now - cached[0] < _ADAPTER_HEALTH_TTL:
+                return dict(cached[1])
+    result = _run_adapter_health(name, cfg)
+    with _ADAPTER_HEALTH_LOCK:
+        _ADAPTER_HEALTH_CACHE[key] = (time.monotonic(), result)
+        if len(_ADAPTER_HEALTH_CACHE) > 32:
+            for old_key in list(_ADAPTER_HEALTH_CACHE)[:8]:
+                _ADAPTER_HEALTH_CACHE.pop(old_key, None)
+    return dict(result)
+
+
+def _adapter_available(name: str, cfg: dict | None = None) -> tuple[bool, str]:
+    if not STANDALONE or name not in _SELF_MADE_ADAPTERS:
+        return True, ""
+    health = _adapter_health(name, cfg if isinstance(cfg, dict) else load_config())
+    if health.get("ok"):
+        return True, ""
+    detail = str(health.get("message") or "").strip()
+    if not detail:
+        detail = "、".join(str(x) for x in (health.get("missing") or []) if str(x or "").strip())
+    if not detail:
+        detail = "缺少所需运行环境"
+    return False, "需自建：" + detail
+
+
+def check_source_environment(payload: dict, cfg: dict | None = None) -> dict:
+    """POST /source/check：强制重新检查某个来源的独立版环境。"""
+    source_type = ""
+    if isinstance(payload, dict):
+        source_type = str(payload.get("type") or "").strip().lower()
+    if source_type not in _SOURCE_CHECK_TYPES:
+        return {
+            "ok": False,
+            "type": source_type,
+            "available": False,
+            "missing": ["未知来源"],
+            "versionOk": True,
+            "message": "这个来源不支持环境检查，只支持 DSH Go、得到大脑、DeepSeek、Grok",
+        }
+    cfg = cfg if isinstance(cfg, dict) else load_config()
+    health = _adapter_health(source_type, cfg, force=True)
+    missing = [str(x) for x in (health.get("missing") or [])]
+    message = str(health.get("message") or "")
+    if not message and missing:
+        message = "缺少：" + "、".join(missing)
+    available = bool(health.get("ok"))
+    return {
+        "ok": available,
+        "type": source_type,
+        "available": available,
+        "missing": missing,
+        "versionOk": bool(health.get("version_ok")),
+        "message": message,
+    }
+
+
+def adapter_catalog(cfg: dict | None = None) -> list[dict]:
+    if not isinstance(cfg, dict):
+        try:
+            cfg = load_config()
+        except Exception:  # noqa: BLE001
+            cfg = {}
     root = Path(__file__).resolve().parent / "adapters"
     catalog = []
     preference = ["dsh", "dedao", "deepseek", "grok"]
@@ -811,7 +1070,17 @@ def adapter_catalog() -> list[dict]:
             if isinstance(field, dict) and field.get("key"):
                 fields.append(dict(field))
         title = str(meta.get("title") or getattr(module, "NAME", name) or name)
-        available, unavailable_reason = _adapter_available(name)
+        available, unavailable_reason = _adapter_available(name, cfg)
+        raw_standalone = meta.get("standalone")
+        raw_standalone = raw_standalone if isinstance(raw_standalone, dict) else {}
+        standalone = {
+            "builtin": bool(raw_standalone.get("builtin", True)),
+            "requires": [
+                str(x) for x in (raw_standalone.get("requires") or []) if str(x or "").strip()
+            ][:12],
+            "tutorial": str(raw_standalone.get("tutorial") or ""),
+            "healthcheck": str(raw_standalone.get("healthcheck") or ""),
+        }
         catalog.append(
             {
                 "type": name,
@@ -824,6 +1093,7 @@ def adapter_catalog() -> list[dict]:
                 "fields": fields,
                 "available": available,
                 "unavailableReason": unavailable_reason,
+                "standalone": standalone,
             }
         )
     catalog.sort(
@@ -849,14 +1119,45 @@ def source_meta(source_type: str, catalog: list[dict] | None = None) -> dict:
         "fields": [],
         "available": True,
         "unavailableReason": "",
+        "standalone": {
+            "builtin": True,
+            "requires": [],
+            "tutorial": "",
+            "healthcheck": "",
+        },
     }
+
+
+_TUTORIAL_SOURCES = ("dsh", "dedao", "deepseek", "grok")
+
+
+def tutorial_payload(source) -> dict:
+    """GET /tutorial：只允许固定白名单里的来源教程，避免任意文件读取。"""
+    source = str(source or "").strip().lower()
+    if source not in _TUTORIAL_SOURCES:
+        return {"ok": False, "error": "没有这个来源的教程"}
+    # 用当前 APP_DIR 拼路径：独立版启动时 embedded.start 会把 APP_DIR 指到解包后的目录。
+    path = APP_DIR / "tutorials" / f"{source}.md"
+    try:
+        markdown = path.read_text(encoding="utf-8")
+    except OSError:
+        return {"ok": False, "error": "教程文件不存在"}
+    title = source
+    try:
+        module = load_adapter(source)
+        meta = getattr(module, "META", None)
+        if isinstance(meta, dict) and meta.get("title"):
+            title = str(meta.get("title"))
+    except Exception:  # noqa: BLE001
+        pass
+    return {"ok": True, "source": source, "title": title, "markdown": markdown}
 
 
 def build_sources_payload(now: datetime | None = None) -> dict:
     cfg = load_config()
     status = load_status()
     now = now or now_local(cfg)
-    catalog = adapter_catalog()
+    catalog = adapter_catalog(cfg)
     by_type = {item["type"]: item for item in catalog}
     collected = status.get("collected") if isinstance(status.get("collected"), dict) else {}
     sources = []
@@ -865,7 +1166,7 @@ def build_sources_payload(now: datetime | None = None) -> dict:
             continue
         source_type = str(source_cfg.get("type") or source_id)
         meta = by_type.get(source_type) or source_meta(source_type, catalog)
-        available, unavailable_reason = _adapter_available(source_type)
+        available, unavailable_reason = _adapter_available(source_type, cfg)
         entry = collected.get(source_id) if isinstance(collected.get(source_id), dict) else {}
         last = parse_datetime(str(entry.get("at") or ""), now.tzinfo)
         schedule = effective_schedule(source_cfg, cfg)
@@ -917,7 +1218,7 @@ def save_source_payload(payload: dict) -> dict:
     if not isinstance(raw_sources, dict):
         raw_sources = {}
         raw["sources"] = raw_sources
-    catalog = {item["type"]: item for item in adapter_catalog()}
+    catalog = {item["type"]: item for item in adapter_catalog(cfg)}
     source_id = str(payload.get("id") or "").strip()
     if source_id:
         if source_id not in raw_sources:
@@ -1033,7 +1334,7 @@ def save_summary_time(value) -> dict:
 def collect_source(name: str, source_cfg: dict, cfg: dict, now: datetime) -> dict:
     status_entry = {"at": iso(now), "ok": False, "added": 0, "error": ""}
     adapter_type = str(source_cfg.get("type") or name)
-    available, unavailable_reason = _adapter_available(adapter_type)
+    available, unavailable_reason = _adapter_available(adapter_type, cfg)
     if not available:
         status_entry.update({"skipped": True, "error": unavailable_reason})
         return status_entry
@@ -1527,10 +1828,71 @@ def _douyin_share_content(html: str) -> dict | None:
     return {"title": title[:80], "text": text}
 
 
-def fetch_link(url: str) -> dict:
+def _is_dedao_link(url: str) -> bool:
+    try:
+        host = (urlparse(str(url or "")).hostname or "").lower()
+    except ValueError:
+        return False
+    return "dedao" in host
+
+
+def _try_dedao_official(url: str, cfg: dict | None) -> tuple[dict | None, str]:
+    """得到大脑笔记链接走官方 getnote 接口。
+
+    返回 (成功结果或 None, 失败时给用户看的短备注)。只在开关打开且 getnote 可用时尝试；
+    任何失败都不抛异常，由调用方继续走通用网页抓取。
+    """
+    if not isinstance(cfg, dict) or not _is_dedao_link(url):
+        return None, ""
+    settings = link_import_config(cfg)
+    if not settings.get("dedaoOfficial"):
+        return None, ""
+    health = _adapter_health("dedao", cfg, force=False)
+    if not health.get("ok"):
+        return None, ""
+    try:
+        module = load_adapter("dedao")
+        fn = getattr(module, "fetch_by_url", None)
+        if not callable(fn):
+            return None, "得到大脑适配器不支持按链接读取，已改为抓取网页"
+        got = fn(url, cfg)
+    except Exception as exc:  # noqa: BLE001
+        return None, f"得到大脑官方接口读取失败（{type(exc).__name__}），已改为抓取网页"
+    if not isinstance(got, dict) or not got.get("ok"):
+        reason = ""
+        if isinstance(got, dict):
+            reason = str(got.get("error") or "").strip()
+        note = "得到大脑官方接口没读到这条笔记"
+        if reason:
+            note += f"（{reason[:120]}）"
+        return None, note + "，已改为抓取网页"
+    text = _normalize_link_text(str(got.get("text") or ""), LINK_MAX_TEXT)
+    if len(text) < LINK_MIN_TEXT:
+        return None, "得到大脑官方接口没有返回可读正文，已改为抓取网页"
+    title = _normalize_link_text(str(got.get("title") or ""), 200)
+    if not title:
+        title = text.splitlines()[0][:80] if text else "得到大脑笔记"
+    return {
+        "title": title,
+        "text": text,
+        "url": str(got.get("url") or url),
+        "noteId": str(got.get("noteId") or ""),
+    }, ""
+
+
+def fetch_link(url: str, cfg: dict | None = None) -> dict:
     """只读取解析一个链接（不改数据）：返回 {ok,url,title,text,site,error}。"""
     raw_url = _extract_link_url(url)
-    result = {"ok": False, "url": raw_url, "title": "", "text": "", "site": "", "error": ""}
+    result = {
+        "ok": False,
+        "url": raw_url,
+        "title": "",
+        "text": "",
+        "site": "",
+        "error": "",
+        "note": "",
+        "route": "",
+    }
     if not raw_url:
         result["error"] = "先粘贴一个网页链接"
         return result
@@ -1571,7 +1933,26 @@ def fetch_link(url: str) -> dict:
         result["title"] = got["title"]
         result["text"] = got["text"]
         result["ok"] = True
+        result["route"] = "deepseek-share"
         return result
+    official, dedao_note = _try_dedao_official(raw_url, cfg)
+    if official:
+        result["title"] = official["title"]
+        result["text"] = official["text"]
+        result["url"] = official["url"]
+        try:
+            official_site = (urlparse(result["url"]).hostname or site or "").strip()
+        except ValueError:
+            official_site = site
+        if official_site:
+            result["site"] = official_site
+        result["route"] = "dedao-official"
+        if official.get("noteId"):
+            result["noteId"] = official["noteId"]
+        result["ok"] = True
+        return result
+    if dedao_note:
+        result["note"] = dedao_note
     fetch_url = raw_url
     m_dy = re.match(r"^https?://(?:www\.)?douyin\.com/(video|note|slides)/(\d+)", raw_url, re.I)
     if m_dy:
@@ -1661,12 +2042,14 @@ def fetch_link(url: str) -> dict:
             return result
         result["title"] = text.splitlines()[0][:80] if text else ""
         result["text"] = text[:LINK_MAX_TEXT]
+        result["route"] = "text"
         result["ok"] = True
         return result
     douyin = _douyin_share_content(decoded)
     if douyin:
         result["title"] = douyin["title"]
         result["text"] = douyin["text"]
+        result["route"] = "douyin"
         result["ok"] = True
         return result
     parser = _LinkTextExtractor()
@@ -1690,6 +2073,7 @@ def fetch_link(url: str) -> dict:
         title = text.splitlines()[0][:80] if text else (result["site"] or result["url"])
     result["title"] = title
     result["text"] = text[:LINK_MAX_TEXT]
+    result["route"] = "generic"
     result["ok"] = True
     return result
 
@@ -3682,7 +4066,7 @@ def summarize_item(cfg: dict, item_id: str, force: bool = False) -> dict:
 def import_link(cfg: dict, url: str, summarize: bool = True) -> dict:
     """抓取链接并保存为收件箱记录（source=link）；summarize 为真时用用户自己的模型总结。"""
     raw_url = str(url or "").strip()
-    fetched = fetch_link(raw_url)
+    fetched = fetch_link(raw_url, cfg)
     if not fetched.get("ok"):
         return {
             "ok": False,
@@ -3690,11 +4074,19 @@ def import_link(cfg: dict, url: str, summarize: bool = True) -> dict:
             "summary": "",
             "error": str(fetched.get("error") or "这个链接抓不到正文（可能是视频或需要登录），可以直接把文字贴进来"),
             "errorKind": "fetch",
+            "note": str(fetched.get("note") or ""),
         }
     text = str(fetched.get("text") or "").strip()
     site = str(fetched.get("site") or "").strip()
     title = str(fetched.get("title") or "").strip() or site or "网页链接"
     link_url = str(fetched.get("url") or raw_url).strip()
+    meta = {"site": site, "fetchedAt": iso(now_local(cfg))}
+    if fetched.get("route"):
+        meta["route"] = str(fetched.get("route"))
+    if fetched.get("note"):
+        meta["linkNote"] = str(fetched.get("note"))
+    if fetched.get("noteId"):
+        meta["noteId"] = str(fetched.get("noteId"))
     item = normalize_item(
         {
             "id": make_id("link", link_url),
@@ -3703,13 +4095,20 @@ def import_link(cfg: dict, url: str, summarize: bool = True) -> dict:
             "title": title,
             "text": text,
             "url": link_url,
-            "meta": {"site": site, "fetchedAt": iso(now_local(cfg))},
+            "meta": meta,
         },
         cfg,
     )
     append_items([item], cfg)
     stored = find_item(item["id"]) or item
-    result = {"ok": True, "item": stored, "summary": "", "error": "", "errorKind": ""}
+    result = {
+        "ok": True,
+        "item": stored,
+        "summary": "",
+        "error": "",
+        "errorKind": "",
+        "note": str(fetched.get("note") or ""),
+    }
     if not summarize:
         return result
     gate = personalize.ai_gate(cfg)
@@ -4193,6 +4592,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200 if found else 404, found or {"error": "没有找到这个学习计划"})
             elif url.path == "/sources":
                 self._json(200, build_sources_payload())
+            elif url.path == "/tutorial":
+                source = (q.get("source") or [""])[0]
+                payload = tutorial_payload(source)
+                self._json(200 if payload.get("ok") else 404, payload)
+            elif url.path == "/link/settings":
+                self._json(200, link_settings_payload())
             elif url.path == "/source-logs":
                 import agent_tools as agent_tools_mod
 
@@ -4340,7 +4745,11 @@ class Handler(BaseHTTPRequestHandler):
                 result = import_commit(items if isinstance(items, list) else [], cfg)
                 self._json(200, result)
             elif url.path == "/link/fetch":
-                self._json(200, fetch_link(str(body.get("url") or "")))
+                self._json(200, fetch_link(str(body.get("url") or ""), cfg))
+            elif url.path == "/link/settings":
+                self._json(200, save_link_settings(body))
+            elif url.path == "/source/check":
+                self._json(200, check_source_environment(body, cfg))
             elif url.path == "/link/import":
                 summarize = body.get("summarize")
                 if isinstance(summarize, str):

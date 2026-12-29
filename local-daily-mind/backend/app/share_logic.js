@@ -623,8 +623,426 @@
     return s;
   }
 
+  // ------------------------------------------------------------ 采集面板（内置 / 自建）纯逻辑
+  // 自建采集（Group B）：App 不内置，需要用户自己准备环境。固定 4 个，顺序不变。
+  var SELF_BUILT_TYPES = ['dsh', 'dedao', 'deepseek', 'grok'];
+
+  function isSelfBuiltSource(type) {
+    var key = String(type == null ? '' : type).trim().toLowerCase();
+    if (!key) return false;
+    if (SELF_BUILT_TYPES.indexOf(key) !== -1) return true;
+    // 旧配置迁移过来的 id 可能带后缀，例如 deepseek-1a2b3c
+    for (var i = 0; i < SELF_BUILT_TYPES.length; i++) {
+      var t = SELF_BUILT_TYPES[i];
+      if (key.indexOf(t + '-') === 0 || key.indexOf(t + '_') === 0) return true;
+    }
+    return false;
+  }
+
+  function selfBuiltSourceTypeOf(row) {
+    row = row || {};
+    var raws = [row.type, row.source, row.id];
+    var fallback = '';
+    for (var i = 0; i < raws.length; i++) {
+      var raw = String(raws[i] == null ? '' : raws[i]).trim().toLowerCase();
+      if (!raw) continue;
+      if (!fallback) fallback = raw;
+      for (var j = 0; j < SELF_BUILT_TYPES.length; j++) {
+        var t = SELF_BUILT_TYPES[j];
+        if (raw === t || raw.indexOf(t + '-') === 0 || raw.indexOf(t + '_') === 0) return t;
+      }
+    }
+    return fallback;
+  }
+
+  // 首页「今天进度」副标题里的来源状态。仅在独立版、且配置的自建来源全部「需自建/不可用」时，
+  // 把旧文案「来源都齐了」换成不误导的「内置采集可用 · 自建来源未配置」；其它情况保持原样。
+  function collectionStatusText(input) {
+    input = input || {};
+    var enabled = Array.isArray(input.enabled) ? input.enabled : [];
+    if (!enabled.length) return '';
+    var allSelfBuiltUnavailable = enabled.every(function (row) {
+      if (!row) return false;
+      var type = selfBuiltSourceTypeOf(row);
+      if (!isSelfBuiltSource(type)) return false;
+      return row.unavailable === true || row.available === false || row.needSelfBuilt === true;
+    });
+    if (input.standalone && allSelfBuiltUnavailable) return '内置采集可用 · 自建来源未配置';
+    var failed = enabled.filter(function (row) { return row && row.ok === false; });
+    if (failed.length) return failed.length + ' 个来源失败';
+    var pending = enabled.filter(function (row) { return row && row.pending === true; });
+    if (pending.length) return pending.length + ' 个来源还没读';
+    var done = enabled.filter(function (row) { return row && row.ok === true; });
+    if (done.length === enabled.length) return '来源都齐了';
+    return '';
+  }
+
+  // 内置采集（Group A）：默认可用、零配置。
+  function builtinCollectionCards() {
+    return [
+      {
+        id: 'import-file',
+        title: '导出文件导入',
+        sources: ['DeepSeek', 'Grok'],
+        sourceLabel: 'DeepSeek / Grok',
+        status: '可用',
+        desc: '导入 DeepSeek / Grok 导出的聊天记录文件，解析后自动识别来源。',
+        action: 'open-import'
+      },
+      {
+        id: 'link',
+        title: '链接导入',
+        sources: ['链接导入'],
+        sourceLabel: '链接导入',
+        status: '可用',
+        desc: '粘贴网页或分享链接，读取标题和正文后在预览里确认保存。',
+        action: 'open-link'
+      },
+      {
+        id: 'share',
+        title: '系统分享',
+        sources: ['系统分享'],
+        sourceLabel: '系统分享',
+        status: '可用',
+        desc: '在其它 App 里把文字或链接分享到每日大脑，内容会进入收件箱。',
+        action: ''
+      },
+      {
+        id: 'manual',
+        title: '手动记录',
+        sources: ['手动记录'],
+        sourceLabel: '手动记录',
+        status: '可用',
+        desc: '点右上角「＋」或下面的按钮，手写一条记录。',
+        action: 'open-add'
+      },
+      {
+        id: 'clipboard',
+        title: '剪贴板监听',
+        sources: ['链接导入'],
+        sourceLabel: '链接导入',
+        status: '默认关闭，可开',
+        desc: '打开今日大脑时检查剪贴板里的链接，询问是否导入；纯文字不会触发。',
+        action: 'clipboard-watch'
+      }
+    ];
+  }
+
+  // 自建来源的兜底标题/说明/需要 VPN（接口返回 catalog 时以接口为准）。
+  function selfBuiltCollectionMeta(type) {
+    var map = {
+      dsh: { title: 'DSH Go 对话', desc: '从这台手机上的 DSH Go 本地会话里读取对话。', needsVpn: false },
+      dedao: { title: '得到大脑', desc: '通过得到大脑官方接口（getnote）读取笔记。', needsVpn: false },
+      deepseek: { title: 'DeepSeek 读屏', desc: '通过隐藏虚拟屏 + 无障碍读屏读取 DeepSeek 历史对话。', needsVpn: false },
+      grok: { title: 'Grok 读屏', desc: '通过隐藏虚拟屏 + 无障碍读屏读取 Grok 历史对话。', needsVpn: true }
+    };
+    var key = String(type == null ? '' : type).trim().toLowerCase();
+    if (map[key]) {
+      return { title: map[key].title, desc: map[key].desc, needsVpn: map[key].needsVpn };
+    }
+    return { title: key || '自建来源', desc: '', needsVpn: false };
+  }
+
+  // adapter META.standalone.requires 里的技术代号 → 手机上好懂的说法。
+  function requirementLabel(raw) {
+    var key = String(raw == null ? '' : raw).trim();
+    var map = {
+      dsh_sessions_dir: 'DSH Go 会话目录',
+      getnote_cli: 'getnote 命令行',
+      vdisplay: '隐藏虚拟屏工具（vdisplay）',
+      wxui: '读屏组件（wxui.jar）',
+      vpn: '闪电猫 VPN'
+    };
+    return map[key] || map[key.toLowerCase()] || key;
+  }
+
+  // 归一化 POST /source/check 的结果（容忍缺字段；错误消息字段用 error 兜底）。
+  function normalizeSourceCheck(raw) {
+    raw = raw || {};
+    var missing = [];
+    if (Array.isArray(raw.missing)) {
+      for (var i = 0; i < raw.missing.length; i++) {
+        var m = String(raw.missing[i] == null ? '' : raw.missing[i]).trim();
+        if (m) missing.push(m);
+      }
+    } else if (raw.missing != null && String(raw.missing).trim()) {
+      missing.push(String(raw.missing).trim());
+    }
+    var versionOk = raw.versionOk !== false && raw.versionOK !== false;
+    var ok = raw.ok === true || raw.available === true;
+    var available = raw.available === true || ok;
+    var message = String(raw.message || raw.error || '').trim();
+    return { ok: ok, available: available, missing: missing, versionOk: versionOk, message: message };
+  }
+
+  // 检测结果文案：已就绪 / 缺 xxx / 版本不匹配 + message。
+  function sourceCheckText(raw) {
+    var res = normalizeSourceCheck(raw);
+    var label = '';
+    if (res.ok) label = '已就绪';
+    else if (res.missing.length) label = '缺 ' + res.missing.join('、');
+    else if (!res.versionOk) label = '版本不匹配';
+    else label = '还没就绪';
+    return {
+      ok: res.ok,
+      tone: res.ok ? 'good' : 'warn',
+      label: label,
+      message: res.message,
+      text: label + (res.message ? '：' + res.message : '')
+    };
+  }
+
+  // 得到大脑官方接口设置（GET/POST /link/settings）的展示值；默认关闭。
+  function linkSettingsView(raw) {
+    raw = raw || {};
+    var on = raw.dedaoOfficial === true || raw.dedaoOfficial === 1 || String(raw.dedaoOfficial).toLowerCase() === 'true';
+    var path = String(raw.getnotePath == null ? '' : raw.getnotePath);
+    var available = raw.getnoteAvailable === true;
+    var stateText = on
+      ? (available ? '已开启 · getnote 可用' : '已开启 · 未找到 getnote')
+      : '未开启（使用通用网页读取）';
+    return { dedaoOfficial: on, getnotePath: path, getnoteAvailable: available, stateText: stateText };
+  }
+
+  // ------------------------------------------------------------ 剪贴板监听纯逻辑
+  // 从剪贴板文字里取出第一个 http/https 链接；纯文本返回空字符串。
+  function extractClipboardUrl(text) {
+    var s = String(text == null ? '' : text).trim();
+    if (!s) return '';
+    var m = s.match(/https?:\/\/[^\s\u4e00-\u9fff"'<>]+/i);
+    if (!m) return '';
+    var url = m[0].replace(/[，。；：！？、,.;:!?）)】\]]+$/, '');
+    return isHttpLink(url) ? url : '';
+  }
+
+  // URL 的稳定短哈希（FNV-1a 32 位，8 位十六进制）；只用于去重，不参与网络请求。
+  function clipboardHash(url) {
+    var s = String(url == null ? '' : url).trim();
+    if (!s) return '';
+    var h = 2166136261;
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+    }
+    return ('00000000' + h.toString(16)).slice(-8);
+  }
+
+  // 横幅上短显链接：超过 limit 就从尾部截断加省略号。
+  function shortUrlText(url, limit) {
+    var s = String(url == null ? '' : url).trim();
+    if (!s) return '';
+    var n = Number(limit) > 0 ? Math.floor(Number(limit)) : 42;
+    if (s.length <= n) return s;
+    return s.slice(0, Math.max(1, n - 1)) + '…';
+  }
+
+  // 规整已见/已忽略哈希列表：去空、去重、只保留最近 cap 条。
+  function clipboardHashList(list, cap) {
+    var max = Number(cap) > 0 ? Math.floor(Number(cap)) : 200;
+    var out = [];
+    if (!Array.isArray(list)) return out;
+    for (var i = 0; i < list.length; i++) {
+      var h = String(list[i] == null ? '' : list[i]).trim();
+      if (!h) continue;
+      if (out.indexOf(h) === -1) out.push(h);
+    }
+    if (out.length > max) out = out.slice(out.length - max);
+    return out;
+  }
+
+  function rememberClipboardHash(list, hash, cap) {
+    var max = Number(cap) > 0 ? Math.floor(Number(cap)) : 200;
+    var out = clipboardHashList(list, max);
+    var h = String(hash == null ? '' : hash).trim();
+    if (!h) return out;
+    var at = out.indexOf(h);
+    if (at !== -1) out.splice(at, 1);
+    out.push(h);
+    if (out.length > max) out = out.slice(out.length - max);
+    return out;
+  }
+
+  // 是否应该弹出「检测到剪贴板链接」横幅：未开启、纯文本、已见/已忽略都返回 null。
+  function clipboardPrompt(input) {
+    input = input || {};
+    if (!input.enabled) return null;
+    var seen = clipboardHashList(input.seen, 200);
+    var ignored = clipboardHashList(input.ignored, 200);
+    var raw = input.url != null ? input.url : input.text;
+    var url = extractClipboardUrl(raw);
+    if (!url) return null;
+    var hash = clipboardHash(url);
+    if (!hash) return null;
+    if (seen.indexOf(hash) !== -1 || ignored.indexOf(hash) !== -1) return null;
+    return { url: url, hash: hash, short: shortUrlText(url, input.shortLimit || 42) };
+  }
+
+  // ------------------------------------------------------------ 导出文件预览纯逻辑
+  function importStatsNumber(value, fallback) {
+    if (value === null || value === undefined || value === '') return fallback;
+    var n = Number(value);
+    return isFinite(n) ? n : fallback;
+  }
+
+  function importStatusCount(items, statuses) {
+    var n = 0;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i] || {};
+      if (statuses.indexOf(it.status) !== -1) n++;
+    }
+    return n;
+  }
+
+  // 预览页只渲染前 limit 条（默认 50），并给出统计与省略提示；确认导入仍导入全部选中的新条目。
+  function importPreviewView(input) {
+    input = input || {};
+    var items = Array.isArray(input.items) ? input.items : [];
+    var stats = (input.stats && typeof input.stats === 'object') ? input.stats : {};
+    var limit = Number(input.limit) > 0 ? Math.floor(Number(input.limit)) : 50;
+    var newCount = importStatsNumber(stats['new'], importStatusCount(items, ['new']));
+    var dupCount = importStatsNumber(stats.dup, importStatusCount(items, ['dup']));
+    var failedCount = importStatsNumber(stats.failed, importStatusCount(items, ['failed', 'error']));
+    var total = importStatsNumber(stats.total, items.length);
+    var shown = items.slice(0, limit);
+    var hiddenCount = Math.max(0, items.length - limit);
+    var note = hiddenCount
+      ? ('只显示前 ' + limit + ' 条，还有 ' + hiddenCount + ' 条未显示；确认导入仍会导入所有选中的新条目，不会丢掉大文件里的记录。')
+      : '';
+    return {
+      total: total,
+      newCount: newCount,
+      dupCount: dupCount,
+      failedCount: failedCount,
+      limit: limit,
+      shown: shown,
+      shownCount: shown.length,
+      hiddenCount: hiddenCount,
+      note: note,
+      source: String(input.source || ''),
+      detectedSource: String(input.detectedSource || ''),
+      label: String(input.label || '')
+    };
+  }
+
+  // 「记一条」弹层里点「粘贴剪贴板」后的填充：纯链接进链接框，其它文字进内容框。
+  function addFieldsFromClipboard(text) {
+    var s = String(text == null ? '' : text).trim();
+    if (!s) return { text: '', url: '' };
+    var link = extractClipboardUrl(s);
+    if (link && s === link) return { text: '', url: link };
+    if (isHttpLink(s)) return { text: '', url: s };
+    return { text: s, url: link || '' };
+  }
+
+  // 已知 App 的对话链接：用来自建采集教程的非强制入口。
+  function appConversationLink(url) {
+    var s = String(url == null ? '' : url).trim();
+    if (!isHttpLink(s)) return '';
+    if (/^https?:\/\/chat\.deepseek\.com\/share\//i.test(s)) return 'deepseek';
+    if (/^https?:\/\/(?:www\.)?grok\.com\/share\//i.test(s)) return 'grok';
+    if (/^https?:\/\/x\.com\/i\/grok\/share\//i.test(s)) return 'grok';
+    if (/^https?:\/\/(?:www\.|m\.)?dedao\.cn\//i.test(s)) return 'dedao';
+    return '';
+  }
+
+  // ------------------------------------------------------------ 教程 Markdown 渲染（安全、轻量）
+  function escapeHtmlText(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  // 行内格式：先整体转义，再处理 `代码`、[文字](http 链接)、**加粗**。
+  function tutorialInline(raw) {
+    var s = escapeHtmlText(raw);
+    var codes = [];
+    s = s.replace(/`([^`\n]+)`/g, function (m, code) {
+      codes.push('<code>' + code + '</code>');
+      return '\u0001' + (codes.length - 1) + '\u0001';
+    });
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, function (m, label, href) {
+      return '<a href="' + href + '" target="_blank" rel="noopener noreferrer">' + label + '</a>';
+    });
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/\u0001(\d+)\u0001/g, function (m, i) { return codes[Number(i)] || ''; });
+    return s;
+  }
+
+  // 手机端可读的教程 Markdown：标题、列表、段落、代码块；其它字符一律转义。
+  function tutorialHtml(markdown) {
+    var lines = String(markdown == null ? '' : markdown).replace(/\r\n?/g, '\n').split('\n');
+    var out = [];
+    var para = [];
+    var listTag = '';
+    var code = [];
+    var inCode = false;
+
+    function flushPara() {
+      if (!para.length) return;
+      out.push('<p>' + tutorialInline(para.join(' ')) + '</p>');
+      para = [];
+    }
+    function flushList() {
+      if (!listTag) return;
+      out.push('</' + listTag + '>');
+      listTag = '';
+    }
+    function flushCode() {
+      if (!inCode && !code.length) return;
+      out.push('<pre><code>' + escapeHtmlText(code.join('\n')) + '</code></pre>');
+      code = [];
+      inCode = false;
+    }
+
+    for (var i = 0; i < lines.length; i++) {
+      var line = String(lines[i] == null ? '' : lines[i]);
+      var t = line.trim();
+      if (/^```/.test(t)) {
+        if (inCode) flushCode();
+        else { flushPara(); flushList(); inCode = true; code = []; }
+        continue;
+      }
+      if (inCode) { code.push(line); continue; }
+      if (!t) { flushPara(); flushList(); continue; }
+      var h = /^(#{1,6})\s+(.+)$/.exec(t);
+      if (h) {
+        flushPara();
+        flushList();
+        var level = Math.min(6, h[1].length + 2);
+        out.push('<h' + level + '>' + tutorialInline(h[2]) + '</h' + level + '>');
+        continue;
+      }
+      var ul = /^[-*+]\s+(.+)$/.exec(t);
+      if (ul) {
+        flushPara();
+        if (listTag !== 'ul') { flushList(); out.push('<ul>'); listTag = 'ul'; }
+        out.push('<li>' + tutorialInline(ul[1]) + '</li>');
+        continue;
+      }
+      var ol = /^(\d+)[.)]\s+(.+)$/.exec(t);
+      if (ol) {
+        flushPara();
+        if (listTag !== 'ol') { flushList(); out.push('<ol>'); listTag = 'ol'; }
+        out.push('<li>' + tutorialInline(ol[2]) + '</li>');
+        continue;
+      }
+      // 列表项下面的缩进续行：并到上一条列表项里，手机上更连贯
+      if (listTag && /^\s+/.test(line) && out.length && /^<li>/.test(out[out.length - 1])) {
+        out[out.length - 1] = out[out.length - 1].replace(/<\/li>$/, ' ' + tutorialInline(t) + '</li>');
+        continue;
+      }
+      flushList();
+      para.push(t);
+    }
+    if (inCode) flushCode();
+    flushPara();
+    flushList();
+    return out.join('');
+  }
+
   return {
     mdLite: mdLite,
+    tutorialHtml: tutorialHtml,
     normalizeLinkUrl: normalizeLinkUrl,
     isHttpLink: isHttpLink,
     linkSnippet: linkSnippet,
@@ -676,6 +1094,24 @@
     fabBounds: fabBounds,
     clampFabPos: clampFabPos,
     snapFabPos: snapFabPos,
-    rollDigits: rollDigits
+    rollDigits: rollDigits,
+    isSelfBuiltSource: isSelfBuiltSource,
+    selfBuiltSourceTypeOf: selfBuiltSourceTypeOf,
+    collectionStatusText: collectionStatusText,
+    builtinCollectionCards: builtinCollectionCards,
+    selfBuiltCollectionMeta: selfBuiltCollectionMeta,
+    requirementLabel: requirementLabel,
+    normalizeSourceCheck: normalizeSourceCheck,
+    sourceCheckText: sourceCheckText,
+    linkSettingsView: linkSettingsView,
+    extractClipboardUrl: extractClipboardUrl,
+    clipboardHash: clipboardHash,
+    shortUrlText: shortUrlText,
+    clipboardHashList: clipboardHashList,
+    rememberClipboardHash: rememberClipboardHash,
+    clipboardPrompt: clipboardPrompt,
+    importPreviewView: importPreviewView,
+    addFieldsFromClipboard: addFieldsFromClipboard,
+    appConversationLink: appConversationLink
   };
 });

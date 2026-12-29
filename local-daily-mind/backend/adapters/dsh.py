@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -26,6 +27,12 @@ META = {
         "过滤系统注入提醒、隐藏推理和工具调用；正文超长时截掉中间并标注",
     ],
     "fields": [],
+    "standalone": {
+        "builtin": False,
+        "requires": ["dsh_sessions_dir"],
+        "tutorial": "tutorials/dsh.md",
+        "healthcheck": "check_environment",
+    },
 }
 CONVERSATION_MAX_CHARS = 16000
 SYSTEM_PREFIXES = (
@@ -34,6 +41,40 @@ SYSTEM_PREFIXES = (
     "<magic-context>",
     "<available_skills>",
 )
+
+
+def check_environment(settings=None, config=None) -> dict:
+    """检查 DSH Go 会话目录是否可读（独立版自建适配器用，不抛异常）。"""
+    try:
+        root = SESSIONS_ROOT
+        missing: list[str] = []
+        if not root.exists() or not root.is_dir():
+            missing.append(f"DSH Go 会话目录（{root}）")
+        else:
+            try:
+                os.listdir(root)
+            except OSError:
+                missing.append(f"DSH Go 会话目录（{root}）")
+        if missing:
+            return {
+                "ok": False,
+                "missing": missing,
+                "version_ok": True,
+                "message": f"缺少 {'、'.join(missing)}，读不到 DSH Go 的本地会话",
+            }
+        return {
+            "ok": True,
+            "missing": [],
+            "version_ok": True,
+            "message": f"已找到 DSH Go 会话目录（{root}）",
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "missing": ["DSH Go 会话目录"],
+            "version_ok": True,
+            "message": f"检查 DSH Go 会话目录失败：{type(exc).__name__}: {exc}",
+        }
 
 
 def _sid(*parts: str) -> str:

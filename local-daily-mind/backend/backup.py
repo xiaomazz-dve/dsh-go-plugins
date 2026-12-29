@@ -63,6 +63,7 @@ _SETTING_KEYS = (
     "maxItemsPerSummary",
     "maxCharsPerItem",
     "maxCharsPerConversation",
+    "linkImport",
     "personalization",
     "privacy",
 )

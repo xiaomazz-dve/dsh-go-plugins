@@ -1,6 +1,9 @@
 package com.xiaomazz.dailymind;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -10,6 +13,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Surface;
 import android.view.TextureView;
@@ -37,7 +42,11 @@ import java.io.File;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** 今日大脑（独立版）主界面：启动内嵌 Python 后台，用 WebView 加载本机页面。 */
 public class MainActivity extends Activity {
@@ -45,6 +54,13 @@ public class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQUEST = 1001;
     private static final int MIGRATION_DIR_REQUEST = 1002;
     private static final int SAVE_FILE_REQUEST = 1003;
+    private static final String PREF_CLIPBOARD_WATCH = "clipboard_watch";
+    private static final String PREF_CLIPBOARD_LAST = "clipboard_last_url";
+    private static final long CLIPBOARD_CHECK_DELAY_MS = 300L;
+    private static final long CLIPBOARD_CHECK_MIN_INTERVAL_MS = 800L;
+    private static final long CLIPBOARD_PASTE_WAIT_MS = 800L;
+    private static final Pattern CLIPBOARD_URL_PATTERN = Pattern.compile("https?://[^\\s]+");
+    private static final String CLIPBOARD_URL_TRAILING = ".,;:!?\"'，。；：！？、。";
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
@@ -65,6 +81,15 @@ public class MainActivity extends Activity {
     private boolean splashHidden = false;
     private String pendingSaveBase64 = null;
     private String pendingSaveName = "backup.dmbackup";
+    private volatile boolean appForeground = false;
+    private volatile String lastPushedClipboardUrl = null;
+    private long lastClipboardCheckAt = 0L;
+    private final Runnable clipboardCheckRunnable = new Runnable() {
+        @Override
+        public void run() {
+            runClipboardCheck();
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -143,6 +168,7 @@ public class MainActivity extends Activity {
                     hideSplashLayer();
                     view.evaluateJavascript(
                             "window.__dshSharePing && window.__dshSharePing();", null);
+                    scheduleClipboardCheck(CLIPBOARD_CHECK_DELAY_MS);
                 }
             }
         });
@@ -372,6 +398,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        appForeground = true;
+        scheduleClipboardCheck(CLIPBOARD_CHECK_DELAY_MS);
         if (backendReady) return;
         final File dataDir = new File(getFilesDir(), "dailymind");
         if (DataMigrator.alreadyMigrated(dataDir)) return;
@@ -380,6 +408,29 @@ public class MainActivity extends Activity {
         } else if (allFilesRequested) {
             allFilesRequested = false;
             launchSafPicker();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        appForeground = false;
+        try {
+            View decor = getWindow() == null ? null : getWindow().getDecorView();
+            if (decor != null) decor.removeCallbacks(clipboardCheckRunnable);
+        } catch (Throwable ignored) {
+        }
+        super.onPause();
+    }
+
+    /**
+     * Android 10+ 读取剪贴板需要窗口焦点：回到应用后等焦点稳定一点再检查。
+     * 未开启监听时 scheduleClipboardCheck 直接返回，不会碰 ClipboardManager。
+     */
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            scheduleClipboardCheck(CLIPBOARD_CHECK_DELAY_MS);
         }
     }
 
@@ -649,6 +700,203 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean isClipboardWatchEnabled() {
+        try {
+            return getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .getBoolean(PREF_CLIPBOARD_WATCH, false);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private void clearClipboardRuntimeState() {
+        lastPushedClipboardUrl = null;
+        lastClipboardCheckAt = 0L;
+    }
+
+    private String loadLastPushedClipboardUrl() {
+        String value = lastPushedClipboardUrl;
+        if (value != null) return value;
+        try {
+            value = getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .getString(PREF_CLIPBOARD_LAST, "");
+        } catch (Throwable t) {
+            value = "";
+        }
+        if (value == null) value = "";
+        lastPushedClipboardUrl = value;
+        return value;
+    }
+
+    /** 前台检查入口：未开启监听时在这里就返回，绝不读取剪贴板。 */
+    private void scheduleClipboardCheck(final long delayMs) {
+        if (!isClipboardWatchEnabled()) return;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    scheduleClipboardCheck(delayMs);
+                }
+            });
+            return;
+        }
+        try {
+            View decor = getWindow() == null ? null : getWindow().getDecorView();
+            if (decor == null) return;
+            decor.removeCallbacks(clipboardCheckRunnable);
+            decor.postDelayed(clipboardCheckRunnable, delayMs);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 仅在应用位于前台、页面已加载且窗口有焦点时检查一次剪贴板。 */
+    private void runClipboardCheck() {
+        if (!isClipboardWatchEnabled()) return;
+        if (!appForeground) return;
+        if (!appLoaded || !splashHidden || webView == null) return;
+        if (!hasWindowFocus()) return;
+        long now = SystemClock.elapsedRealtime();
+        if (lastClipboardCheckAt > 0L
+                && now - lastClipboardCheckAt < CLIPBOARD_CHECK_MIN_INTERVAL_MS) {
+            return;
+        }
+        lastClipboardCheckAt = now;
+        String text = readClipboardTextSafe();
+        if (text == null || text.isEmpty()) return;
+        String url = extractClipboardUrl(text);
+        if (url.isEmpty()) return;
+        if (url.equals(loadLastPushedClipboardUrl())) return;
+        lastPushedClipboardUrl = url;
+        try {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putString(PREF_CLIPBOARD_LAST, url).apply();
+        } catch (Throwable ignored) {
+        }
+        pushClipboardUrl(url);
+    }
+
+    /** 从剪贴板文本里取第一个 http/https 链接；没有链接返回空串。 */
+    private static String extractClipboardUrl(String text) {
+        if (text == null || text.isEmpty()) return "";
+        try {
+            Matcher matcher = CLIPBOARD_URL_PATTERN.matcher(text);
+            if (!matcher.find()) return "";
+            String url = matcher.group();
+            int end = url.length();
+            while (end > 0) {
+                char last = url.charAt(end - 1);
+                if (CLIPBOARD_URL_TRAILING.indexOf(last) >= 0) {
+                    end--;
+                    continue;
+                }
+                if (last == ')' || last == ']' || last == '}') {
+                    char open = last == ')' ? '(' : (last == ']' ? '[' : '{');
+                    int opens = 0;
+                    int closes = 0;
+                    for (int i = 0; i < end; i++) {
+                        char ch = url.charAt(i);
+                        if (ch == open) opens++;
+                        else if (ch == last) closes++;
+                    }
+                    if (closes > opens) {
+                        end--;
+                        continue;
+                    }
+                }
+                break;
+            }
+            url = url.substring(0, end);
+            int scheme = url.indexOf("://");
+            if (scheme <= 0 || scheme + 3 >= url.length()) return "";
+            return url;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** 把链接推给页面；必须在主线程调用，只在应用页面已加载时推。 */
+    private void pushClipboardUrl(final String url) {
+        if (url == null || url.isEmpty()) return;
+        if (!isClipboardWatchEnabled()) return;
+        if (!appLoaded || !splashHidden || webView == null) return;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    pushClipboardUrl(url);
+                }
+            });
+            return;
+        }
+        try {
+            String current = webView.getUrl();
+            if (current == null || !current.startsWith("http://127.0.0.1:")) return;
+            String js = "window.__dmClipboard && window.__dmClipboard("
+                    + JSONObject.quote(url) + ")";
+            webView.evaluateJavascript(js, null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 读取剪贴板：主线程直接读；其它线程（JS Bridge 线程）切到主线程并限时等待。 */
+    private String readClipboardTextSafe() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return readClipboardTextOnMainThread();
+        }
+        final AtomicReference<String> result = new AtomicReference<String>("");
+        final CountDownLatch latch = new CountDownLatch(1);
+        try {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        result.set(readClipboardTextOnMainThread());
+                    } catch (Throwable t) {
+                        result.set("");
+                    } finally {
+                        latch.countDown();
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            return "";
+        }
+        try {
+            if (!latch.await(CLIPBOARD_PASTE_WAIT_MS, TimeUnit.MILLISECONDS)) return "";
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return "";
+        }
+        String value = result.get();
+        return value == null ? "" : value;
+    }
+
+    private String readClipboardTextOnMainThread() {
+        try {
+            ClipboardManager manager =
+                    (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (manager == null) return "";
+            ClipData clip = manager.getPrimaryClip();
+            if (clip == null || clip.getItemCount() <= 0) return "";
+            ClipData.Item item = clip.getItemAt(0);
+            if (item == null) return "";
+            CharSequence text = null;
+            try {
+                text = item.getText();
+            } catch (Throwable ignored) {
+            }
+            if (text == null) {
+                try {
+                    text = item.coerceToText(this);
+                } catch (Throwable ignored) {
+                }
+            }
+            return text == null ? "" : text.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
     @Override
     public void onBackPressed() {
         if (splashLayer != null && !splashHidden) {
@@ -746,6 +994,42 @@ public class MainActivity extends Activity {
                     startSaveFile(fileName, base64Data, mimeType);
                 }
             });
+        }
+
+        /** 剪贴板监听开关：默认关闭。 */
+        @JavascriptInterface
+        public boolean getClipboardWatch() {
+            return isClipboardWatchEnabled();
+        }
+
+        @JavascriptInterface
+        public void setClipboardWatch(final boolean enabled) {
+            SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+            if (!enabled) {
+                prefs.edit()
+                        .putBoolean(PREF_CLIPBOARD_WATCH, false)
+                        .remove(PREF_CLIPBOARD_LAST)
+                        .apply();
+                clearClipboardRuntimeState();
+                return;
+            }
+            prefs.edit().putBoolean(PREF_CLIPBOARD_WATCH, true).apply();
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    scheduleClipboardCheck(CLIPBOARD_CHECK_DELAY_MS);
+                }
+            });
+        }
+
+        /** 手动点「粘贴剪贴板」时读取当前剪贴板文本；空或不可读返回空串。 */
+        @JavascriptInterface
+        public String getClipboardText() {
+            try {
+                return readClipboardTextSafe();
+            } catch (Throwable t) {
+                return "";
+            }
         }
 
     }

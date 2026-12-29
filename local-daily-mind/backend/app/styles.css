@@ -852,3 +852,77 @@ input[type="number"] { -moz-appearance: textfield; }
   .num-strip { transition: none !important; }
   .title-char, .btn-link.copied, .assistant-panel.panel-enter { animation: none; }
 }
+
+/* ---- 2026-12 采集面板升级（内置 / 自建） ---- */
+.clipboard-banner { align-items: center; flex-wrap: wrap; }
+.clipboard-banner .grow { min-width: 150px; word-break: break-all; }
+.clipboard-banner .btn { flex: none; }
+
+.collection-card .row.top .badge { flex: none; }
+.collection-card .adv { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 8px; }
+.collection-card .adv .field, .collection-card .adv .switch-row { margin-top: 8px; }
+.collection-card .adv .btn { margin-top: 8px; }
+.collection-card .adv summary { font-size: 12.5px; }
+
+.selfbuilt-card > .source-edit-card { margin-top: 10px; margin-bottom: 0; }
+.selfbuilt-card .source-edit-card { background: #fbfaf7; box-shadow: none; }
+.selfbuilt-card > .src-form.source-compact { margin-top: 10px; }
+.source-compact .row.top { align-items: flex-start; }
+.source-compact .btn.tiny { flex: none; }
+
+.app-link-notice .btn-link { padding: 0; font-size: 12.5px; }
+
+/* 教程 Markdown（自建采集） */
+.tutorial-md {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 12px 14px;
+  font-size: 13.5px;
+  line-height: 1.7;
+  word-break: break-word;
+}
+.tutorial-md > :first-child { margin-top: 0; }
+.tutorial-md > :last-child { margin-bottom: 0; }
+.tutorial-md h3, .tutorial-md h4, .tutorial-md h5 {
+  margin: 14px 0 6px;
+  line-height: 1.4;
+  font-weight: 700;
+}
+.tutorial-md h3 { font-size: 16px; color: var(--accent); }
+.tutorial-md h4 { font-size: 14.5px; color: var(--ink); }
+.tutorial-md h5 { font-size: 13.5px; color: var(--ink-soft); }
+.tutorial-md p { margin: 0 0 8px; }
+.tutorial-md ul, .tutorial-md ol {
+  margin: 0 0 8px;
+  padding-left: 20px;
+  display: grid;
+  gap: 4px;
+}
+.tutorial-md li { margin: 0; }
+.tutorial-md code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  background: #f1eee8;
+  padding: 1px 4px;
+  border-radius: 5px;
+  word-break: break-all;
+}
+.tutorial-md pre {
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  background: #f7f4ee;
+  border-radius: 10px;
+  overflow-x: auto;
+}
+.tutorial-md pre code { background: transparent; padding: 0; white-space: pre; word-break: normal; }
+.tutorial-md a { color: var(--accent); text-decoration: underline; word-break: break-all; }
+[data-theme="dark"] .tutorial-md { background: var(--card); }
+[data-theme="dark"] .tutorial-md code { background: #25304a; }
+[data-theme="dark"] .tutorial-md pre { background: #151b2a; }
+[data-theme="dark"] .selfbuilt-card .source-edit-card { background: #20283a; }
+
+@media (max-width: 360px) {
+  .clipboard-banner .btn { padding: 4px 8px; }
+  .collection-card .btn.small { font-size: 11.5px; }
+}

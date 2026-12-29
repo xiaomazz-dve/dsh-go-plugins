@@ -25,6 +25,10 @@
     "deepseek": {"enabled": false, "scheduleMode": "daily", "intervalHours": 24, "scheduleTime": "12:00", "scheduleDays": 1, "androidUser": 0, "maxItems": 20},
     "grok": {"enabled": false, "scheduleMode": "daily", "intervalHours": 24, "scheduleTime": "12:00", "scheduleDays": 1, "androidUser": 0, "autoVpn": true}
   },
+  "linkImport": {
+    "dedaoOfficial": false,
+    "getnotePath": ""
+  },
   "maxItemsPerSummary": 80,
   "maxCharsPerItem": 1500
 }

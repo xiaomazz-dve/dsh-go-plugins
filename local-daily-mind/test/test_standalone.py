@@ -37,7 +37,7 @@ class StandaloneTest(unittest.TestCase):
             check=True,
         )
 
-    def test_standalone_sources_are_unavailable_and_empty(self) -> None:
+    def test_standalone_sources_are_empty_and_adapters_report_environment(self) -> None:
         self.assertEqual(self.run_cli("init").stdout.strip(), "created")
         payload = json.loads(self.run_cli("sources").stdout)
         self.assertTrue(payload["standalone"])
@@ -46,8 +46,20 @@ class StandaloneTest(unittest.TestCase):
         catalog = {item["type"]: item for item in payload["catalog"]}
         for name in ("dsh", "dedao", "deepseek", "grok"):
             self.assertIn(name, catalog)
-            self.assertFalse(catalog[name]["available"])
-            self.assertTrue(catalog[name]["unavailableReason"])
+            item = catalog[name]
+            # 自建适配器暴露独立版声明，并由 check_environment 决定是否可用
+            standalone = item.get("standalone")
+            self.assertIsInstance(standalone, dict)
+            self.assertFalse(standalone.get("builtin"))
+            self.assertTrue(standalone.get("requires"))
+            self.assertEqual(standalone.get("healthcheck"), "check_environment")
+            self.assertTrue(
+                str(standalone.get("tutorial") or "").endswith(f"tutorials/{name}.md")
+            )
+            if item["available"]:
+                self.assertEqual(item["unavailableReason"], "")
+            else:
+                self.assertTrue(str(item["unavailableReason"]).startswith("需自建："))
 
     def test_standalone_lock_lives_in_data_dir(self) -> None:
         self.run_cli("init")
