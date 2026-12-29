@@ -524,6 +524,88 @@ class AppBackendTest(unittest.TestCase):
         self.assertFalse(no_body["ok"])
         self.assertEqual(no_body["error"], "这个链接抓不到正文（可能是视频或需要登录），可以直接把文字贴进来")
 
+    def test_fetch_link_deepseek_share_and_douyin(self) -> None:
+        class _Resp:
+            def __init__(self, body, content_type="text/html; charset=utf-8"):
+                self._body = body if isinstance(body, bytes) else body.encode("utf-8")
+                self.headers = {"Content-Type": content_type}
+
+            def read(self, size=-1):
+                if size is None or size < 0:
+                    return self._body
+                return self._body[:size]
+
+            def geturl(self):
+                return "https://example.com/final"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        # 粘贴分享口令：取出其中的链接
+        self.assertEqual(
+            self.dm._extract_link_url("5.20 复制打开抖音，看看【某某的作品】 https://v.douyin.com/abc/ 复制此链接"),
+            "https://v.douyin.com/abc/",
+        )
+        self.assertEqual(self.dm._extract_link_url("https://example.com/a"), "https://example.com/a")
+
+        # DeepSeek 分享页：正文走公开接口，只取用户提问和最终回答
+        share_json = {
+            "code": 0,
+            "data": {
+                "biz_code": 0,
+                "biz_data": {
+                    "title": "Shared Conversation",
+                    "messages": [
+                        {"role": "USER", "fragments": [{"type": "REQUEST", "content": "帮我做一个系统的学习计划，每周都有任务。"}]},
+                        {"role": "ASSISTANT", "fragments": [
+                            {"type": "THINK", "content": "这段思考内容不应出现"},
+                            {"type": "TOOL_SEARCH", "content": "Found 3 web pages"},
+                            {"type": "RESPONSE", "content": "这是 DeepSeek 的最终回答正文，包含足够的内容。"},
+                        ]},
+                    ],
+                },
+            },
+        }
+        seen = []
+
+        def fake_deepseek(req, timeout=0):
+            seen.append(req.full_url)
+            return _Resp(json.dumps(share_json, ensure_ascii=False), content_type="application/json")
+
+        with mock.patch.object(self.dm.urllib.request, "urlopen", side_effect=fake_deepseek):
+            res = self.dm.fetch_link("https://chat.deepseek.com/share/abc123")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["title"], "帮我做一个系统的学习计划，每周都有任务。")
+        self.assertIn("用户：", res["text"])
+        self.assertIn("这是 DeepSeek 的最终回答正文", res["text"])
+        self.assertNotIn("这段思考内容不应出现", res["text"])
+        self.assertNotIn("Found 3 web pages", res["text"])
+        self.assertIn("/api/v0/share/content?share_id=abc123", seen[0])
+
+        # 抖音：www 视频页改成分享页地址，并从 _ROUTER_DATA 取出简介和作者
+        dy_html = (
+            "<html><head><title>x - 抖音</title></head><body>"
+            "<script>window._ROUTER_DATA = "
+            '{"loaderData":{"video_(id)/page":{"videoInfoRes":{"item_list":[{"aweme_id":"123","desc":"这是一条抖音视频的简介文字，包含 #标签 内容","author":{"nickname":"测试作者"}}]}}}}'
+            ";</script></body></html>"
+        )
+        dy_urls = []
+
+        def fake_douyin(req, timeout=0):
+            dy_urls.append(req.full_url)
+            return _Resp(dy_html)
+
+        with mock.patch.object(self.dm.urllib.request, "urlopen", side_effect=fake_douyin):
+            dy = self.dm.fetch_link("https://www.douyin.com/video/123")
+        self.assertTrue(dy["ok"])
+        self.assertIn("iesdouyin.com/share/video/123/", dy_urls[0])
+        self.assertEqual(dy["title"], "这是一条抖音视频的简介文字，包含 #标签 内容")
+        self.assertIn("作者：测试作者", dy["text"])
+        self.assertIn("这是一条抖音视频的简介文字", dy["text"])
+
     def test_link_import_saves_item_and_attaches_summary(self) -> None:
         text = "这是一篇网页的正文内容，包含足够多的文字，方便后续用模型做总结。" * 2
         fetched = {

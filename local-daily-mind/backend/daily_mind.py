@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from zoneinfo import ZoneInfo
 
 import backup as backup_mod
@@ -1388,9 +1388,148 @@ def _decode_link_body(raw: bytes, content_type: str) -> str:
     return raw.decode("utf-8", "replace")
 
 
+def _extract_link_url(raw) -> str:
+    """从粘贴的文字里取出第一个 http(s) 链接（抖音/微信分享口令常见）。"""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if re.match(r"^https?://", s, re.I):
+        return s
+    m = re.search(r"https?://[^\s\u4e00-\u9fff\"'<>]+", s, re.I)
+    if not m:
+        return s
+    return m.group(0).rstrip("，。；：！？、,.;:!?）)】]")
+
+
+def _deepseek_share_id(url: str) -> str:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return ""
+    host = (parsed.hostname or "").lower()
+    if host != "chat.deepseek.com":
+        return ""
+    m = re.match(r"^/share/([A-Za-z0-9_-]+)/?$", parsed.path or "")
+    return m.group(1) if m else ""
+
+
+def _read_json_url(api_url: str, headers: dict) -> dict:
+    req = urllib.request.Request(api_url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=LINK_TIMEOUT) as resp:
+        raw = resp.read(LINK_MAX_BYTES)
+    return json.loads(raw.decode("utf-8", "replace"))
+
+
+def _deepseek_share_content(share_id: str) -> dict | None:
+    """DeepSeek 分享页是前端渲染的，正文从它自己的公开接口取。"""
+    headers = {
+        "User-Agent": LINK_USER_AGENT,
+        "Accept": "application/json",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.6",
+        "Accept-Encoding": "identity",
+        "Referer": "https://chat.deepseek.com/share/" + quote(share_id, safe=""),
+    }
+    data = _read_json_url(
+        "https://chat.deepseek.com/api/v0/share/content?share_id=" + quote(share_id, safe=""),
+        headers,
+    )
+    if not isinstance(data, dict):
+        return None
+    biz = (data.get("data") or {}).get("biz_data") or {}
+    messages = biz.get("messages") or []
+    lines = []
+    first_user = ""
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role") or "").upper()
+        label = "用户" if role == "USER" else ("DeepSeek" if role == "ASSISTANT" else "")
+        chunks = []
+        for frag in msg.get("fragments") or []:
+            if not isinstance(frag, dict):
+                continue
+            ftype = str(frag.get("type") or "").upper()
+            if ftype not in ("REQUEST", "RESPONSE"):
+                continue
+            content = str(frag.get("content") or "").strip()
+            if content:
+                chunks.append(content)
+        body = "\n".join(chunks).strip()
+        if body and label:
+            if not first_user and role == "USER":
+                first_user = body
+            lines.append(label + "：\n" + body)
+    text = _normalize_link_text("\n\n".join(lines), LINK_MAX_TEXT)
+    title = _normalize_link_text(str(biz.get("title") or ""), 200)
+    if not title or title.lower() == "shared conversation":
+        first_line = _normalize_link_text(first_user, 80).splitlines()
+        title = first_line[0] if first_line else "DeepSeek 分享对话"
+    if not text:
+        return None
+    return {"title": title, "text": text}
+
+
+def _json_after_marker(text: str, marker: str):
+    i = text.find(marker)
+    if i < 0:
+        return None
+    j = text.find("{", i)
+    if j < 0:
+        return None
+    try:
+        data, _ = json.JSONDecoder().raw_decode(text[j:])
+        return data
+    except (ValueError, TypeError):
+        return None
+
+
+def _find_aweme_item(node, depth: int = 0):
+    if depth > 14:
+        return None
+    if isinstance(node, dict):
+        if node.get("aweme_id") and node.get("desc") is not None:
+            return node
+        for value in node.values():
+            found = _find_aweme_item(value, depth + 1)
+            if found:
+                return found
+    elif isinstance(node, list):
+        for value in node[:80]:
+            found = _find_aweme_item(value, depth + 1)
+            if found:
+                return found
+    return None
+
+
+def _douyin_share_content(html: str) -> dict | None:
+    """抖音分享页把视频信息放在 window._ROUTER_DATA 里（简介、作者）。"""
+    data = _json_after_marker(html, "_ROUTER_DATA")
+    if not data:
+        return None
+    item = _find_aweme_item(data)
+    if not item:
+        return None
+    desc = _normalize_link_text(str(item.get("desc") or ""), LINK_MAX_TEXT)
+    author = ""
+    author_obj = item.get("author")
+    if isinstance(author_obj, dict):
+        author = str(author_obj.get("nickname") or "").strip()
+    if not desc and not author:
+        return None
+    parts = []
+    if author:
+        parts.append("作者：" + author)
+    if desc:
+        parts.append(desc)
+    text = _normalize_link_text("\n\n".join(parts), LINK_MAX_TEXT)
+    lines = desc.splitlines() if desc else []
+    title = (lines[0] if lines else author) or "抖音"
+    return {"title": title[:80], "text": text}
+
+
 def fetch_link(url: str) -> dict:
     """只读取解析一个链接（不改数据）：返回 {ok,url,title,text,site,error}。"""
-    raw_url = str(url or "").strip()
+    raw_url = _extract_link_url(url)
     result = {"ok": False, "url": raw_url, "title": "", "text": "", "site": "", "error": ""}
     if not raw_url:
         result["error"] = "先粘贴一个网页链接"
@@ -1406,8 +1545,39 @@ def fetch_link(url: str) -> dict:
     if scheme not in {"http", "https"} or not site:
         result["error"] = "只支持 http:// 或 https:// 开头的网页链接"
         return result
+    share_id = _deepseek_share_id(raw_url)
+    if share_id:
+        try:
+            got = _deepseek_share_content(share_id)
+        except urllib.error.HTTPError as exc:
+            code = int(getattr(exc, "code", 0) or 0)
+            if code in (401, 403, 404):
+                result["error"] = "这个 DeepSeek 分享链接打不开（可能已失效或被删除），请检查链接后再试"
+            else:
+                result["error"] = f"DeepSeek 分享页返回错误 {code}，抓不到正文；可以直接把文字贴进来"
+            return result
+        except urllib.error.URLError:
+            result["error"] = "现在没网，或打不开这个 DeepSeek 分享链接；请检查网络后再试"
+            return result
+        except TimeoutError:
+            result["error"] = "打开这个 DeepSeek 分享链接超时了，请稍后再试，或直接把文字贴进来"
+            return result
+        except Exception:  # noqa: BLE001
+            result["error"] = "抓不到这个 DeepSeek 分享链接的内容，可以直接把文字贴进来"
+            return result
+        if not got:
+            result["error"] = "这个 DeepSeek 分享链接里没有可读的内容（可能已失效），可以直接把文字贴进来"
+            return result
+        result["title"] = got["title"]
+        result["text"] = got["text"]
+        result["ok"] = True
+        return result
+    fetch_url = raw_url
+    m_dy = re.match(r"^https?://(?:www\.)?douyin\.com/(video|note|slides)/(\d+)", raw_url, re.I)
+    if m_dy:
+        fetch_url = "https://www.iesdouyin.com/share/%s/%s/" % (m_dy.group(1), m_dy.group(2))
     req = urllib.request.Request(
-        raw_url,
+        fetch_url,
         headers={
             "User-Agent": LINK_USER_AGENT,
             "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
@@ -1491,6 +1661,12 @@ def fetch_link(url: str) -> dict:
             return result
         result["title"] = text.splitlines()[0][:80] if text else ""
         result["text"] = text[:LINK_MAX_TEXT]
+        result["ok"] = True
+        return result
+    douyin = _douyin_share_content(decoded)
+    if douyin:
+        result["title"] = douyin["title"]
+        result["text"] = douyin["text"]
         result["ok"] = True
         return result
     parser = _LinkTextExtractor()

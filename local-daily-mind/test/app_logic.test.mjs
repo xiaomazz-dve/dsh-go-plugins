@@ -457,6 +457,8 @@ test('链接导入：网址补全/校验与正文摘要截取', () => {
   assert.equal(Logic.normalizeLinkUrl('sub.example.com'), 'https://sub.example.com')
   assert.equal(Logic.normalizeLinkUrl(''), '')
   assert.equal(Logic.normalizeLinkUrl(null), '')
+  assert.equal(Logic.normalizeLinkUrl('5.20 复制打开抖音，看看这个视频 https://v.douyin.com/abc/ 复制此链接'), 'https://v.douyin.com/abc/')
+  assert.equal(Logic.normalizeLinkUrl('看看这个 https://chat.deepseek.com/share/xyz，推荐'), 'https://chat.deepseek.com/share/xyz')
 
   assert.equal(Logic.isHttpLink('https://example.com/a'), true)
   assert.equal(Logic.isHttpLink('http://example.com'), true)

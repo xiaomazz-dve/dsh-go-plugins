@@ -3901,7 +3901,7 @@
         '<div class="field"><label>网页链接</label><input id="link-url" type="text" value="' + esc(link.url || '') + '" placeholder="https://example.com/article" inputmode="url" autocomplete="off"></div>' +
         (link.error ? '<div class="notice danger" role="alert"><div class="grow">' + esc(link.error) + '</div></div>' : '') +
         '<button type="button" class="btn primary block mt-8" data-act="link-fetch"' + (w.linkLoading ? ' disabled' : '') + '>' + (w.linkLoading ? '正在读取网页…' : '读取链接') + '</button>' +
-        '<p class="tiny muted mt-4">只支持普通文章网页；视频页、需要登录或不让抓取的页面可能读不到，读不到时可以把文字贴进「记一条」。</p>' +
+        '<p class="tiny muted mt-4">支持普通网页、DeepSeek 分享对话、抖音视频简介；需要登录或只能在 App 里看的页面可能读不到，读不到时可以把文字贴进「记一条」。</p>' +
         '<button type="button" class="btn ghost block mt-8" data-act="link-back">← 返回</button>';
       return html;
     }

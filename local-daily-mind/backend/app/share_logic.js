@@ -572,6 +572,9 @@
   function normalizeLinkUrl(raw) {
     var s = String(raw == null ? '' : raw).trim();
     if (!s) return '';
+    // 抖音/微信分享口令里带链接：取出第一个 http(s) 地址
+    var m = s.match(/https?:\/\/[^\s\u4e00-\u9fff"'<>]+/i);
+    if (m) return m[0].replace(/[，。；：！？、,.;:!?）)】\]]+$/, '');
     if (/^https?:\/\//i.test(s)) return s;
     if (/^[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?::\d+)?(?:\/[^\s]*)?$/.test(s)) return 'https://' + s;
     return s;
