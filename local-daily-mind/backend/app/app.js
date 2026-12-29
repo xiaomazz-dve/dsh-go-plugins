@@ -650,7 +650,7 @@
       var lr = await api('/agent/logs?limit=8');
       a.logs = (lr && lr.logs) || [];
     } catch (e) { /* 保留上次结果 */ }
-    render();
+    renderAssistant();
   }
 
   function openAssistant() {
@@ -661,7 +661,7 @@
     a.delConfirm = '';
     a.clearConfirm = false;
     a.stick = true;
-    render();
+    renderAssistant();
     loadAssistantMeta();
   }
 
@@ -670,7 +670,7 @@
     state.assistant.showHistory = false;
     state.assistant.delConfirm = '';
     state.assistant.clearConfirm = false;
-    render();
+    renderAssistant();
   }
 
   // 全局悬浮「AI 助手」入口（可展开 / 收起，记住选择）
@@ -773,12 +773,13 @@
     if (a.showHistory) {
       a.showHistory = false;
       a.delConfirm = ''; a.clearConfirm = false;
-      render();
+      a.stick = true;
+      renderAssistant();
       return;
     }
     if (a.pageMode) {
       agentEnterMain();
-      render();
+      renderAssistant();
       return;
     }
     closeAssistant();
@@ -805,7 +806,7 @@
     return html;
   }
 
-  function assistantHtml() {
+  function assistantHeaderHtml() {
     var a = state.assistant;
     var meta = agentMeta(a.mode);
     var titleHtml = '历史对话';
@@ -813,14 +814,19 @@
       titleHtml = a.pageMode ? esc(meta.label) : (esc(aiName()) + ' · ' + esc(meta.label));
     }
     var subText = a.showHistory ? '只保存在这台手机上' : (a.pageMode ? '独立页面 · ' + meta.hint : meta.hint);
-    var html = '<div class="assistant-panel">';
-    html += '<header class="assistant-head">' +
+    return '<header class="assistant-head" id="assistant-head">' +
       '<button class="icon-btn" data-act="agent-back" aria-label="' + (a.pageMode ? '返回 AI 助手' : '关闭 AI 助手') + '">←</button>' +
       '<div class="grow"><h2>' + titleHtml + '</h2>' +
       '<p class="tiny muted">' + esc(subText) + '</p></div>' +
       (a.messages.length && !a.showHistory ? '<button class="btn small ghost" data-act="agent-new">＋ 新对话</button>' : '') +
       '<button class="btn small ghost" data-act="agent-history">' + (a.showHistory ? '返回' : '历史') + '</button>' +
       '</header>';
+  }
+
+  function assistantHtml() {
+    var a = state.assistant;
+    var html = '<div class="assistant-panel">';
+    html += assistantHeaderHtml();
     if (a.showHistory) {
       html += assistantHistoryHtml();
     } else {
@@ -996,7 +1002,7 @@
   function setAiFabHidden(hidden) {
     state.assistant.fabHidden = !!hidden;
     try { localStorage.setItem(AGENT_FAB_KEY, hidden ? '1' : '0'); } catch (e) { /* ignore */ }
-    render();
+    renderAiFab();
   }
 
   // 悬浮球可拖动：位置存 localStorage（dm_ai_fab_pos），松手吸附最近左右边缘，避开安全区和底部 tabbar
@@ -1150,16 +1156,26 @@
     window.addEventListener('orientationchange', function () { if (state.fabPos) applyAiFabPosition(true); });
   }
 
-  function assistantComposerHtml() {
+  function assistantComposerVisible() {
     var a = state.assistant;
-    if (!agentModelReady() || aiBlock()) return '';
-    var placeholder = a.pending ? '请先确认或取消上面的操作' : '问点什么，或说说想做什么…';
-    var btn = a.loading && !a.pending
+    if (a.showHistory) return false;
+    return !!(agentModelReady() && !aiBlock());
+  }
+
+  function assistantSendButtonHtml() {
+    var a = state.assistant;
+    return a.loading && !a.pending
       ? '<button class="agent-send stop" data-act="agent-stop" aria-label="停止">■</button>'
       : '<button class="agent-send" data-act="agent-send" aria-label="发送"' + (a.pending ? ' disabled' : '') + '>↑</button>';
+  }
+
+  function assistantComposerHtml() {
+    var a = state.assistant;
+    if (!assistantComposerVisible()) return '';
+    var placeholder = a.pending ? '请先确认或取消上面的操作' : '问点什么，或说说想做什么…';
     return '<div class="assistant-composer">' +
       '<textarea id="agent-input" rows="1" maxlength="4000" placeholder="' + esc(placeholder) + '"' + (a.pending ? ' disabled' : '') + '>' + esc(a.input || '') + '</textarea>' +
-      btn + '</div>' +
+      '<span id="agent-send-slot">' + assistantSendButtonHtml() + '</span></div>' +
       '<p class="tiny muted agent-composer-hint">对话和查到的相关记录会发给你配置的模型服务；对话只保存在这台手机。</p>';
   }
 
@@ -1224,6 +1240,19 @@
     }
   }
 
+  // 工具调用真的改了数据（2 级操作成功）且没有跳转动作时，刷新当前主页数据；
+  // 刷新走整页 render，但 render 里用增量 renderAssistant 保留 AI 面板和滚动位置。
+  function agentRunsChangedData(runs) {
+    var hasUiAction = false;
+    var changed = false;
+    (runs || []).forEach(function (r) {
+      if (!r) return;
+      if (r.uiAction) hasUiAction = true;
+      if (Number(r.level) >= 2 && r.status === 'ok') changed = true;
+    });
+    return changed && !hasUiAction;
+  }
+
   async function doAgentSend(text, isRetry) {
     var a = state.assistant;
     var content = String(text == null ? a.input : text) || '';
@@ -1234,16 +1263,17 @@
     var blocked = aiBlock();
     if (blocked) {
       a.error = blocked.message; a.errorKind = blocked.kind;
-      render();
+      renderAssistant();
       return;
     }
     if (!agentModelReady()) {
       a.error = '还没连接 AI 助手。'; a.errorKind = 'model-missing';
-      render();
+      renderAssistant();
       return;
     }
     if (!isRetry) a.messages.push({ role: 'user', content: content });
     a.lastUserMessage = content;
+    var keepInputFocus = !!String(a.input || '').trim();
     a.input = '';
     var inputEl = document.getElementById('agent-input');
     if (inputEl) inputEl.value = '';
@@ -1251,7 +1281,13 @@
     a.stick = true; a.cancelRequested = false;
     var seq = (a.reqSeq || 0) + 1;
     a.reqSeq = seq;
-    render();
+    renderAssistant();
+    if (keepInputFocus) {
+      var inputAfter = document.getElementById('agent-input');
+      if (inputAfter && !inputAfter.disabled) {
+        try { inputAfter.focus({ preventScroll: true }); } catch (err) { /* ignore */ }
+      }
+    }
     var payload = { message: content, mode: a.mode };
     if (a.conversationId) payload.conversationId = a.conversationId;
     var ctx = agentPageContext();
@@ -1261,7 +1297,7 @@
       var res = await api('/agent/chat', { method: 'POST', body: payload });
       if (seq !== a.reqSeq) return;
       a.loading = false; a.sending = false;
-      if (a.cancelRequested) { a.cancelRequested = false; render(); return; }
+      if (a.cancelRequested) { a.cancelRequested = false; renderAssistant(); return; }
       if (res.conversationId) a.conversationId = res.conversationId;
       if (res.mode) a.mode = res.mode;
       if (res.ok) {
@@ -1269,21 +1305,21 @@
         if (res.reply || runs.length) a.messages.push({ role: 'assistant', content: res.reply || '', tools: runs });
         a.pending = res.pending || null;
         a.error = ''; a.errorKind = '';
-        a.stick = true;
-        render();
+        renderAssistant();
         applyAgentUiActions(runs);
+        if (agentRunsChangedData(runs)) refreshCurrent();
       } else {
         if (res.toolRuns && res.toolRuns.length) a.messages.push({ role: 'assistant', content: '', tools: res.toolRuns });
         a.error = res.error || ''; a.errorKind = res.errorKind || '';
         if (res.errorKind === 'unsupported-tools' && a.capability) a.capability.supported = false;
-        render();
+        renderAssistant();
       }
     } catch (e) {
       if (seq !== a.reqSeq) return;
       a.loading = false; a.sending = false;
-      if (a.cancelRequested) { a.cancelRequested = false; render(); return; }
+      if (a.cancelRequested) { a.cancelRequested = false; renderAssistant(); return; }
       a.error = e.message || ''; a.errorKind = e.kind || '';
-      render();
+      renderAssistant();
     }
   }
 
@@ -1292,7 +1328,7 @@
     if (!a.pending || a.loading) return;
     var pid = a.pending.id;
     a.loading = true; a.error = ''; a.errorKind = ''; a.stick = true;
-    render();
+    renderAssistant();
     try {
       var res = await api('/agent/confirm', { method: 'POST', body: { pendingId: pid, approve: !!approve } });
       a.loading = false;
@@ -1302,17 +1338,17 @@
         var runs = res.toolRuns || [];
         if (res.reply || runs.length) a.messages.push({ role: 'assistant', content: res.reply || '', tools: runs });
         if (res.pending) a.pending = res.pending;
-        a.stick = true;
-        render();
+        renderAssistant();
         applyAgentUiActions(runs);
+        if (agentRunsChangedData(runs)) refreshCurrent();
       } else {
         a.error = res.error || ''; a.errorKind = res.errorKind || '';
-        render();
+        renderAssistant();
       }
     } catch (e) {
       a.loading = false; a.pending = null;
       a.error = e.message || ''; a.errorKind = e.kind || '';
-      render();
+      renderAssistant();
     }
   }
 
@@ -1326,7 +1362,7 @@
     } catch (e) { /* 忽略取消失败 */ }
     a.loading = false; a.sending = false; a.pending = null;
     a.error = ''; a.errorKind = '';
-    render();
+    renderAssistant();
   }
 
   function doAgentNew() {
@@ -1337,7 +1373,7 @@
     a.error = ''; a.errorKind = ''; a.input = '';
     a.mode = a.pageMode ? a.pageMode : 'qa';
     a.showHistory = false; a.lastUserMessage = ''; a.stick = true;
-    render();
+    renderAssistant();
     loadAssistantMeta();
     toast('已开始新对话');
   }
@@ -1354,15 +1390,15 @@
       // 跳转模式：进入该模式的独立全屏页（每个模式各自保留自己的对话）
       if (a.pageMode === mode) return;
       agentEnterPage(mode);
-      render();
+      renderAssistant();
       return;
     }
     // 默认：留在当前页直接切换模式，不跳转
     var wasPage = !!a.pageMode;
     if (wasPage) agentEnterMain();
-    if (a.mode === mode) { if (wasPage) render(); return; }
+    if (a.mode === mode) { if (wasPage) renderAssistant(); return; }
     a.mode = mode;
-    render();
+    renderAssistant();
   }
 
   async function doAgentOpenConversation(id) {
@@ -1370,7 +1406,7 @@
     if (!id || a.loading) return;
     a.loading = true; a.showHistory = false; a.error = ''; a.errorKind = '';
     a.delConfirm = ''; a.clearConfirm = false; a.stick = true;
-    render();
+    renderAssistant();
     try {
       var res = await api('/agent/conversation?id=' + encodeURIComponent(id));
       var conv = (res && res.conversation) || {};
@@ -1390,13 +1426,13 @@
       a.errorKind = '';
     }
     a.loading = false;
-    render();
+    renderAssistant();
   }
 
   async function doAgentDeleteConversation(id, confirmed) {
     var a = state.assistant;
     if (!id || a.loading) return;
-    if (!confirmed) { a.delConfirm = id; a.clearConfirm = false; render(); return; }
+    if (!confirmed) { a.delConfirm = id; a.clearConfirm = false; renderAssistant(); return; }
     a.delConfirm = '';
     try {
       await api('/agent/conversation/delete', { method: 'POST', body: { id: id } });
@@ -1411,7 +1447,7 @@
       if (a.savedMain && a.savedMain.conversationId === id) a.savedMain = null;
       a.conversations = (a.conversations || []).filter(function (c) { return c.id !== id; });
       toast('已删除这段对话');
-      render();
+      renderAssistant();
       loadAssistantMeta();
     } catch (e) {
       toast(e.message || '删除失败', true);
@@ -1420,7 +1456,7 @@
 
   async function doAgentClearConversations(confirmed) {
     var a = state.assistant;
-    if (!confirmed) { a.clearConfirm = true; a.delConfirm = ''; render(); return; }
+    if (!confirmed) { a.clearConfirm = true; a.delConfirm = ''; renderAssistant(); return; }
     a.clearConfirm = false;
     try {
       await api('/agent/conversation/delete', { method: 'POST', body: { all: true } });
@@ -1429,7 +1465,7 @@
       a.mode = a.pageMode ? a.pageMode : 'qa';
       a.savedPages = {}; a.savedMain = null;
       toast('已清空历史对话');
-      render();
+      renderAssistant();
       loadAssistantMeta();
     } catch (e) {
       toast(e.message || '清空失败', true);
@@ -2379,6 +2415,117 @@
   }
 
   // ------------------------------------------------------------ render
+  function renderAiFab() {
+    var fabRoot = document.getElementById('ai-fab-root');
+    if (!fabRoot) return;
+    var showFab = !state.assistant.open;
+    fabRoot.style.display = showFab ? '' : 'none';
+    if (!showFab) return;
+    fabRoot.innerHTML = aiFabHtml();
+    if (state.fabPos) {
+      applyAiFabPosition(false);
+    } else {
+      fabRoot.style.left = '';
+      fabRoot.style.top = '';
+      fabRoot.style.right = '';
+      fabRoot.style.bottom = '';
+    }
+  }
+
+  function assistantViewKey() {
+    var a = state.assistant;
+    return (a.open ? 'open' : 'closed') + '|' + (a.showHistory ? 'history' : 'chat') + '|' + (assistantComposerVisible() ? 'composer' : 'nocomposer');
+  }
+
+  // AI 面板增量重绘：只更新 #assistant-root（和悬浮入口），不重建主页面。
+  // 聊天视图内保留输入框 DOM，避免丢焦点/收起键盘；滚动只在原本在底部或刚发送时跟随。
+  function renderAssistant() {
+    var agentRoot = document.getElementById('assistant-root');
+    if (!agentRoot) return;
+    var a = state.assistant;
+    var prevOpen = !!state._renderedAgentOpen;
+    var prevKey = state._renderedAgentKey || '';
+    var nextKey = assistantViewKey();
+    var oldBody = agentRoot.querySelector('.assistant-body');
+    var oldScroll = oldBody ? oldBody.scrollTop : null;
+    var atBottom = false;
+    if (oldBody) {
+      atBottom = Logic.assistantAtBottom
+        ? Logic.assistantAtBottom({ scrollHeight: oldBody.scrollHeight, scrollTop: oldBody.scrollTop, clientHeight: oldBody.clientHeight })
+        : (oldBody.scrollHeight - oldBody.scrollTop - oldBody.clientHeight) <= 48;
+    }
+    var active = document.activeElement;
+    var hadInputFocus = !!(active && active.id === 'agent-input' && agentRoot.contains(active));
+    var selStart = hadInputFocus && typeof active.selectionStart === 'number' ? active.selectionStart : null;
+    var selEnd = hadInputFocus && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
+    var canIncremental = !!(a.open && prevOpen && prevKey === nextKey && !a.showHistory && agentRoot.querySelector('.assistant-panel'));
+    if (canIncremental) {
+      var head = agentRoot.querySelector('#assistant-head');
+      var pillbar = agentRoot.querySelector('#assistant-pillbar');
+      var body = agentRoot.querySelector('.assistant-body');
+      if (head && pillbar && body) {
+        head.outerHTML = assistantHeaderHtml();
+        pillbar.outerHTML = assistantPillBarHtml();
+        body.innerHTML = assistantBodyHtml();
+        if (assistantComposerVisible()) {
+          var ta = agentRoot.querySelector('#agent-input');
+          var slot = agentRoot.querySelector('#agent-send-slot');
+          var placeholder = a.pending ? '请先确认或取消上面的操作' : '问点什么，或说说想做什么…';
+          if (ta) {
+            if (ta.value !== (a.input || '')) ta.value = a.input || '';
+            if (ta.placeholder !== placeholder) ta.placeholder = placeholder;
+            if (ta.disabled !== !!a.pending) ta.disabled = !!a.pending;
+          }
+          if (slot) slot.innerHTML = assistantSendButtonHtml();
+        }
+      } else {
+        canIncremental = false;
+      }
+    }
+    if (!canIncremental) {
+      agentRoot.className = 'assistant-root' + (a.open ? ' open' : '');
+      agentRoot.innerHTML = a.open ? assistantHtml() : '';
+      if (a.open && !prevOpen) {
+        var panelEl = agentRoot.querySelector('.assistant-panel');
+        if (panelEl) panelEl.classList.add('panel-enter');
+      }
+    }
+    state._renderedAgentOpen = !!a.open;
+    state._renderedAgentKey = nextKey;
+    if (a.open) {
+      var newBody = agentRoot.querySelector('.assistant-body');
+      if (newBody) {
+        var target = Logic.assistantScrollTarget
+          ? Logic.assistantScrollTarget({ stick: !!a.stick, showHistory: !!a.showHistory, atBottom: atBottom })
+          : (a.stick ? 'bottom' : (a.showHistory ? 'top' : (atBottom ? 'bottom' : 'preserve')));
+        if (target === 'bottom') {
+          newBody.scrollTop = newBody.scrollHeight;
+          a.stick = false;
+        } else if (target === 'top') {
+          newBody.scrollTop = 0;
+          a.stick = false;
+        } else if (oldScroll != null) {
+          newBody.scrollTop = oldScroll;
+        }
+      }
+      if (hadInputFocus) {
+        var ta2 = agentRoot.querySelector('#agent-input');
+        if (ta2) {
+          var len = (ta2.value || '').length;
+          try {
+            if (document.activeElement !== ta2) ta2.focus({ preventScroll: true });
+            if (selStart !== null) {
+              var s = Math.max(0, Math.min(selStart, len));
+              var e = Math.max(s, Math.min(selEnd === null ? s : selEnd, len));
+              if (typeof ta2.setSelectionRange === 'function') ta2.setSelectionRange(s, e);
+            }
+          } catch (err) { /* ignore */ }
+        }
+      }
+    }
+    renderAiFab();
+  }
+
   function render() {
     var view = document.getElementById('view');
     var sheetRoot = document.getElementById('sheet-root');
@@ -2391,11 +2538,8 @@
     var prevTab = state._renderedTab;
     var scrollY = window.scrollY;
     var prevSheetKey = state._renderedSheetKey;
-    var wasAgentOpen = !!state._renderedAgentOpen;
     var oldSheet = document.querySelector('.sheet');
     var oldSheetScroll = oldSheet ? oldSheet.scrollTop : 0;
-    var oldAgentBody = document.querySelector('.assistant-body');
-    var oldAgentScroll = oldAgentBody ? oldAgentBody.scrollTop : null;
     var keepOpen = {};
     var keepEls = document.querySelectorAll('[data-keep]');
     for (var ki = 0; ki < keepEls.length; ki++) {
@@ -2424,36 +2568,10 @@
       var focusEl = document.getElementById(state.sheet.step === 'confirm2' ? 'bk-clear-cancel2' : 'bk-clear-cancel');
       if (focusEl) { try { focusEl.focus(); } catch (e) { /* ignore */ } }
     }
-    var agentRoot = document.getElementById('assistant-root');
-    if (agentRoot) {
-      agentRoot.className = 'assistant-root' + (state.assistant.open ? ' open' : '');
-      agentRoot.innerHTML = state.assistant.open ? assistantHtml() : '';
-      if (state.assistant.open && !wasAgentOpen) {
-        var panelEl = agentRoot.querySelector('.assistant-panel');
-        if (panelEl) panelEl.classList.add('panel-enter');
-      }
-    }
-    var fabRoot = document.getElementById('ai-fab-root');
-    if (fabRoot) {
-      var showFab = !state.assistant.open;
-      fabRoot.style.display = showFab ? '' : 'none';
-      if (showFab) {
-        fabRoot.innerHTML = aiFabHtml();
-        if (state.fabPos) {
-          applyAiFabPosition(false);
-        } else {
-          fabRoot.style.left = '';
-          fabRoot.style.top = '';
-          fabRoot.style.right = '';
-          fabRoot.style.bottom = '';
-        }
-      }
-    }
     var pickerRoot = document.getElementById('picker-root');
     if (pickerRoot) pickerRoot.innerHTML = state.picker ? pickerHtml() : '';
     state._renderedSheetKey = sheetKey;
     state._renderedTab = state.tab;
-    state._renderedAgentOpen = !!state.assistant.open;
 
     // 回到前台或数据刷新时，保留还没保存的输入（记一条/主题/模型设置等）
     if (Logic.restoreInputs) Logic.restoreInputs(document, snap);
@@ -2468,21 +2586,11 @@
 
     var newSheet = document.querySelector('.sheet');
     if (newSheet && sheetKey && sheetKey === prevSheetKey) newSheet.scrollTop = oldSheetScroll;
-    if (state.assistant.open) {
-      var newAgentBody = document.querySelector('.assistant-body');
-      if (newAgentBody) {
-        if (state.assistant.stick) {
-          newAgentBody.scrollTop = newAgentBody.scrollHeight;
-          state.assistant.stick = false;
-        } else if (oldAgentScroll != null) {
-          newAgentBody.scrollTop = oldAgentScroll;
-        }
-      }
-    }
+    renderAssistant();
     if (prevTab === state.tab) window.scrollTo(0, scrollY);
     else window.scrollTo(0, 0);
 
-    if (activeId) {
+    if (activeId && activeId !== 'agent-input') {
       var el = document.getElementById(activeId);
       if (el) {
         try {
@@ -2736,7 +2844,7 @@
       return '<div class="section-card"><h4>' + esc(section.title || '') + '</h4>' + (section.items || []).map(function (item) {
         var origins = (item.origin || []).map(function (n) { return items[Number(n) - 1]; }).filter(Boolean);
         var chips = origins.map(function (o) {
-          return '<button class="origin-chip" data-act="open-item" data-id="' + esc(o.id) + '">' + esc(sourceLabel(o.source)) + ' · ' + esc(String(o.title || '').slice(0, 14)) + '</button>';
+          return '<button class="origin-chip" data-act="open-item" data-id="' + esc(o.id) + '">' + esc(sourceLabel(o.source)) + ' · ' + esc((linkTitleText(o.title, o.url || '', (o.meta && o.meta.site) || '', '') || '').slice(0, 14)) + '</button>';
         }).join('');
         return '<div class="section-item"><div class="t">' + md(item.title || '') + '</div>' +
           (item.summary ? '<div class="s">' + md(item.summary) + '</div>' : '') +
@@ -2808,6 +2916,10 @@
 
   function itemCardHtml(item) {
     var meta = item.meta || {};
+    var cardTitle = item.title || '未命名记录';
+    if ((item.url || item.kind === 'link') && Logic.linkDisplayTitle) {
+      cardTitle = linkTitleText(item.title, item.url || '', meta.site || '', '未命名记录');
+    }
     var snippet = item.kind === 'conversation' && Logic.conversationSnippet
       ? Logic.conversationSnippet(item)
       : String(item.text || '').replace(/\s+/g, ' ').slice(0, 180);
@@ -2819,7 +2931,7 @@
     return '<div class="item-card" data-id="' + esc(item.id) + '">' +
       '<div class="item-main" data-act="open-item" data-id="' + esc(item.id) + '" role="button">' +
       '<div class="item-meta"><span class="badge" data-source="' + esc(item.source) + '">' + esc(sourceLabel(item.source)) + '</span>' + kind + warn + '<span class="time">' + esc(fmtTime(item.createdAt || item.capturedAt)) + '</span></div>' +
-      '<div class="item-title">' + esc(item.title || '未命名记录') + '</div>' +
+      '<div class="item-title">' + esc(cardTitle) + '</div>' +
       '<p class="item-snippet">' + esc(snippet) + '</p>' + summary + '</div>' +
       '<div class="item-actions">' + wantBtn +
       '<button class="btn tiny ghost" data-act="item-edit" data-id="' + esc(item.id) + '">编辑</button>' +
@@ -2886,7 +2998,7 @@
       if (report.fallbackBySource && report.fallbackBySource.length) {
         html += '<div class="section-card"><h4>按来源列出的原始记录</h4>' + report.fallbackBySource.map(function (g) {
           return '<div class="section-item"><div class="t">' + esc(g.label || sourceLabel(g.source)) + ' · ' + g.items.length + ' 条</div>' + g.items.map(function (it) {
-            return '<div class="s">' + esc(it.title || '') + '</div>';
+            return '<div class="s">' + esc(linkTitleText(it.title, it.url || '', (it.meta && it.meta.site) || '', '')) + '</div>';
           }).join('') + '</div>';
         }).join('') + '</div>';
       }
@@ -3998,7 +4110,11 @@
     var mode = state.thinkMode || 'followup';
     var modes = [['followup', '追问'], ['context', '补充背景'], ['organize', '整理成问题']];
     var meta = item.meta || {};
-    var html = sheetHeader(item.title || '记录',
+    var itemTitle = item.title || '记录';
+    if ((item.url || item.kind === 'link') && Logic.linkDisplayTitle) {
+      itemTitle = linkTitleText(item.title, item.url || '', meta.site || '', '记录');
+    }
+    var html = sheetHeader(itemTitle,
       '<div class="row wrap gap-6" style="margin-bottom:10px"><span class="badge" data-source="' + esc(item.source) + '">' + esc(sourceLabel(item.source)) + '</span>' +
       (item.kind === 'conversation' ? '<span class="badge accent">对话</span>' : '') +
       (meta.truncated ? '<span class="badge warn">中间内容已截断</span>' : '') +
@@ -4008,7 +4124,7 @@
       html += '<div class="notice warn"><div class="grow">这次只存到了标题：' + esc(meta.contentError) + '</div></div>';
     }
     html += '<div class="card">' + (item.kind === 'conversation' ? (conversationTurnsHtml(item.text) || '<div class="pre break">' + esc(item.text || '（这条记录没有正文）') + '</div>') : '<div class="pre break" style="font-size:14px;line-height:1.7">' + esc(item.text || '（这条记录没有正文）') + '</div>') +
-      (item.url ? '<div class="mt-8"><a href="' + esc(item.url) + '" target="_blank" rel="noopener" class="break small">' + esc(item.url) + '</a></div>' : '') + '</div>';
+      (item.url ? '<div class="row wrap gap-6 mt-8"><span class="tiny muted">来源：' + esc(linkSiteText(meta.site, item.url) || '网页') + '</span>' + openLinkBtnHtml(item.url) + '</div>' : '') + '</div>';
 
     html += '<div class="card"><div class="card-head"><div><h3 class="card-title">这条记录的总结</h3><p class="card-sub">把全文发给已配置的模型，总结附在这条记录上，原文保留</p></div>' +
       '<button class="btn small soft" data-act="item-summarize" data-id="' + esc(item.id) + '" ' + (state.summarizeLoading ? 'disabled' : '') + '>' + (state.summarizeLoading ? '总结中…' : (meta.aiSummary ? '重新总结' : '总结这条记录')) + '</button></div>';
@@ -4091,6 +4207,26 @@
       '<button type="button" class="btn-link" data-act="open-collection-tutorial" data-type="' + esc(type) + '">查看自建采集教程 →</button></div></div>';
   }
 
+  // 链接卡片只显示站点友好名（如“抖音”）和“打开原链接”，不把带追踪参数的长网址打印出来。
+  function linkSiteText(site, url) {
+    if (Logic.linkSiteLabel) {
+      var label = Logic.linkSiteLabel(site || url || '');
+      if (label) return label;
+    }
+    return String(site || '').trim();
+  }
+
+  function openLinkBtnHtml(url) {
+    if (!url) return '';
+    if (Logic.isHttpLink && !Logic.isHttpLink(url)) return '';
+    return '<a class="btn small link-open-btn" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">打开原链接 ↗</a>';
+  }
+
+  function linkTitleText(title, url, site, fallback) {
+    var out = Logic.linkDisplayTitle ? Logic.linkDisplayTitle(title, url || '', site || '') : String(title || '').trim();
+    return out || fallback || '';
+  }
+
   function importWizardHtml() {
     var w = state.sheet;
     var stepIndex = { source: 0, guide: 1, input: 2, preview: 3, result: 4 };
@@ -4123,9 +4259,11 @@
       var linkPreview = ensureLinkState(w);
       var chars = linkPreview.text ? String(linkPreview.text).length : 0;
       var previewText = Logic.linkSnippet ? Logic.linkSnippet(linkPreview.text || '', 1200) : String(linkPreview.text || '').slice(0, 1200);
-      html += '<div class="card"><div class="card-head"><div><h3 class="card-title">' + esc(linkPreview.title || '未命名网页') + '</h3>' +
-        '<p class="card-sub">' + esc(linkPreview.site || '') + ' · 正文约 ' + chars + ' 字</p></div></div>' +
-        '<p class="small muted link-url">' + esc(linkPreview.url || '') + '</p>' +
+      var previewSite = linkSiteText(linkPreview.site, linkPreview.url) || '网页';
+      var previewTitle = linkTitleText(linkPreview.title, linkPreview.url, linkPreview.site, '未命名网页');
+      html += '<div class="card"><div class="card-head"><div><h3 class="card-title">' + esc(previewTitle) + '</h3>' +
+        '<p class="card-sub">' + esc(previewSite) + ' · 正文约 ' + chars + ' 字</p></div></div>' +
+        '<div class="row wrap gap-6" style="margin-bottom:8px">' + openLinkBtnHtml(linkPreview.url) + '</div>' +
         '<div class="link-preview-box">' + esc(previewText) + '</div></div>' +
         (w.error ? '<div class="notice danger" role="alert"><div class="grow">' + esc(w.error) + '</div></div>' : '') +
         '<div class="notice info"><div class="grow">保存时会重新抓取全文并存入收件箱；「保存并总结」会把网页正文发给你配置的模型，总结附在记录上，原文保留。</div></div>' +
@@ -4139,13 +4277,17 @@
       var doneItem = linkDone.item || {};
       var summary = String(linkDone.summary || '');
       var summaryError = String(linkDone.summaryError || '');
+      var doneUrl = linkDone.url || doneItem.url || '';
+      var doneSite = linkSiteText(linkDone.site || (doneItem.meta && doneItem.meta.site) || '', doneUrl) || '网页';
+      var doneTitle = linkTitleText(doneItem.title || linkDone.title, doneUrl, linkDone.site || (doneItem.meta && doneItem.meta.site) || '', '网页记录');
       html += '<div class="empty" style="padding:14px 4px 8px"><div class="empty-icon">' + (summary ? '✨' : '✅') + '</div>' +
         '<div class="empty-title">' + (summary ? '已保存并总结' : '已保存到收件箱') + '</div>' +
         '<div class="empty-text">' + (summary ? '总结已附在这条记录上，原文保留。' : (summaryError ? '记录已保存，但总结没成功。' : '之后也可以在记录里再点「总结这条记录」。')) + '</div></div>';
-      html += '<div class="card"><div class="card-head"><div><h3 class="card-title">' + esc(doneItem.title || linkDone.title || '网页记录') + '</h3>' +
-        '<p class="card-sub">链接导入' + (linkDone.site ? ' · ' + esc(linkDone.site) : '') + '</p></div></div>' +
+      html += '<div class="card"><div class="card-head"><div><h3 class="card-title">' + esc(doneTitle) + '</h3>' +
+        '<p class="card-sub">链接导入 · ' + esc(doneSite) + '</p></div></div>' +
         (summary ? '<div class="ai-summary">' + md(summary) + '</div>' : '') +
         (summaryError ? '<div class="notice warn mt-8"><div class="grow">总结没成功：' + esc(summaryError) + '。记录已保存，可以到收件箱里点「总结这条记录」再试。</div></div>' : '') +
+        (doneUrl ? '<div class="row wrap gap-6 mt-8">' + openLinkBtnHtml(doneUrl) + '</div>' : '') +
         (doneItem.id ? '<button type="button" class="btn small mt-8" data-act="link-open-item" data-id="' + esc(doneItem.id) + '">查看这条记录</button>' : '') +
         '</div>' +
         knownAppLinkNoticeHtml(linkDone.url || doneItem.url || '') +
@@ -4449,7 +4591,8 @@
   function clipboardBannerHtml() {
     var p = state.clipboard.pending;
     if (!p) return '';
-    return '<div class="notice info clipboard-banner"><div class="grow">检测到剪贴板链接：<span class="break">' + esc(p.short || p.url || '') + '</span></div>' +
+    var site = Logic.linkSiteLabel ? (Logic.linkSiteLabel(p.url || '') || '网页') : '网页';
+    return '<div class="notice info clipboard-banner"><div class="grow">检测到剪贴板链接：<span class="break">' + esc(site) + '</span></div>' +
       '<button type="button" class="btn small primary" data-act="clipboard-import">导入</button>' +
       '<button type="button" class="btn small" data-act="clipboard-ignore">忽略</button></div>';
   }
@@ -4737,7 +4880,7 @@
   function relatedHtml(related) {
     if (!related || !related.length) return '';
     return '<details class="card" style="padding:10px 13px"><summary>生成时参考的原始记录（' + related.length + '）</summary>' + related.map(function (it) {
-      return '<div class="section-item"><div class="t">' + esc(it.title || '') + '</div><div class="s muted">' + esc(it.label || sourceLabel(it.source)) + ' · ' + esc(String(it.text || '').slice(0, 100)) + '</div></div>';
+      return '<div class="section-item"><div class="t">' + esc(linkTitleText(it.title, it.url || '', (it.meta && it.meta.site) || '', '')) + '</div><div class="s muted">' + esc(it.label || sourceLabel(it.source)) + ' · ' + esc(String(it.text || '').slice(0, 100)) + '</div></div>';
     }).join('') + '</details>';
   }
 
@@ -4859,7 +5002,8 @@
       state.assistant.showHistory = !state.assistant.showHistory;
       state.assistant.delConfirm = '';
       state.assistant.clearConfirm = false;
-      render();
+      state.assistant.stick = !state.assistant.showHistory;
+      renderAssistant();
       if (state.assistant.showHistory) loadAssistantMeta();
       return;
     }
@@ -4875,9 +5019,9 @@
     if (act === 'agent-open-conv') { doAgentOpenConversation(el.dataset.id); return; }
     if (act === 'agent-del-conv') { doAgentDeleteConversation(el.dataset.id, false); return; }
     if (act === 'agent-del-confirm') { doAgentDeleteConversation(el.dataset.id, true); return; }
-    if (act === 'agent-del-cancel') { state.assistant.delConfirm = ''; render(); return; }
-    if (act === 'agent-clear-ask') { state.assistant.clearConfirm = true; state.assistant.delConfirm = ''; render(); return; }
-    if (act === 'agent-clear-cancel') { state.assistant.clearConfirm = false; render(); return; }
+    if (act === 'agent-del-cancel') { state.assistant.delConfirm = ''; renderAssistant(); return; }
+    if (act === 'agent-clear-ask') { state.assistant.clearConfirm = true; state.assistant.delConfirm = ''; renderAssistant(); return; }
+    if (act === 'agent-clear-cancel') { state.assistant.clearConfirm = false; renderAssistant(); return; }
     if (act === 'agent-clear-confirm') { doAgentClearConversations(true); return; }
     if (act === 'ai-fab-hide') { setAiFabHidden(true); return; }
     if (act === 'ai-fab-show') { setAiFabHidden(false); return; }

@@ -878,6 +878,13 @@ input[type="number"] { -moz-appearance: textfield; }
 
 .app-link-notice .btn-link { padding: 0; font-size: 12.5px; }
 
+/* 链接卡片：不显示原始长网址，只留“打开原链接”按钮 */
+a.btn { text-decoration: none; }
+.link-open-btn { flex: none; }
+
+/* AI 助手发送按钮槽位：增量重绘只换按钮，不重建输入框 */
+.assistant-composer #agent-send-slot { flex: none; display: inline-flex; align-items: flex-end; }
+
 /* 教程 Markdown（自建采集） */
 .tutorial-md {
   background: #fff;

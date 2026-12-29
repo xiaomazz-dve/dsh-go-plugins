@@ -284,6 +284,27 @@
     return '你好，我是你的' + (name || 'AI 助手') + '，可以帮你导入记录、整理内容、管理待办，不会操作直接问我。';
   }
 
+  // ------------------------------------------------------------ AI 面板增量渲染纯逻辑
+  // 消息列表是否已经在底部（留一点余量，避免滚动位置差几像素就判定为“不在底部”）。
+  function assistantAtBottom(input, threshold) {
+    if (!input) return false;
+    var h = Number(input.scrollHeight) || 0;
+    var top = Number(input.scrollTop) || 0;
+    var vh = Number(input.clientHeight) || 0;
+    var gap = Number(threshold);
+    if (!isFinite(gap) || gap < 0) gap = 48;
+    return (h - top - vh) <= gap;
+  }
+
+  // 增量重绘后消息列表的滚动目标：底部 / 顶部（历史列表） / 保持原位置（用户在读旧消息）。
+  function assistantScrollTarget(input) {
+    input = input || {};
+    if (input.stick) return 'bottom';
+    if (input.showHistory) return 'top';
+    if (input.atBottom) return 'bottom';
+    return 'preserve';
+  }
+
   // ------------------------------------------------------------ 离线语音包（阶段 4.2）
   // 播报引擎：系统语音 / 离线语音包
   function voiceEngineOptions() {
@@ -603,6 +624,62 @@
     var n = Number(limit) > 0 ? Math.floor(Number(limit)) : 600;
     if (s.length <= n) return s;
     return s.slice(0, n) + '…';
+  }
+
+  // ------------------------------------------------------------ 链接显示的友好信息
+  // 从完整网址或站点名里取出主机名（去掉协议、路径参数、www.）；取不到返回空字符串。
+  function linkHost(value) {
+    var s = String(value == null ? '' : value).trim();
+    if (!s) return '';
+    var host = '';
+    var m = /^[a-z][a-z0-9+.-]*:\/\/([^\/?#]+)/i.exec(s);
+    if (m) {
+      host = m[1];
+    } else if (/^[A-Za-z0-9.-]+(?::\d+)?(?:[\/?#]|$)/.test(s)) {
+      host = s.split(/[\/?#]/)[0];
+    } else {
+      return '';
+    }
+    host = host.replace(/^[^@]*@/, '').replace(/:\d+$/, '').toLowerCase();
+    while (host.indexOf('www.') === 0) host = host.slice(4);
+    if (!host || host.indexOf('.') === -1) return '';
+    return host;
+  }
+
+  // 站点/域名 → 手机上好认的名字；未知域名只显示去掉 www. 的主机名（不带路径和追踪参数）。
+  function linkSiteLabel(value) {
+    var host = linkHost(value);
+    if (!host) return '';
+    var rules = [
+      { suffix: ['douyin.com', 'iesdouyin.com', 'douyin.cn'], label: '抖音' },
+      { suffix: ['deepseek.com'], label: 'DeepSeek' },
+      { suffix: ['grok.com'], label: 'Grok' },
+      { suffix: ['x.com', 'twitter.com'], label: 'X' },
+      { suffix: ['dedao.cn', 'biji.com'], label: '得到大脑' },
+      { suffix: ['mp.weixin.qq.com'], label: '微信公众号' },
+      { suffix: ['weixin.qq.com'], label: '微信' },
+      { suffix: ['bilibili.com', 'b23.tv'], label: '哔哩哔哩' },
+      { suffix: ['zhihu.com'], label: '知乎' },
+      { suffix: ['xiaohongshu.com', 'xhslink.com'], label: '小红书' },
+      { suffix: ['youtube.com', 'youtu.be'], label: 'YouTube' },
+      { suffix: ['github.com'], label: 'GitHub' }
+    ];
+    for (var i = 0; i < rules.length; i++) {
+      for (var j = 0; j < rules[i].suffix.length; j++) {
+        var suffix = rules[i].suffix[j];
+        if (host === suffix || host.slice(-(suffix.length + 1)) === '.' + suffix) return rules[i].label;
+      }
+    }
+    return host;
+  }
+
+  // 链接记录的标题若是原始网址，不直接展示（会把追踪参数露出来），改成来源说明。
+  function linkDisplayTitle(title, url, site) {
+    var t = String(title == null ? '' : title).trim();
+    if (!t) return '';
+    if (!/^https?:\/\//i.test(t)) return t;
+    var label = linkSiteLabel(site || url || t);
+    return label ? ('来自' + label + '的链接') : '网页链接';
   }
 
   // 把 AI 回复里的轻量 Markdown 转成安全 HTML：先整体转义，再只转换少量安全标记。
@@ -1131,6 +1208,9 @@
     normalizeLinkUrl: normalizeLinkUrl,
     isHttpLink: isHttpLink,
     linkSnippet: linkSnippet,
+    linkHost: linkHost,
+    linkSiteLabel: linkSiteLabel,
+    linkDisplayTitle: linkDisplayTitle,
     buildShareItem: buildShareItem,
     backAction: backAction,
     parseTemperature: parseTemperature,
@@ -1157,6 +1237,8 @@
     voiceSpeakText: voiceSpeakText,
     voiceAutoSend: voiceAutoSend,
     agentWelcomeText: agentWelcomeText,
+    assistantAtBottom: assistantAtBottom,
+    assistantScrollTarget: assistantScrollTarget,
     voiceEngineOptions: voiceEngineOptions,
     parseVoiceEngine: parseVoiceEngine,
     voiceEngineLabel: voiceEngineLabel,

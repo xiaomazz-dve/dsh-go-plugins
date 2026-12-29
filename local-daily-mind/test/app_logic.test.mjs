@@ -811,3 +811,116 @@ test('自建采集教程：Markdown 渲染标题/列表/段落/代码/链接并�
   assert.equal(Logic.tutorialHtml(''), '')
   assert.equal(Logic.tutorialHtml(null), '')
 })
+
+// ------------------------------------------------------------ 链接显示与 AI 跳屏修复
+test('链接显示：站点友好名与不裸露原始长网址的标题', () => {
+  assert.equal(Logic.linkHost('https://v.douyin.com/abc?u_code=1&did=2'), 'v.douyin.com')
+  assert.equal(Logic.linkHost('https://www.douyin.com/video/123'), 'douyin.com')
+  assert.equal(Logic.linkHost('chat.deepseek.com/share/xyz'), 'chat.deepseek.com')
+  assert.equal(Logic.linkHost('http://example.com:8080/a'), 'example.com')
+  assert.equal(Logic.linkHost(''), '')
+  assert.equal(Logic.linkHost('不是网址'), '')
+
+  assert.equal(Logic.linkSiteLabel('https://v.douyin.com/abc?u_code=1'), '抖音')
+  assert.equal(Logic.linkSiteLabel('iesdouyin.com'), '抖音')
+  assert.equal(Logic.linkSiteLabel('chat.deepseek.com'), 'DeepSeek')
+  assert.equal(Logic.linkSiteLabel('www.dedao.cn'), '得到大脑')
+  assert.equal(Logic.linkSiteLabel('mp.weixin.qq.com'), '微信公众号')
+  assert.equal(Logic.linkSiteLabel('b23.tv'), '哔哩哔哩')
+  assert.equal(Logic.linkSiteLabel('www.example.com/article'), 'example.com')
+  assert.equal(Logic.linkSiteLabel(''), '')
+
+  assert.equal(
+    Logic.linkDisplayTitle('https://v.douyin.com/abc?u_code=1', 'https://v.douyin.com/abc', 'v.douyin.com'),
+    '来自抖音的链接'
+  )
+  assert.equal(Logic.linkDisplayTitle('正常标题', 'https://example.com', 'example.com'), '正常标题')
+  assert.equal(Logic.linkDisplayTitle('', 'https://example.com', 'example.com'), '')
+  assert.equal(Logic.linkDisplayTitle('http://unknown.example/abc', '', ''), '来自unknown.example的链接')
+})
+
+test('AI 助手滚动：只在底部或刚发送时跟随，读旧消息时不跳', () => {
+  assert.equal(Logic.assistantAtBottom({ scrollHeight: 1000, scrollTop: 600, clientHeight: 400 }), true)
+  assert.equal(Logic.assistantAtBottom({ scrollHeight: 1000, scrollTop: 570, clientHeight: 400 }), true) // 30px 内算底部
+  assert.equal(Logic.assistantAtBottom({ scrollHeight: 1000, scrollTop: 550, clientHeight: 400 }), false) // 50px 不算
+  assert.equal(Logic.assistantAtBottom({ scrollHeight: 1000, scrollTop: 0, clientHeight: 400 }), false)
+  assert.equal(Logic.assistantAtBottom(null), false)
+
+  assert.equal(Logic.assistantScrollTarget({ stick: true, showHistory: false, atBottom: false }), 'bottom')
+  assert.equal(Logic.assistantScrollTarget({ stick: false, showHistory: false, atBottom: true }), 'bottom')
+  assert.equal(Logic.assistantScrollTarget({ stick: false, showHistory: false, atBottom: false }), 'preserve')
+  assert.equal(Logic.assistantScrollTarget({ stick: false, showHistory: true, atBottom: true }), 'top')
+  assert.equal(Logic.assistantScrollTarget({ stick: true, showHistory: true, atBottom: false }), 'bottom')
+  assert.equal(Logic.assistantScrollTarget(null), 'preserve')
+})
+
+// 源码级回归：链接卡片不再把原始长网址写进用户可见文本；AI 流程只走增量重绘。
+const appSource = readFileSync(new URL('../backend/app/app.js', import.meta.url), 'utf8')
+
+function appFunctionBody(name) {
+  const re = new RegExp('(?:async\\s+)?function\\s+' + name + '\\s*\\([^)]*\\)\\s*\\{')
+  const match = re.exec(appSource)
+  if (!match) return ''
+  let depth = 0
+  for (let i = match.index + match[0].length - 1; i < appSource.length; i++) {
+    const ch = appSource[i]
+    if (ch === '{') depth++
+    else if (ch === '}') {
+      depth--
+      if (depth === 0) return appSource.slice(match.index, i + 1)
+    }
+  }
+  return ''
+}
+
+test('链接卡片：不再输出原始长网址，改用来源友好名和打开原链接按钮', () => {
+  assert.equal(appSource.includes('class="small muted link-url"'), false)
+  assert.equal(appSource.includes("esc(linkPreview.url || '')"), false)
+  assert.equal(appSource.includes('rel="noopener" class="break small">' + "' + esc(item.url)"), false)
+  assert.ok(appSource.includes('function openLinkBtnHtml'))
+  assert.ok(appSource.includes('function linkSiteText'))
+  assert.ok(appSource.includes('linkDisplayTitle'))
+  const preview = appFunctionBody('importWizardHtml')
+  assert.ok(preview.includes('openLinkBtnHtml(linkPreview.url)'))
+  assert.ok(preview.includes('previewSite'))
+  const itemSheet = appFunctionBody('itemSheetHtml')
+  assert.ok(itemSheet.includes('openLinkBtnHtml(item.url)'))
+  assert.equal(itemSheet.includes("esc(item.url) + '</a>"), false)
+})
+
+test('AI 面板：发送/回复/确认/元数据只走 renderAssistant，不整页 render()', () => {
+  const aiFns = [
+    'loadAssistantMeta', 'openAssistant', 'closeAssistant', 'doAgentSend', 'doAgentConfirm',
+    'doAgentStop', 'doAgentNew', 'doAgentSetMode', 'doAgentOpenConversation',
+    'doAgentDeleteConversation', 'doAgentClearConversations', 'agentHeaderBack'
+  ]
+  for (const name of aiFns) {
+    const body = appFunctionBody(name)
+    assert.ok(body.length > 0, name + ' 函数不存在')
+    assert.equal(/\brender\s*\(/.test(body), false, name + ' 不应再整页 render()')
+  }
+  assert.ok(appFunctionBody('doAgentSend').includes('renderAssistant()'))
+  assert.ok(appFunctionBody('doAgentConfirm').includes('renderAssistant()'))
+  assert.ok(appFunctionBody('loadAssistantMeta').includes('renderAssistant()'))
+  assert.ok(appFunctionBody('openAssistant').includes('renderAssistant()'))
+  assert.ok(appFunctionBody('closeAssistant').includes('renderAssistant()'))
+  // 工具改了数据时刷新主页面数据，但刷新路径通过 renderAssistant 保住 AI 面板
+  assert.ok(appFunctionBody('doAgentSend').includes('refreshCurrent()'))
+  assert.ok(appFunctionBody('doAgentConfirm').includes('refreshCurrent()'))
+  assert.ok(appSource.includes('function agentRunsChangedData'))
+
+  const assistantRender = appFunctionBody('renderAssistant')
+  assert.ok(assistantRender.includes("getElementById('assistant-root')"))
+  assert.ok(assistantRender.includes('#assistant-head'))
+  assert.ok(assistantRender.includes('#assistant-pillbar'))
+  assert.ok(assistantRender.includes('#agent-input'))
+  assert.ok(assistantRender.includes('assistantAtBottom'))
+  assert.ok(assistantRender.includes('assistantScrollTarget'))
+  assert.ok(assistantRender.includes('panel-enter'))
+
+  // 整页 render 只把 AI 面板交给增量路径，不再自己重建 #assistant-root
+  const fullRender = appFunctionBody('render')
+  assert.ok(fullRender.includes('renderAssistant()'))
+  assert.equal(fullRender.includes('agentRoot.innerHTML'), false)
+  assert.equal(fullRender.includes("getElementById('assistant-root')"), false)
+})
