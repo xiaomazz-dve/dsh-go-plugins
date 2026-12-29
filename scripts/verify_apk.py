@@ -103,7 +103,7 @@ def parse_badging(text: str) -> dict:
         result["version_code"] = pkg.group(2)
         result["version_name"] = pkg.group(3)
     for key, pattern in (
-        ("min_sdk", r"sdkVersion:'([^']+)'"),
+        ("min_sdk", r"(?:minSdkVersion|sdkVersion):'([^']+)'"),
         ("target_sdk", r"targetSdkVersion:'([^']+)'"),
         ("label", r"application-label:'([^']+)'"),
         ("native_code", r"native-code: '([^']+)'"),
