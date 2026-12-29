@@ -1,4 +1,4 @@
-/* 每日大脑 · 独立应用前端（由本机 Python 后台提供） */
+/* 今日大脑 · 独立应用前端（由本机 Python 后台提供） */
 (function () {
   'use strict';
 
@@ -349,7 +349,7 @@
     try {
       res = await fetch(path, init);
     } catch (e) {
-      throw new Error('连不上本机每日大脑后台');
+      throw new Error('连不上本机今日大脑后台');
     }
     var data = null;
     try { data = await res.json(); } catch (e) { data = null; }
@@ -1773,9 +1773,20 @@
     var check = state.collectionCheck && state.collectionCheck.dedao;
     if (check && !check.loading && check.available === true && !view.sourceReady) {
       view.sourceReady = true;
-      view.badgeText = '已连接';
-      view.statusText = '已连接，可以采集得到大脑笔记';
+    }
+    var dsState = state.dedaoSettings || {};
+    if (dsState.testResult && dsState.testResult.ok) {
+      // 只有这次真的测试成功了，才显示“连接正常”。
+      view.connected = true;
+      view.sourceReady = true;
+      view.badgeText = '连接正常';
+      view.statusText = '连接正常，可以采集得到大脑笔记';
       view.tone = 'good';
+    } else if (dsState.testResult && !dsState.testResult.ok) {
+      view.connected = false;
+      view.badgeText = view.hasApiKey ? '测试未通过' : '需配置 API Key';
+      view.statusText = '测试没通过，看下面的提示';
+      view.tone = 'warn';
     }
     return view;
   }
@@ -1828,13 +1839,20 @@
     var clientId = clientEl ? String(clientEl.value || '').trim() : '';
     var view = dedaoView();
     if (!key && !view.hasApiKey) { toast('先粘贴得到大脑 API Key', true); return; }
+    if (key && /^[0-9a-fA-F]{24}$/.test(key)) {
+      toast('这看起来是 Key ID（24 位编号），不是 API Key；请填创建时显示的完整密钥', true);
+      return;
+    }
     var payload = { clientId: clientId };
     if (key) payload.apiKey = key;
     ds.saving = true;
     ds.error = '';
     ds.testResult = null;
     state.collectionCheck.dedao = null;
-    render();
+    var busySave = document.querySelector('[data-act="dedao-save"]');
+    var busyTest = document.querySelector('[data-act="dedao-test"]');
+    if (busySave) { busySave.disabled = true; busySave.textContent = '保存中…'; }
+    if (busyTest) busyTest.disabled = true;
     try {
       var res = await api('/dedao/settings', { method: 'POST', body: payload });
       if (res && res.ok === false) {
@@ -1855,7 +1873,6 @@
       if (savedClientEl) savedClientEl.value = String((ds.data && ds.data.clientId) || '');
       render();
       toast(key ? '已保存得到大脑 API Key' : (clientId ? '已保存 Client ID' : '已清除自定义 Client ID'));
-      await refreshDedaoAfterChange();
     } catch (e) {
       ds.saving = false;
       ds.error = (e && e.message) || '保存失败';
@@ -1891,7 +1908,6 @@
       if (clearedClientEl) clearedClientEl.value = String((ds.data && ds.data.clientId) || '');
       render();
       toast('已清除得到大脑 API Key');
-      await refreshDedaoAfterChange();
     } catch (e) {
       ds.saving = false;
       ds.error = (e && e.message) || '清除失败';
@@ -1917,7 +1933,11 @@
     ds.testResult = null;
     ds.error = '';
     state.collectionCheck.dedao = null;
-    render();
+    // 测试时只改按钮，不整页重绘，避免页面跳动
+    var testBtn = document.querySelector('[data-act="dedao-test"]');
+    if (testBtn) { testBtn.disabled = true; testBtn.textContent = '测试中…'; }
+    var saveBtn = document.querySelector('[data-act="dedao-save"]');
+    if (saveBtn) saveBtn.disabled = true;
     try {
       var res = await api('/dedao/test', { method: 'POST', body: {} });
       ds.testing = false;
@@ -1928,11 +1948,9 @@
       render();
       if (ok) {
         toast((res && res.message) ? ('连接成功：' + res.message) : '测试连接成功');
-        await refreshDedaoAfterChange();
       } else {
         var msg = (res && (res.error || res.message)) || '请检查 API Key 后重试';
         toast('测试连接失败：' + msg, true);
-        await refreshDedaoAfterChange();
       }
     } catch (e) {
       ds.testing = false;
@@ -2578,6 +2596,9 @@
     var prevSheetKey = state._renderedSheetKey;
     var oldSheet = document.querySelector('.sheet');
     var oldSheetScroll = oldSheet ? oldSheet.scrollTop : 0;
+    var oldAnchor = oldSheet ? oldSheet.querySelector('[data-scroll-anchor]') : null;
+    var oldAnchorKey = oldAnchor ? oldAnchor.getAttribute('data-scroll-anchor') : '';
+    var oldAnchorTop = oldAnchor ? oldAnchor.getBoundingClientRect().top : null;
     var keepOpen = {};
     var keepEls = document.querySelectorAll('[data-keep]');
     for (var ki = 0; ki < keepEls.length; ki++) {
@@ -2623,7 +2644,17 @@
     }
 
     var newSheet = document.querySelector('.sheet');
-    if (newSheet && sheetKey && sheetKey === prevSheetKey) newSheet.scrollTop = oldSheetScroll;
+    if (newSheet && sheetKey && sheetKey === prevSheetKey) {
+      newSheet.scrollTop = oldSheetScroll;
+      // 结果提示出现在按钮下方时，保持所操作的按钮在屏幕上的位置不变，避免“页面跳”
+      if (oldAnchorTop !== null && oldAnchorKey) {
+        var newAnchor = newSheet.querySelector('[data-scroll-anchor="' + oldAnchorKey + '"]');
+        if (newAnchor) {
+          var shift = newAnchor.getBoundingClientRect().top - oldAnchorTop;
+          if (Math.abs(shift) > 0.5) newSheet.scrollTop = Math.max(0, newSheet.scrollTop + shift);
+        }
+      }
+    }
     renderAssistant();
     if (prevTab === state.tab) window.scrollTo(0, scrollY);
     else window.scrollTo(0, 0);
@@ -4279,7 +4310,7 @@
         '<div class="row" style="gap:8px"><button class="btn primary grow" data-act="import-source" data-source="deepseek">DeepSeek</button>' +
         '<button class="btn primary grow" data-act="import-source" data-source="grok">Grok</button></div>' +
         '<p class="tiny muted mt-8">一次选一个。导出后在这里选文件，解析时会自动识别是 DeepSeek 还是 Grok 导出，并自动区分新增和重复。</p>' +
-        '<p class="tiny muted mt-4">要导入链接内容：先在得到大脑 App 里生成笔记，再到「采集 → 得到大脑」连接并采集；每日大脑不再直接粘贴链接读取。</p>' +
+        '<p class="tiny muted mt-4">要导入链接内容：先在得到大脑 App 里生成笔记，再到「采集 → 得到大脑」连接并采集；今日大脑不再直接粘贴链接读取。</p>' +
         '<button class="btn ghost block mt-8" data-act="close-sheet">取消</button>';
       return html;
     }
@@ -4493,7 +4524,7 @@
       if (c.id === 'import-file') {
         html += '<button type="button" class="btn small primary mt-8" data-act="import-open">导入聊天记录</button>';
       } else if (c.id === 'share') {
-        html += '<div class="tiny muted mt-4">在其它 App 里选择「分享」→「每日大脑」即可，内容会自动进入收件箱。</div>';
+        html += '<div class="tiny muted mt-4">在其它 App 里选择「分享」→「今日大脑」即可，内容会自动进入收件箱。</div>';
       } else if (c.id === 'manual') {
         html += '<button type="button" class="btn small primary mt-8" data-act="open-add">记一条</button>';
       }
@@ -4538,7 +4569,7 @@
     var html = '<div class="dedao-connect" data-dedao-connect="1">';
     html += '<div class="row between top"><div class="grow"><div class="source-name">连接得到大脑</div>' +
       '<div class="tiny muted">在得到大脑 App 里把链接/内容整理成笔记，这里填 API Key（自建应用再填 Client ID）后只读采集笔记</div></div>' +
-      '<span class="badge ' + (view.sourceReady ? 'good' : 'warn') + '">' + esc(view.badgeText) + '</span></div>';
+      '<span class="badge ' + (view.tone === 'good' ? 'good' : 'warn') + '">' + esc(view.badgeText) + '</span></div>';
     if (ds.loading && !ds.loaded) {
       html += '<div class="tiny muted mt-8"><span class="loading"></span> 正在读取连接状态…</div>';
       return html + '</div>';
@@ -4547,28 +4578,28 @@
     html += '<div class="small mt-8">' + esc(view.statusText) + '</div>';
     if (view.hasApiKey) html += '<div class="tiny muted mt-4">已保存的 API Key：' + esc(view.apiKeyHint || '••••') + '</div>';
     if (view.message) {
-      html += '<div class="notice ' + (view.sourceReady ? 'good' : 'warn') + ' mt-8"><div class="grow">' + esc(view.message) + '</div></div>';
+      html += '<div class="notice ' + (view.tone === 'good' ? 'good' : 'warn') + ' mt-8"><div class="grow">' + esc(view.message) + '</div></div>';
     }
+    html += '<div class="field" style="margin-top:10px"><label>API Key</label>' +
+      '<input id="dedao-api-key" type="password" placeholder="粘贴得到大脑 API Key" autocomplete="off" autocapitalize="off" spellcheck="false">' +
+      '<div class="hint">只保存在这台手机上；保存后输入框会清空，以后只显示掩码（如 ' + esc(view.apiKeyHint || '••••1234') + '）。这里填创建 API Key 时显示的完整密钥（通常很长），不要填 Key ID（24 位编号）。</div></div>' +
+      '<div class="field"><label>Client ID（可选）</label>' +
+      '<input id="dedao-client-id" type="text" value="' + esc(view.clientId || '') + '" placeholder="留空使用默认应用；自建应用的填 cli_ 开头的 Client ID" autocomplete="off" autocapitalize="off" spellcheck="false">' +
+      '<div class="hint">用 getnote 命令行登录拿到的 Key，只填 API Key 即可；如果你在得到大脑开放平台自己创建应用并生成 API Key，请把该应用的 Client ID（cli_ 开头）填在这里。Client ID 不是密钥，会保存在这台手机上，下次会显示。</div>' +
+      (view.defaultClientId ? '<div class="tiny muted mt-4">留空时使用默认应用的 Client ID：' + esc(view.defaultClientId) + '</div>' : '') +
+      '</div>' +
+      '<div class="row wrap gap-6" style="margin-top:8px" data-scroll-anchor="dedao-actions">' +
+      '<button type="button" class="btn small primary" data-act="dedao-save"' + ((ds.saving || ds.testing) ? ' disabled' : '') + '>' + (ds.saving ? '保存中…' : '保存') + '</button>' +
+      '<button type="button" class="btn small" data-act="dedao-test"' + ((ds.saving || ds.testing) ? ' disabled' : '') + '>' + (ds.testing ? '测试中…' : '测试连接') + '</button>' +
+      (view.hasApiKey ? '<button type="button" class="btn small ghost danger-text" data-act="dedao-clear"' + (ds.saving ? ' disabled' : '') + '>清除</button>' : '') +
+      '<a class="btn small" href="' + esc(view.keyUrl) + '" target="_blank" rel="noopener noreferrer">去获取 API Key ↗</a>' +
+      '</div>';
     if (ds.testResult) {
       var tr = ds.testResult;
       html += '<div class="notice ' + (tr.ok ? 'good' : 'warn') + ' mt-8"><div class="grow">' +
         (tr.ok ? ('测试连接成功' + (tr.message ? '：' + esc(tr.message) : '')) : ('测试连接失败：' + esc(tr.error || tr.message || '请检查 API Key'))) +
         '</div></div>';
     }
-    html += '<div class="field" style="margin-top:10px"><label>API Key</label>' +
-      '<input id="dedao-api-key" type="password" placeholder="粘贴得到大脑 API Key" autocomplete="off" autocapitalize="off" spellcheck="false">' +
-      '<div class="hint">只保存在这台手机上；保存后输入框会清空，以后只显示掩码（如 ' + esc(view.apiKeyHint || '••••1234') + '）。</div></div>' +
-      '<div class="field"><label>Client ID（可选）</label>' +
-      '<input id="dedao-client-id" type="text" value="' + esc(view.clientId || '') + '" placeholder="留空使用默认应用；自建应用的填 cli_ 开头的 Client ID" autocomplete="off" autocapitalize="off" spellcheck="false">' +
-      '<div class="hint">用 getnote 命令行登录拿到的 Key，只填 API Key 即可；如果你在得到大脑开放平台自己创建应用并生成 API Key，请把该应用的 Client ID（cli_ 开头）填在这里。Client ID 不是密钥，会保存在这台手机上，下次会显示。</div>' +
-      (view.defaultClientId ? '<div class="tiny muted mt-4">留空时使用默认应用的 Client ID：' + esc(view.defaultClientId) + '</div>' : '') +
-      '</div>' +
-      '<div class="row wrap gap-6" style="margin-top:8px">' +
-      '<button type="button" class="btn small primary" data-act="dedao-save"' + ((ds.saving || ds.testing) ? ' disabled' : '') + '>' + (ds.saving ? '保存中…' : '保存') + '</button>' +
-      '<button type="button" class="btn small" data-act="dedao-test"' + ((ds.saving || ds.testing) ? ' disabled' : '') + '>' + (ds.testing ? '测试中…' : '测试连接') + '</button>' +
-      (view.hasApiKey ? '<button type="button" class="btn small ghost danger-text" data-act="dedao-clear"' + (ds.saving ? ' disabled' : '') + '>清除</button>' : '') +
-      '<a class="btn small" href="' + esc(view.keyUrl) + '" target="_blank" rel="noopener noreferrer">去获取 API Key ↗</a>' +
-      '</div>';
     html += '<div class="tiny muted mt-8">流程：在得到大脑 App 里生成笔记 → 这里填 API Key（自建应用再填 Client ID）并保存 → 保存并测试 → 添加来源（如还没加）→ 立即导入。</div>';
     html += '</div>';
     return html;
@@ -4611,7 +4642,7 @@
     html += '<div class="row between top"><div class="grow"><div class="source-name">' + esc(title) + '</div>' +
       '<div class="tiny muted">来源：' + esc(sourceLabel(type)) + '</div></div>';
     if (isDedao) {
-      html += '<div class="row wrap gap-6"><span class="badge ' + (dedaoConn.sourceReady ? 'good' : 'warn') + '">' + esc(dedaoConn.badgeText) + '</span></div>';
+      html += '<div class="row wrap gap-6"><span class="badge ' + (dedaoConn.tone === 'good' ? 'good' : 'warn') + '">' + esc(dedaoConn.badgeText) + '</span></div>';
     } else {
       html += '<div class="row wrap gap-6">' +
         (needsVpn ? '<span class="badge warn">需 VPN</span>' : '') +
@@ -5068,7 +5099,7 @@
       if (window.DailyMindAndroid && typeof window.DailyMindAndroid.pinShortcut === 'function') {
         window.DailyMindAndroid.pinShortcut();
       } else {
-        toast('当前安装的版本还没有这个入口，请更新每日大脑应用', true);
+        toast('当前安装的版本还没有这个入口，请更新今日大脑应用', true);
       }
       return;
     }
@@ -5390,7 +5421,7 @@
   window.__dshSharePing = function () { consumeNativeShares(); };
 
   // 粘贴链接导入和剪贴板监听入口已移除；保留原生回调占位，避免旧版原生代码调用时报错。
-  window.__dmClipboard = function () { /* 已停用：每日大脑不再从剪贴板提示导入链接 */ };
+  window.__dmClipboard = function () { /* 已停用：今日大脑不再从剪贴板提示导入链接 */ };
 
   window.__dmSaveFileResult = function (ok, message) {
     var s = state.sheet;

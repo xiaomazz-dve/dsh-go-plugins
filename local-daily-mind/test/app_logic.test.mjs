@@ -977,8 +977,10 @@ test('得到大脑连接：可选 Client ID 可回填并随保存提交，API Ke
     clientId: 'cli_custom_1234'
   })
   assert.equal(ready.sourceReady, true)
-  assert.equal(ready.badgeText, '已连接')
-  assert.equal(ready.tone, 'good')
+  // 只保存了 Key 不代表连接成功，必须等测试连接真正成功
+  assert.equal(ready.badgeText, '已保存 API Key')
+  assert.equal(ready.connected, false)
+  assert.equal(ready.tone, 'warn')
   assert.equal(ready.keyUrl, 'https://example.com/keys')
   assert.equal(ready.message, '连接正常')
   assert.equal(ready.clientId, 'cli_custom_1234')
@@ -995,8 +997,10 @@ test('得到大脑连接：可选 Client ID 可回填并随保存提交，API Ke
   assert.ok(ui.includes('去获取 API Key'))
   assert.ok(ui.includes('view.keyUrl'))
   assert.ok(ui.includes('view.apiKeyHint'))
-  assert.ok(ui.includes('view.sourceReady'))
+  assert.ok(ui.includes('view.tone'))
   assert.ok(ui.includes('view.message'))
+  assert.ok(ui.includes('Key ID'))
+  assert.ok(ui.indexOf('data-scroll-anchor="dedao-actions"') < ui.indexOf('测试连接失败：'))
   // Client ID 是普通文本框，可回填已保存值；API Key 仍是密码框且不预填
   assert.ok(ui.includes('id="dedao-client-id"'))
   assert.ok(/id="dedao-client-id"[^>]*type="text"/.test(ui))
@@ -1022,6 +1026,8 @@ test('得到大脑连接：可选 Client ID 可回填并随保存提交，API Ke
   // 已保存 API Key 时，允许只保存/清除 Client ID（不重复提交明文 Key）
   assert.ok(save.includes('if (!key && !view.hasApiKey)'))
   assert.ok(save.includes('if (key) payload.apiKey = key'))
+  assert.equal(save.includes('refreshDedaoAfterChange'), false)
+  assert.ok(save.includes('Key ID'))
   assert.equal(save.includes('localStorage'), false)
   assert.equal(save.includes('ds.data.apiKey'), false)
   const testFn = appFunctionBody('testDedaoConnection')
@@ -1030,6 +1036,8 @@ test('得到大脑连接：可选 Client ID 可回填并随保存提交，API Ke
   assert.ok(testFn.includes('toast('))
   assert.ok(testFn.includes('dedao-client-id'))
   assert.ok(testFn.includes('保存 API Key / Client ID'))
+  assert.equal(testFn.includes('refreshDedaoAfterChange'), false)
+  assert.ok(testFn.includes("testBtn.textContent = '测试中…'"))
   const clear = appFunctionBody('clearDedaoSettings')
   assert.ok(clear.includes('clearApiKey: true'))
   assert.ok(clear.includes('clearedKeyEl.value = ' + "''"))

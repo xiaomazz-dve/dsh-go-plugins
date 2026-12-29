@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""每日大脑：收集每天在 AI / 笔记 / 视频里的内容，按中午 12 点生成分类总结。
+"""今日大脑：收集每天在 AI / 笔记 / 视频里的内容，按中午 12 点生成分类总结。
 
 数据目录默认 /sdcard/Download/DSH-Go/DailyMind，可用 DAILY_MIND_DIR 覆盖。
 适配器位于 adapters/ 下，每个模块提供 NAME 与 collect(settings, since, until)。
@@ -524,26 +524,28 @@ def seed_welcome_docs(cfg: dict | None = None) -> int:
     """独立版启动时把两份内置说明放进收件箱，让下载软件的人也能看到。
 
     文档作为两条独立的收件箱记录保存，但不参与今日总结和今日统计。
-    已存在的条目不会重复添加。
+    已存在的系统文档不会重复添加；随版本更新内容时会原地刷新文字。
     """
     if not STANDALONE:
         return 0
     cfg = cfg if isinstance(cfg, dict) else load_config()
-    existing = {str(it.get("id") or "") for it in load_inbox()}
     docs_dir = APP_DIR / "docs"
     now = iso(now_local(cfg))
-    items = []
-    for spec in WELCOME_DOCS:
-        if spec["id"] in existing:
-            continue
-        try:
-            text = (docs_dir / spec["file"]).read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeError):
-            continue
-        if not text:
-            continue
-        items.append(
-            {
+    ensure_dirs()
+    fh = _lock_file()
+    try:
+        items = load_inbox()
+        by_id = {str(it.get("id") or ""): idx for idx, it in enumerate(items)}
+        added = 0
+        changed = False
+        for spec in WELCOME_DOCS:
+            try:
+                text = (docs_dir / spec["file"]).read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeError):
+                continue
+            if not text:
+                continue
+            raw = {
                 "id": spec["id"],
                 "source": "manual",
                 "kind": "note",
@@ -557,10 +559,31 @@ def seed_welcome_docs(cfg: dict | None = None) -> int:
                     "systemDoc": spec["kind"],
                 },
             }
-        )
-    if not items:
-        return 0
-    return append_items(items, cfg)
+            if spec["id"] in by_id:
+                current = items[by_id[spec["id"]]]
+                if (
+                    current.get("text") != text
+                    or current.get("title") != spec["title"]
+                    or current.get("tags") != raw["tags"]
+                    or current.get("meta") != raw["meta"]
+                ):
+                    updated = normalize_item({**current, **raw}, cfg)
+                    updated["createdAt"] = current.get("createdAt") or now
+                    items[by_id[spec["id"]]] = updated
+                    changed = True
+                continue
+            item = normalize_item(raw, cfg)
+            items.append(item)
+            by_id[spec["id"]] = len(items) - 1
+            added += 1
+            changed = True
+        if changed:
+            with open(INBOX_PATH, "w", encoding="utf-8") as out:
+                for item in items:
+                    out.write(json.dumps(item, ensure_ascii=False) + "\n")
+        return added
+    finally:
+        fh.close()
 
 
 # -------------------------------------------------------------------- import
@@ -1766,6 +1789,12 @@ DEDAO_KEY_URL = "https://www.biji.com/openapi?tab=keys"
 # 得到大脑官方 CLI 登录对应的默认 OAuth Client ID（不是密钥）；用户自建应用时改填自己的 Client ID。
 DEDAO_DEFAULT_CLIENT_ID = "cli_a1b2c3d4e5f6789012345678abcdef90"
 _DEDAO_CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,128}$")
+_DEDAO_KEY_ID_RE = re.compile(r"^[0-9a-fA-F]{24}$")
+
+
+def _looks_like_dedao_key_id(value) -> bool:
+    """得到大脑开放平台的 Key ID 是 24 位十六进制编号，不是可用的密钥。"""
+    return bool(_DEDAO_KEY_ID_RE.match(str(value or "").strip()))
 
 
 def _provider_get_secret(name: str) -> str:
@@ -1817,7 +1846,9 @@ def dedao_client_id_setting(cfg: dict | None = None) -> str:
     """用户已保存的自定义 Client ID（空串表示使用默认 CLI Client ID）。"""
     cfg = cfg if isinstance(cfg, dict) else load_config()
     value = cfg.get("dedaoClientId")
-    return value.strip() if isinstance(value, str) else ""
+    text = value.strip() if isinstance(value, str) else ""
+    # 旧版本把默认 Client ID 当作用户填写值保存并回显，容易让人误以为必须填它。
+    return "" if text == DEDAO_DEFAULT_CLIENT_ID else text
 
 
 def dedao_settings_payload(cfg: dict | None = None) -> dict:
@@ -1863,7 +1894,7 @@ def save_dedao_settings(payload: dict) -> dict:
             raise ValueError(
                 "Client ID 格式不正确：只能包含字母、数字、下划线和短横线，长度 3–128"
             )
-        new_client_id = client_id
+        new_client_id = "" if client_id == DEDAO_DEFAULT_CLIENT_ID else client_id
     if clear:
         if STANDALONE:
             _provider_set_secret("dedao", "")
@@ -1873,6 +1904,11 @@ def save_dedao_settings(payload: dict) -> dict:
                 secret.pop("dedaoApiKey", None)
                 write_secrets(secret)
     elif api_key:
+        if _looks_like_dedao_key_id(api_key):
+            raise ValueError(
+                "这串看起来是 Key ID（24 位编号），不是 API Key；"
+                "请填创建 API Key 时显示的完整密钥"
+            )
         if len(api_key) > 512 or any(ord(ch) < 32 for ch in api_key):
             raise ValueError("得到大脑 API Key 格式不正确")
         if STANDALONE:
@@ -1899,6 +1935,13 @@ def test_dedao_settings(cfg: dict | None = None) -> dict:
         return {
             "ok": False,
             "error": "请先在「采集 → 得到大脑」里填写 API Key",
+            "message": "",
+        }
+    if _looks_like_dedao_key_id(api_key):
+        return {
+            "ok": False,
+            "error": "你保存的看起来是 Key ID（24 位编号），不是 API Key；"
+            "请重新复制创建时显示的完整密钥",
             "message": "",
         }
     getnote_api = _getnote_api_module()
@@ -2921,7 +2964,7 @@ def summarize_day(day: str | None, cfg: dict, collect_first: bool = False) -> di
 
 
 def render_markdown(daily: dict) -> str:
-    out = [f"# 每日大脑 · {daily['date']}", ""]
+    out = [f"# 今日大脑 · {daily['date']}", ""]
     if daily.get("window"):
         out += [f"统计范围：{daily['window']['from']} → {daily['window']['to']}", ""]
     out += [daily.get("summary") or "（暂无总结）", ""]
@@ -3064,7 +3107,7 @@ def normalize_weekly(data: dict, items: list[dict], start: datetime, end: dateti
 
 def render_weekly_markdown(report: dict) -> str:
     label = "月报" if int(report.get("days") or 7) >= 30 else "周报"
-    out = [f"# 每日大脑 · {label}（{report.get('days', 7)} 天）", ""]
+    out = [f"# 今日大脑 · {label}（{report.get('days', 7)} 天）", ""]
     win = report.get("window") or {}
     if win:
         out += [f"统计范围：{win.get('from', '')} → {win.get('to', '')}", ""]
@@ -3196,7 +3239,7 @@ def ask_today(cfg: dict, question: str, day: str | None = None) -> dict:
     messages = [
         {
             "role": "system",
-            "content": "你是用户每日大脑的问答助手。只依据给出的今天的记录和日报回答，不要编造；找不到依据就直说没有看到。回答用中文，简洁，必要时列出依据条目标题。"
+            "content": "你是用户今日大脑的问答助手。只依据给出的今天的记录和日报回答，不要编造；找不到依据就直说没有看到。回答用中文，简洁，必要时列出依据条目标题。"
             + personalize.persona_suffix(cfg),
         },
         {"role": "user", "content": header + "\n".join(context_lines) + f"\n\n问题：{question}"},
@@ -3688,7 +3731,7 @@ def think_item(cfg: dict, item_id: str, mode: str, text: str) -> dict:
     }
     guides = {
         "followup": (
-            "你是用户每日大脑的深入思考助手。只依据原始记录、后续追问和用户补充来回答，"
+            "你是用户今日大脑的深入思考助手。只依据原始记录、后续追问和用户补充来回答，"
             "不要编造；中文，具体，必要时指出不确定的地方，并在结尾给一个可以继续追问的方向。"
         ),
         "context": (
@@ -3965,7 +4008,7 @@ def generate_plan(cfg: dict, payload: dict) -> dict:
         )
     context = "\n\n".join(lines) or "（没有找到直接相关的记录）"
     system = (
-        "你是用户每日大脑的学习计划助手。根据主题和用户记录，制定可执行、以视频学习优先的短期学习计划。"
+        "你是用户今日大脑的学习计划助手。根据主题和用户记录，制定可执行、以视频学习优先的短期学习计划。"
         "只输出一个 JSON 对象，不要 Markdown 代码块，不要编造用户已有的进度。"
         "引用学习资料时，如果没有把握给出确切链接，就只写搜索关键词。"
     ) + personalize.persona_suffix(cfg)
@@ -4375,13 +4418,13 @@ def summarize_item(cfg: dict, item_id: str, force: bool = False) -> dict:
         raise ValueError("这条记录内容太短，先补充正文再总结")
     if str(item.get("kind") or "") == "conversation":
         system = (
-            "你是用户每日大脑的记录总结助手。下面是一条完整对话，用【用户】/【助手】/【DeepSeek】/【Grok】标注双方。"
+            "你是用户今日大脑的记录总结助手。下面是一条完整对话，用【用户】/【助手】/【DeepSeek】/【Grok】标注双方。"
             "请用中文总结这段对话：用户问了什么、助手答了什么、结论是什么、有什么值得记住或继续追问的点。"
             "直接输出简洁的总结文字，不要 Markdown 标题，不要编造对话里没有的内容。"
         ) + personalize.persona_suffix(cfg)
     else:
         system = (
-            "你是用户每日大脑的记录总结助手。请用中文总结这条记录：讲了什么、关键结论、值得记住或继续追问的点。"
+            "你是用户今日大脑的记录总结助手。请用中文总结这条记录：讲了什么、关键结论、值得记住或继续追问的点。"
             "直接输出简洁的总结文字，不要 Markdown 标题，不要编造原文没有的内容。"
         ) + personalize.persona_suffix(cfg)
     user = f"标题：{item.get('title')}\n来源：{source_name(item.get('source'))}\n\n原文：\n{text[:12000]}"
@@ -5414,7 +5457,7 @@ def run_daemon(port: int) -> None:
 
 # ---------------------------------------------------------------------- main
 def main() -> int:
-    parser = argparse.ArgumentParser(description="每日大脑")
+    parser = argparse.ArgumentParser(description="今日大脑")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("init", help="创建默认配置")
     p_collect = sub.add_parser("collect", help="立即导入所有来源")

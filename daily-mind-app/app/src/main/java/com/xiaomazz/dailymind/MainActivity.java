@@ -386,7 +386,7 @@ public class MainActivity extends Activity {
         box.setClickable(true);
 
         TextView title = new TextView(this);
-        title.setText("每日大脑");
+        title.setText("今日大脑");
         title.setTextSize(24);
         title.setTextColor(Color.parseColor("#1E2430"));
         title.setGravity(Gravity.CENTER);
@@ -394,7 +394,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         TextView desc = new TextView(this);
-        desc.setText("第一次使用\n\n如果手机里还有旧版每日大脑的数据，可以导入。\n想从头开始，就直接进入空白版。");
+        desc.setText("第一次使用\n\n如果手机里还有旧版今日大脑的数据，可以导入。\n想从头开始，就直接进入空白版。");
         desc.setTextSize(15);
         desc.setTextColor(Color.parseColor("#5A6475"));
         desc.setGravity(Gravity.CENTER);

@@ -1294,7 +1294,7 @@ TOOLS: list[dict] = [
     # ---- 状态与来源
     _tool(
         "get_guide",
-        "查看每日大脑的使用说明（功能在哪、怎么连接模型、怎么采集/导入、各页面怎么用、数据与隐私、常见问题）。先不传 section 看目录，再按 section 读取对应章节；也支持 tutorial:dsh、tutorial:dedao、tutorial:deepseek、tutorial:grok 采集教程。",
+        "查看今日大脑的使用说明（功能在哪、怎么连接模型、怎么采集/导入、各页面怎么用、数据与隐私、常见问题）。先不传 section 看目录，再按 section 读取对应章节；也支持 tutorial:dsh、tutorial:dedao、tutorial:deepseek、tutorial:grok 采集教程。",
         _obj(
             {
                 "section": _s(

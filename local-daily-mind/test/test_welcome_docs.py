@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -104,6 +105,24 @@ class WelcomeDocsSeedingTest(unittest.TestCase):
         self.dm.APP_DIR = Path(self.tmp.name) / "empty-app"
         self.assertEqual(self.dm.seed_welcome_docs(self.cfg), 0)
         self.assertEqual(self.dm.load_inbox(), [])
+
+    def test_existing_doc_text_refreshes_in_place_on_update(self) -> None:
+        app = Path(self.tmp.name) / "app"
+        shutil.copytree(BACKEND / "app" / "docs", app / "docs")
+        self.dm.APP_DIR = app
+        self.assertEqual(self.dm.seed_welcome_docs(self.cfg), 2)
+        first = self.dm.load_inbox()
+        author = next(it for it in first if it["id"] == "system-doc-author")
+        created = author["createdAt"]
+        guide_path = app / "docs" / "usage-guide.md"
+        guide_path.write_text(guide_path.read_text(encoding="utf-8") + "\n\n补充一行。\n", encoding="utf-8")
+        self.assertEqual(self.dm.seed_welcome_docs(self.cfg), 0)
+        second = self.dm.load_inbox()
+        self.assertEqual(len(second), 2)
+        guide = next(it for it in second if it["id"] == "system-doc-guide")
+        self.assertTrue(guide["text"].endswith("补充一行。"))
+        author2 = next(it for it in second if it["id"] == "system-doc-author")
+        self.assertEqual(author2["createdAt"], created)
 
 
 if __name__ == "__main__":

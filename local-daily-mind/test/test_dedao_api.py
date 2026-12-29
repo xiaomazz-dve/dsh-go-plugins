@@ -431,6 +431,30 @@ class DedaoBackendTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     dm.save_dedao_settings({"apiKey": bad})
 
+    def test_key_id_is_not_accepted_as_api_key(self) -> None:
+        dm = self.dm
+        provider = NamedSecretProvider()
+        key_id = "e957e25ab439f4fe097e13be"
+        with mock.patch.object(dm, "STANDALONE", True), mock.patch.object(
+            dm, "_SECRET_PROVIDER", provider
+        ), mock.patch.dict(os.environ, {"DAILY_MIND_STANDALONE": "1"}):
+            with self.assertRaises(ValueError) as ctx:
+                dm.save_dedao_settings({"apiKey": key_id})
+            self.assertIn("Key ID", str(ctx.exception))
+            self.assertNotIn(key_id, provider.values.get("dedao", ""))
+            self.assertEqual(dm.load_inbox(), [])
+            # 已误存 Key ID 时，测试连接给出明确原因，不再让人去改没填错的 Client ID
+            provider.values["dedao"] = key_id
+            result = dm.test_dedao_settings(dm.load_config())
+            self.assertFalse(result["ok"])
+            self.assertIn("Key ID", result["error"])
+            self.assertIn("完整密钥", result["error"])
+
+        # 适配器本身也不拿 Key ID 发请求
+        with self.assertRaises(self.ga.GetnoteError) as api_ctx:
+            self.ga.note_list(key_id, limit=1)
+        self.assertIn("Key ID", str(api_ctx.exception))
+
     def test_client_id_settings_save_keep_clear_and_validation(self) -> None:
         dm = self.dm
         defaults = dm.dedao_settings_payload(dm.load_config())
@@ -438,6 +462,16 @@ class DedaoBackendTest(unittest.TestCase):
         self.assertEqual(dm.DEDAO_DEFAULT_CLIENT_ID, "cli_a1b2c3d4e5f6789012345678abcdef90")
         self.assertEqual(defaults["defaultClientId"], dm.DEDAO_DEFAULT_CLIENT_ID)
         self.assertEqual(defaults["defaultClientId"], self.ga.DEFAULT_CLIENT_ID)
+        # 默认 Client ID 不应被当成用户自己填写并回显
+        dm = self.dm
+        saved_default = dm.save_dedao_settings({"clientId": dm.DEDAO_DEFAULT_CLIENT_ID})
+        self.assertEqual(saved_default["clientId"], "")
+        raw_default = json.loads(dm.CONFIG_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(raw_default.get("dedaoClientId", ""), "")
+        raw_default["dedaoClientId"] = dm.DEDAO_DEFAULT_CLIENT_ID
+        dm.write_config_file(raw_default)
+        self.assertEqual(dm.dedao_settings_payload(dm.load_config())["clientId"], "")
+        dm.save_dedao_settings({"clientId": ""})
 
         saved = dm.save_dedao_settings({"clientId": "  my_client-01  "})
         self.assertEqual(saved["clientId"], "my_client-01")

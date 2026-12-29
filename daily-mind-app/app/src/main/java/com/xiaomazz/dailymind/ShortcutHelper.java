@@ -7,7 +7,7 @@ import android.content.pm.ShortcutManager;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 
-/** 请求系统把「每日大脑」固定到主屏幕（需要桌面支持且由用户确认）。 */
+/** 请求系统把「今日大脑」固定到主屏幕（需要桌面支持且由用户确认）。 */
 final class ShortcutHelper {
     private ShortcutHelper() {
     }
@@ -24,8 +24,8 @@ final class ShortcutHelper {
         intent.setAction(Intent.ACTION_MAIN);
         intent.addCategory(Intent.CATEGORY_LAUNCHER);
         ShortcutInfo info = new ShortcutInfo.Builder(activity, "dailymind-home")
-                .setShortLabel("每日大脑")
-                .setLongLabel("每日大脑")
+                .setShortLabel("今日大脑")
+                .setLongLabel("今日大脑")
                 .setIcon(Icon.createWithResource(activity, R.mipmap.ic_launcher))
                 .setIntent(intent)
                 .build();

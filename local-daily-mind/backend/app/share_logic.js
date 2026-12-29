@@ -1,4 +1,4 @@
-/* 每日大脑 · 前端纯逻辑（不依赖 DOM，便于离线测试） */
+/* 今日大脑 · 前端纯逻辑（不依赖 DOM，便于离线测试） */
 (function (root, factory) {
   'use strict';
   var api = factory();
@@ -786,7 +786,7 @@
         sources: ['系统分享'],
         sourceLabel: '系统分享',
         status: '可用',
-        desc: '在其它 App 里把文字分享到每日大脑，内容会进入收件箱；链接先交给得到大脑 App 生成笔记。',
+        desc: '在其它 App 里把文字分享到今日大脑，内容会进入收件箱；链接先交给得到大脑 App 生成笔记。',
         action: ''
       },
       {
@@ -814,7 +814,7 @@
       },
       dedao: {
         title: '得到大脑',
-        desc: '先在你的得到大脑 App 里把链接/内容整理成笔记；填好 API Key 后，每日大脑只采集得到大脑笔记。',
+        desc: '先在你的得到大脑 App 里把链接/内容整理成笔记；填好 API Key 后，今日大脑只采集得到大脑笔记。',
         needsVpn: false,
         softwareCategory: 'knowledge_base',
         configType: 'official_api',
@@ -978,13 +978,16 @@
     var clientId = String(raw.clientId == null ? '' : raw.clientId).trim();
     var defaultClientId = String(raw.defaultClientId == null ? '' : raw.defaultClientId).trim();
     var message = String(raw.message == null ? '' : raw.message).trim();
-    var badgeText = sourceReady ? '已连接' : (hasApiKey ? '已保存 API Key' : '需配置 API Key');
-    var statusText = sourceReady
-      ? '已连接，可以采集得到大脑笔记'
-      : (hasApiKey ? 'API Key 已保存，但还没有连接成功' : '还没有连接得到大脑');
+    // 有 Key 只表示“已保存”；真正连通要等「测试连接」成功，不能把有 Key 当成已连接。
+    var configured = hasApiKey || sourceReady;
+    var badgeText = configured ? '已保存 API Key' : '需配置 API Key';
+    var statusText = configured
+      ? 'API Key 已保存，点「测试连接」确认能不能用'
+      : '还没有连接得到大脑';
     return {
       hasApiKey: hasApiKey,
       sourceReady: sourceReady,
+      connected: false,
       apiKeyHint: hint,
       keyUrl: keyUrl,
       baseUrl: baseUrl,
@@ -993,7 +996,7 @@
       message: message,
       badgeText: badgeText,
       statusText: statusText,
-      tone: sourceReady ? 'good' : 'warn'
+      tone: 'warn'
     };
   }
 

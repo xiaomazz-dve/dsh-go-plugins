@@ -12,8 +12,8 @@ android {
         applicationId = "com.xiaomazz.dailymind"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "2.0"
+        versionCode = 6
+        versionName = "2.0.1"
         ndk {
             abiFilters += "arm64-v8a"
         }

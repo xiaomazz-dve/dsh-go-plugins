@@ -83,7 +83,7 @@ class AgentGuideTest(unittest.TestCase):
             self.assertIn(expected, ids)
         self.assertEqual(len(ids), 15)
         titles = {s["id"]: s["title"] for s in self.guide.list_sections()}
-        self.assertEqual(titles["map"], "每日大脑功能地图")
+        self.assertEqual(titles["map"], "今日大脑功能地图")
         self.assertIn("Grok", titles["tutorial:grok"])
 
     def test_feature_map_covers_all_major_features_and_flows(self) -> None:
@@ -161,12 +161,12 @@ class AgentGuideTest(unittest.TestCase):
     def test_system_prompt_injects_feature_map_in_every_mode(self) -> None:
         for mode in ("qa", "operate", "teach"):
             prompt = self.agent._system_prompt(self.cfg, mode, "today", "")
-            self.assertIn("每日大脑功能地图", prompt)
+            self.assertIn("今日大脑功能地图", prompt)
             self.assertIn("采集", prompt)
             self.assertIn("get_guide", prompt)
             self.assertNotIn("管理来源", prompt)
         plain = self.agent._system_prompt(self.cfg, "qa", "today", "", with_tools=False)
-        self.assertIn("每日大脑功能地图", plain)
+        self.assertIn("今日大脑功能地图", plain)
         self.assertNotIn("get_guide", plain)
         self.assertIn("不能调用工具", plain)
 
@@ -194,7 +194,7 @@ class AgentGuideTest(unittest.TestCase):
         run = res["toolRuns"][0]
         self.assertEqual(run["tool"], "get_guide")
         self.assertEqual(run["status"], "ok")
-        self.assertIn("每日大脑功能地图", calls[0]["messages"][0]["content"])
+        self.assertIn("今日大脑功能地图", calls[0]["messages"][0]["content"])
         schema_names = {t["function"]["name"] for t in calls[0]["tools"]}
         self.assertIn("get_guide", schema_names)
         # 第二轮请求里带回了说明内容

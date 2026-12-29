@@ -100,6 +100,7 @@ def resolve_client_id(config=None, client_id=None) -> str:
 
 
 _BEARER_RE = re.compile(r"(?i)Bearer\s+[A-Za-z0-9._\-]{4,}")
+_KEY_ID_RE = re.compile(r"^[0-9a-fA-F]{24}$")
 
 
 def scrubbed(text, api_key: str = "") -> str:
@@ -190,7 +191,12 @@ def _friendly_error(status: int, err, api_key: str = "", retry_after: int = 0, h
             )
         )
     ):
-        return "得到大脑 API Key 或 Client ID 可能不对或不匹配，请重新获取并填写", "auth", retry
+        return (
+            "得到大脑 API Key 或 Client ID 可能不对或不匹配，请重新获取并填写"
+            "（API Key 是创建时显示的完整密钥，不是 Key ID）",
+            "auth",
+            retry,
+        )
     if membership or "membership" in low or "会员" in low:
         return "这个功能需要开通得到大脑会员，请到得到大脑开通后再试", "membership", retry
     if status == 403 or code_int == 403:
@@ -268,6 +274,12 @@ def _request_json(
         raise GetnoteError(
             "还没有填写得到大脑 API Key，请先在「采集 → 得到大脑」里填写",
             kind="missing-key",
+        )
+    if _KEY_ID_RE.match(key):
+        raise GetnoteError(
+            "这串看起来是 Key ID（24 位编号），不是 API Key；"
+            "请填创建 API Key 时显示的完整密钥",
+            kind="key-id",
         )
     query = urlencode(
         {str(k): str(v) for k, v in (params or {}).items() if v not in (None, "")}

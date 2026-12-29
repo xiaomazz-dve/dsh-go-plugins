@@ -309,7 +309,7 @@ def _vpn_force_off(serial: str) -> None:
 
 
 def _vpn_notify(serial: str, text: str) -> None:
-    _shell(serial, f'cmd notification post -S bigtext -t "每日大脑" dailymind-vpn "{text}"')
+    _shell(serial, f'cmd notification post -S bigtext -t "今日大脑" dailymind-vpn "{text}"')
 
 
 def _vpn_on(serial: str, display: str, user: int = 0) -> bool:
