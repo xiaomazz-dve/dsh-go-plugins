@@ -14,11 +14,13 @@ import os
 from datetime import datetime
 from pathlib import Path
 
+from .categories import display_meta
+
 NAME = "dsh"
 SESSIONS_ROOT = Path("/root/.dsh/sessions")
 META = {
     "title": "DSH Go 对话",
-    "description": "直接读本机 /root/.dsh/sessions 的会话日志（本地文件），按对话框收集你和助手的完整对话；不打开任何页面。",
+    "description": "从这台手机上的 DSH Go（工作类 Agent）本地会话里读取对话。",
     "defaultName": "DSH Go",
     "defaultIntervalHours": 24,
     "method": [
@@ -29,6 +31,9 @@ META = {
     "fields": [],
     "standalone": {
         "builtin": False,
+        "softwareCategory": "work_agent",
+        "configType": "local_directory",
+        "dependencySummary": "DSH Go 本机环境 + /root/.dsh/sessions 目录",
         "requires": ["dsh_sessions_dir"],
         "tutorial": "tutorials/dsh.md",
         "healthcheck": "check_environment",
@@ -45,35 +50,40 @@ SYSTEM_PREFIXES = (
 
 def check_environment(settings=None, config=None) -> dict:
     """检查 DSH Go 会话目录是否可读（独立版自建适配器用，不抛异常）。"""
+    info = display_meta(META.get("standalone"))
+    prefix = f"{META['title']}（{info['softwareTypeLabel']}）· {info['configTypeLabel']}"
     try:
         root = SESSIONS_ROOT
         missing: list[str] = []
         if not root.exists() or not root.is_dir():
-            missing.append(f"DSH Go 会话目录（{root}）")
+            missing.append(f"未找到本机目录 {root}")
         else:
             try:
                 os.listdir(root)
             except OSError:
-                missing.append(f"DSH Go 会话目录（{root}）")
+                missing.append(f"未找到本机目录 {root}")
         if missing:
             return {
+                **info,
                 "ok": False,
                 "missing": missing,
                 "version_ok": True,
-                "message": f"缺少 {'、'.join(missing)}，读不到 DSH Go 的本地会话",
+                "message": f"{prefix} 环境未就绪：未找到本机目录 {root}，读不到 DSH Go 的本地会话",
             }
         return {
+            **info,
             "ok": True,
             "missing": [],
             "version_ok": True,
-            "message": f"已找到 DSH Go 会话目录（{root}）",
+            "message": f"{prefix} 环境已就绪：已找到本机会话目录 {root}",
         }
     except Exception as exc:  # noqa: BLE001
         return {
+            **info,
             "ok": False,
-            "missing": ["DSH Go 会话目录"],
+            "missing": ["未找到本机目录"],
             "version_ok": True,
-            "message": f"检查 DSH Go 会话目录失败：{type(exc).__name__}: {exc}",
+            "message": f"{prefix} 环境检查失败：{type(exc).__name__}: {exc}",
         }
 
 

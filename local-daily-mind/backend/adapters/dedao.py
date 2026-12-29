@@ -11,10 +11,12 @@ import subprocess
 from datetime import datetime
 from urllib.parse import parse_qs, urlparse
 
+from .categories import display_meta
+
 NAME = "dedao"
 META = {
     "title": "得到大脑",
-    "description": "用得到官方的 getnote 命令行读取得到大脑的笔记列表和全文；不打开页面、不截屏。",
+    "description": "通过得到大脑（知识笔记库）官方接口 getnote 读取笔记。",
     "defaultName": "得到大脑",
     "defaultIntervalHours": 24,
     "method": [
@@ -24,6 +26,9 @@ META = {
     "fields": [],
     "standalone": {
         "builtin": False,
+        "softwareCategory": "knowledge_base",
+        "configType": "official_cli",
+        "dependencySummary": "已安装并可用的 getnote CLI",
         "requires": ["getnote_cli"],
         "tutorial": "tutorials/dedao.md",
         "healthcheck": "check_environment",
@@ -90,21 +95,24 @@ def _getnote_exe(config) -> str:
 
 def check_environment(settings=None, config=None) -> dict:
     """检查 getnote CLI 是否存在且 --version 能运行（best-effort，不抛异常）。"""
+    info = display_meta(META.get("standalone"))
+    prefix = f"{META['title']}（{info['softwareTypeLabel']}）· {info['configTypeLabel']}"
     try:
         config = config if isinstance(config, dict) else {}
         configured = _configured_exe(config)
         exe = _find_getnote(config)
         if not exe:
             if configured:
-                message = f"配置的 getnote 路径不可用：{configured}"
+                message = f"{prefix} 环境未就绪：配置的 getnote 路径不可用：{configured}"
             else:
                 message = (
-                    "没有找到得到大脑命令行工具（getnote）；"
+                    f"{prefix} 环境未就绪：未找到可用的 getnote 命令行；"
                     "安装后可用，或在「采集」→「链接导入」→「得到大脑官方接口」里填写 getnote 路径"
                 )
             return {
+                **info,
                 "ok": False,
-                "missing": ["getnote 命令行"],
+                "missing": ["未找到可用的 getnote 命令行"],
                 "version_ok": True,
                 "message": message,
             }
@@ -121,20 +129,28 @@ def check_environment(settings=None, config=None) -> dict:
             version_ok = False
         if not version_ok:
             return {
+                **info,
                 "ok": False,
                 "missing": [],
                 "version_ok": False,
-                "message": f"找到了 getnote 命令行（{exe}），但 --version 运行失败，可能版本不兼容",
+                "message": (
+                    f"{prefix} 环境未就绪：找到 getnote（{exe}），但 --version 运行失败，"
+                    "可能版本不兼容"
+                ),
             }
         first_line = version_text.splitlines()[0].strip()[:80] if version_text else ""
-        message = f"已找到 getnote 命令行：{exe}" + (f"（{first_line}）" if first_line else "")
-        return {"ok": True, "missing": [], "version_ok": True, "message": message}
+        message = (
+            f"{prefix} 环境已就绪：已找到 getnote：{exe}"
+            + (f"（{first_line}）" if first_line else "")
+        )
+        return {**info, "ok": True, "missing": [], "version_ok": True, "message": message}
     except Exception as exc:  # noqa: BLE001
         return {
+            **info,
             "ok": False,
-            "missing": ["getnote 命令行"],
+            "missing": ["未找到可用的 getnote 命令行"],
             "version_ok": True,
-            "message": f"检查 getnote 环境失败：{type(exc).__name__}: {exc}",
+            "message": f"{prefix} 环境检查失败：{type(exc).__name__}: {exc}",
         }
 
 

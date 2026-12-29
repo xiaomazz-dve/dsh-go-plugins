@@ -148,7 +148,7 @@
     if (/没有在虚拟屏前台/.test(t)) return '没读到：App 没在隐藏虚拟屏前台';
     if (/没能打开.*侧边栏|打不开.*侧边栏/.test(t)) return '没读到：打不开历史对话列表';
     if (/没读到.*历史对话标题/.test(t)) return '没读到：历史列表是空的，或没读出来';
-    if (/闪电猫/.test(t)) return '没读到：VPN（闪电猫）没连上，请手动连好再重试';
+    if (/VPN|闪电猫/.test(t)) return '没读到：VPN 没连上，请手动连好再重试';
     if (/getnote|得到大脑/.test(t)) return '没读到：得到大脑读取失败，稍后重试';
     if (/zstandard/.test(t)) return '没读到：缺依赖，重启服务后再试';
     if (/时间用尽|没来得及读/.test(t)) return '没读到：时间不够，只记了标题';
@@ -4548,6 +4548,15 @@
     if (!meta || !meta.type) available = !standalone;
     if (check && check.available === true) available = true;
     var standaloneInfo = (meta && meta.standalone && typeof meta.standalone === 'object') ? meta.standalone : {};
+    // 软件类型 / 配置类型：接口有就按接口；每张来源配置里填了自定义统称时优先展示
+    var typeMeta = (standaloneInfo && (standaloneInfo.softwareCategory || standaloneInfo.configType || standaloneInfo.configTypeLabel)) ? meta : fallback;
+    var sourceCustom = '';
+    rows.forEach(function (src) {
+      if (sourceCustom || !src || !src.meta || !src.meta.standalone) return;
+      var c = String(src.meta.standalone.softwareTypeCustom || '').trim();
+      if (c) sourceCustom = c;
+    });
+    var types = Logic.selfBuiltTypes ? Logic.selfBuiltTypes(typeMeta, sourceCustom) : { text: '', dependencySummary: '' };
     var requires = Array.isArray(standaloneInfo.requires) ? standaloneInfo.requires : (Array.isArray(meta.requires) ? meta.requires : []);
     var html = '<div class="source-edit-card selfbuilt-card" data-selfbuilt="' + esc(type) + '">';
     html += '<div class="row between top"><div class="grow"><div class="source-name">' + esc(title) + '</div>' +
@@ -4556,15 +4565,17 @@
       (needsVpn ? '<span class="badge warn">需 VPN</span>' : '') +
       (available ? '<span class="badge good">已就绪</span>' : '<span class="badge warn">需自建</span>') +
       '</div></div>';
+    if (types.text) html += '<div class="small selfbuilt-types">' + esc(types.text) + '</div>';
     if (desc) html += '<div class="small muted mt-4">' + esc(desc) + '</div>';
-    if (requires.length) {
-      var reqText = requires.map(function (r) {
+    var reqText = types.dependencySummary || '';
+    if (!reqText && requires.length) {
+      reqText = requires.map(function (r) {
         if (r == null) return '';
         if (typeof r === 'object') return String(r.label || r.text || r.key || '').trim();
         return String(Logic.requirementLabel ? Logic.requirementLabel(r) : r).trim();
       }).filter(Boolean).join('、');
-      if (reqText) html += '<div class="tiny muted mt-4">需要：' + esc(reqText) + '</div>';
     }
+    if (reqText) html += '<div class="tiny muted mt-4">需要：' + esc(reqText) + '</div>';
     html += '<div class="row wrap gap-6" style="margin-top:8px">' +
       '<button type="button" class="btn small" data-act="tutorial-open" data-type="' + esc(type) + '">看教程</button>' +
       '<button type="button" class="btn small" data-act="source-check" data-type="' + esc(type) + '"' + (check && check.loading ? ' disabled' : '') + '>' + (check && check.loading ? '检测中…' : '检测环境') + '</button>' +

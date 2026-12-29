@@ -731,16 +731,98 @@
   // 自建来源的兜底标题/说明/需要 VPN（接口返回 catalog 时以接口为准）。
   function selfBuiltCollectionMeta(type) {
     var map = {
-      dsh: { title: 'DSH Go 对话', desc: '从这台手机上的 DSH Go 本地会话里读取对话。', needsVpn: false },
-      dedao: { title: '得到大脑', desc: '通过得到大脑官方接口（getnote）读取笔记。', needsVpn: false },
-      deepseek: { title: 'DeepSeek 读屏', desc: '通过隐藏虚拟屏 + 无障碍读屏读取 DeepSeek 历史对话。', needsVpn: false },
-      grok: { title: 'Grok 读屏', desc: '通过隐藏虚拟屏 + 无障碍读屏读取 Grok 历史对话。', needsVpn: true }
+      dsh: {
+        title: 'DSH Go 对话',
+        desc: '从这台手机上的 DSH Go（工作类 Agent）本地会话里读取对话。',
+        needsVpn: false,
+        softwareCategory: 'work_agent',
+        configType: 'local_directory',
+        dependencySummary: 'DSH Go 本机环境 + /root/.dsh/sessions 目录'
+      },
+      dedao: {
+        title: '得到大脑',
+        desc: '通过得到大脑（知识笔记库）官方接口 getnote 读取笔记。',
+        needsVpn: false,
+        softwareCategory: 'knowledge_base',
+        configType: 'official_cli',
+        dependencySummary: '已安装并可用的 getnote CLI'
+      },
+      deepseek: {
+        title: 'DeepSeek 读屏',
+        desc: '通过隐藏虚拟屏读屏，采集 DeepSeek（AI 聊天软件）历史对话全文。',
+        needsVpn: false,
+        softwareCategory: 'ai_chat',
+        configType: 'virtual_screen_a11y',
+        dependencySummary: 'vdisplay、wxui.jar、无障碍权限'
+      },
+      grok: {
+        title: 'Grok 读屏',
+        desc: '通过隐藏虚拟屏读屏采集 Grok（海外 AI 聊天软件）对话，需自备 VPN。',
+        needsVpn: true,
+        softwareCategory: 'ai_chat',
+        softwareTypeCustom: 'AI 聊天软件（海外）',
+        configType: 'virtual_screen_vpn',
+        dependencySummary: 'vdisplay、wxui.jar、无障碍权限、可用 VPN'
+      }
     };
     var key = String(type == null ? '' : type).trim().toLowerCase();
     if (map[key]) {
-      return { title: map[key].title, desc: map[key].desc, needsVpn: map[key].needsVpn };
+      return {
+        title: map[key].title,
+        desc: map[key].desc,
+        needsVpn: map[key].needsVpn,
+        softwareCategory: map[key].softwareCategory || '',
+        softwareTypeCustom: map[key].softwareTypeCustom || '',
+        configType: map[key].configType || '',
+        dependencySummary: map[key].dependencySummary || ''
+      };
     }
     return { title: key || '自建来源', desc: '', needsVpn: false };
+  }
+
+  // 软件类型固定 5 类；配置类型说明“需要自建什么”。后端会返回中文标签，这里只做兜底。
+  var SOFTWARE_CATEGORY_LABELS = {
+    work_agent: '工作类 Agent',
+    ai_chat: 'AI 聊天软件',
+    knowledge_base: '知识笔记库',
+    content_feed: '内容/信息流平台',
+    local_system_other: '本地/系统及其他'
+  };
+  var CONFIG_TYPE_LABELS = {
+    local_directory: '本机目录直读',
+    official_cli: '官方 CLI',
+    virtual_screen_a11y: '虚拟屏 + 无障碍读屏',
+    virtual_screen_vpn: '虚拟屏读屏 + VPN',
+    official_api: '官方 API / Token',
+    file_export: '导出文件导入',
+    link_share: '链接 / 分享 / 剪贴板',
+    lan_service: '局域网 / 自建服务'
+  };
+
+  // 把来源元数据整理成「软件类型 · 配置类型」显示信息。
+  // meta 可以带 .standalone，也可以是兜底对象直接带 softwareCategory/configType。
+  function selfBuiltTypes(meta, sourceOverride) {
+    var m = meta || {};
+    var st = (m.standalone && typeof m.standalone === 'object') ? m.standalone : m;
+    var override = String(sourceOverride == null ? '' : sourceOverride).trim();
+    var custom = override || String(st.softwareTypeCustom || '').trim();
+    var category = String(st.softwareCategory || '').trim();
+    var softwareLabel = custom || String(st.softwareTypeLabel || '').trim()
+      || SOFTWARE_CATEGORY_LABELS[category] || SOFTWARE_CATEGORY_LABELS.local_system_other;
+    var configKey = String(st.configType || '').trim();
+    var configLabel = String(st.configTypeLabel || '').trim() || CONFIG_TYPE_LABELS[configKey] || '';
+    var dependency = String(st.dependencySummary || '').trim();
+    var line = '';
+    if (softwareLabel) line = '软件类型：' + softwareLabel + (configLabel ? ' · 配置类型：' + configLabel : '');
+    return {
+      softwareCategory: category,
+      softwareTypeCustom: custom,
+      softwareTypeLabel: softwareLabel,
+      configType: configKey,
+      configTypeLabel: configLabel,
+      dependencySummary: dependency,
+      text: line
+    };
   }
 
   // adapter META.standalone.requires 里的技术代号 → 手机上好懂的说法。
@@ -751,7 +833,7 @@
       getnote_cli: 'getnote 命令行',
       vdisplay: '隐藏虚拟屏工具（vdisplay）',
       wxui: '读屏组件（wxui.jar）',
-      vpn: '闪电猫 VPN'
+      vpn: 'VPN'
     };
     return map[key] || map[key.toLowerCase()] || key;
   }
@@ -1103,6 +1185,7 @@
     collectionStatusText: collectionStatusText,
     builtinCollectionCards: builtinCollectionCards,
     selfBuiltCollectionMeta: selfBuiltCollectionMeta,
+    selfBuiltTypes: selfBuiltTypes,
     requirementLabel: requirementLabel,
     normalizeSourceCheck: normalizeSourceCheck,
     sourceCheckText: sourceCheckText,

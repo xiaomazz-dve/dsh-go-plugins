@@ -581,8 +581,45 @@ test('采集面板：内置采集 5 张卡片，自建来源兜底文案与 Grok
   assert.equal(Logic.selfBuiltCollectionMeta('unknown').title, 'unknown')
   assert.equal(Logic.requirementLabel('dsh_sessions_dir'), 'DSH Go 会话目录')
   assert.equal(Logic.requirementLabel('getnote_cli'), 'getnote 命令行')
-  assert.equal(Logic.requirementLabel('vpn'), '闪电猫 VPN')
+  assert.equal(Logic.requirementLabel('vpn'), 'VPN')
   assert.equal(Logic.requirementLabel('custom_tool'), 'custom_tool')
+})
+
+test('自建采集：每张卡片显示软件类型与配置类型（固定 5 类 + 自定义统称）', () => {
+  const dsh = Logic.selfBuiltTypes({ standalone: { softwareCategory: 'work_agent', configType: 'local_directory' } })
+  assert.equal(dsh.softwareTypeLabel, '工作类 Agent')
+  assert.equal(dsh.configTypeLabel, '本机目录直读')
+  assert.equal(dsh.text, '软件类型：工作类 Agent · 配置类型：本机目录直读')
+
+  const dedao = Logic.selfBuiltTypes({ standalone: { softwareCategory: 'knowledge_base', configType: 'official_cli' } })
+  assert.equal(dedao.text, '软件类型：知识笔记库 · 配置类型：官方 CLI')
+
+  const deepseek = Logic.selfBuiltTypes({ standalone: { softwareCategory: 'ai_chat', configType: 'virtual_screen_a11y' } })
+  assert.equal(deepseek.text, '软件类型：AI 聊天软件 · 配置类型：虚拟屏 + 无障碍读屏')
+
+  const grok = Logic.selfBuiltTypes({ standalone: { softwareCategory: 'ai_chat', softwareTypeCustom: 'AI 聊天软件（海外）', configType: 'virtual_screen_vpn' } })
+  assert.equal(grok.softwareTypeLabel, 'AI 聊天软件（海外）')
+  assert.equal(grok.configTypeLabel, '虚拟屏读屏 + VPN')
+  assert.equal(grok.text, '软件类型：AI 聊天软件（海外） · 配置类型：虚拟屏读屏 + VPN')
+
+  // 后端返回的 label / 依赖摘要优先
+  const backend = Logic.selfBuiltTypes({ standalone: { softwareCategory: 'ai_chat', softwareTypeLabel: 'AI 聊天软件', configType: 'virtual_screen_a11y', configTypeLabel: '虚拟屏 + 无障碍读屏', dependencySummary: 'vdisplay、wxui.jar、无障碍权限' } })
+  assert.equal(backend.configTypeLabel, '虚拟屏 + 无障碍读屏')
+  assert.equal(backend.dependencySummary, 'vdisplay、wxui.jar、无障碍权限')
+
+  // 每个来源可选填 softwareTypeCustom（配置覆盖）时优先展示
+  const override = Logic.selfBuiltTypes({ standalone: { softwareCategory: 'work_agent', configType: 'local_directory', softwareTypeCustom: '' } }, '我的工作助手')
+  assert.equal(override.softwareTypeLabel, '我的工作助手')
+  assert.equal(override.text, '软件类型：我的工作助手 · 配置类型：本机目录直读')
+
+  // 未覆盖的类别归到固定兜底
+  const unknown = Logic.selfBuiltTypes({ standalone: { softwareCategory: 'weird' } })
+  assert.equal(unknown.softwareTypeLabel, '本地/系统及其他')
+
+  // meta 兜底（接口还没回来时）
+  const fallback = Logic.selfBuiltTypes(Logic.selfBuiltCollectionMeta('grok'))
+  assert.equal(fallback.softwareTypeLabel, 'AI 聊天软件（海外）')
+  assert.equal(fallback.configTypeLabel, '虚拟屏读屏 + VPN')
 })
 
 test('自建采集：检测结果文案（已就绪 / 缺 xxx / 版本不匹配 + message）', () => {

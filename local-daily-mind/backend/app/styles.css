@@ -870,6 +870,12 @@ input[type="number"] { -moz-appearance: textfield; }
 .source-compact .row.top { align-items: flex-start; }
 .source-compact .btn.tiny { flex: none; }
 
+.selfbuilt-types {
+  margin-top: 6px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
 .app-link-notice .btn-link { padding: 0; font-size: 12.5px; }
 
 /* 教程 Markdown（自建采集） */

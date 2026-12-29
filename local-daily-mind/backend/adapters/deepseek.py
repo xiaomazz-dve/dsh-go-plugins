@@ -18,10 +18,12 @@ import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 
+from .categories import display_meta
+
 NAME = "deepseek"
 META = {
     "title": "DeepSeek",
-    "description": "在隐藏虚拟屏打开 DeepSeek App 的历史侧边栏（今天/昨天分组），点开每条对话向上滑读完整正文（你靠右、助手靠左）；读不到正文时保留标题并写明原因。",
+    "description": "通过隐藏虚拟屏读屏，采集 DeepSeek（AI 聊天软件）历史对话全文。",
     "defaultName": "DeepSeek",
     "defaultIntervalHours": 24,
     "method": [
@@ -39,6 +41,9 @@ META = {
     ],
     "standalone": {
         "builtin": False,
+        "softwareCategory": "ai_chat",
+        "configType": "virtual_screen_a11y",
+        "dependencySummary": "vdisplay、wxui.jar、无障碍权限",
         "requires": ["vdisplay", "wxui"],
         "tutorial": "tutorials/deepseek.md",
         "healthcheck": "check_environment",
@@ -138,6 +143,8 @@ def _find_wxui_jar(config) -> str:
 
 def check_environment(settings=None, config=None) -> dict:
     """检查 vdisplay 与 wxui.jar 是否就位（无障碍/读屏权限无法自动检测）。"""
+    info = display_meta(META.get("standalone"))
+    prefix = f"{META['title']}（{info['softwareTypeLabel']}）· {info['configTypeLabel']}"
     try:
         vdisplay = _find_vdisplay(config)
         wxui = _find_wxui_jar(config)
@@ -148,25 +155,33 @@ def check_environment(settings=None, config=None) -> dict:
             missing.append("wxui.jar（无障碍读屏组件）")
         if missing:
             return {
+                **info,
                 "ok": False,
                 "missing": missing,
                 "version_ok": True,
-                "message": "缺少 "
-                + "、".join(missing)
-                + "；还需要在系统设置中开启无障碍/读屏权限（这里无法自动检测）",
+                "message": (
+                    f"{prefix} 环境未就绪：缺少 "
+                    + "、".join(missing)
+                    + "；无障碍权限无法自动检测，请确认已在系统设置中开启"
+                ),
             }
         return {
+            **info,
             "ok": True,
             "missing": [],
             "version_ok": True,
-            "message": "vdisplay 与 wxui.jar 已就位；还需要在系统设置中开启无障碍/读屏权限（这里无法自动检测）",
+            "message": (
+                f"{prefix} 环境已就绪：vdisplay、wxui.jar 已找到；"
+                "无障碍权限无法自动检测，请确认已在系统设置中开启"
+            ),
         }
     except Exception as exc:  # noqa: BLE001
         return {
+            **info,
             "ok": False,
             "missing": ["vdisplay（虚拟屏工具）", "wxui.jar（无障碍读屏组件）"],
             "version_ok": True,
-            "message": f"检查 DeepSeek 读屏工具环境失败：{type(exc).__name__}: {exc}",
+            "message": f"{prefix} 环境检查失败：{type(exc).__name__}: {exc}",
         }
 
 

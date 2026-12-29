@@ -34,6 +34,12 @@ class AdapterEnvironmentTest(unittest.TestCase):
             "deepseek": ["vdisplay", "wxui"],
             "grok": ["vdisplay", "wxui", "vpn"],
         }
+        expected_types = {
+            "dsh": ("work_agent", "", "local_directory"),
+            "dedao": ("knowledge_base", "", "official_cli"),
+            "deepseek": ("ai_chat", "", "virtual_screen_a11y"),
+            "grok": ("ai_chat", "AI 聊天软件（海外）", "virtual_screen_vpn"),
+        }
         for name, requires in expected.items():
             module = modules[name]
             standalone = module.META.get("standalone")
@@ -43,6 +49,13 @@ class AdapterEnvironmentTest(unittest.TestCase):
             self.assertEqual(standalone["tutorial"], f"tutorials/{name}.md", name)
             self.assertEqual(standalone["healthcheck"], "check_environment", name)
             self.assertTrue(callable(module.check_environment), name)
+            category, custom, config_type = expected_types[name]
+            self.assertEqual(standalone["softwareCategory"], category, name)
+            self.assertEqual(standalone.get("softwareTypeCustom", ""), custom, name)
+            self.assertEqual(standalone["configType"], config_type, name)
+            self.assertTrue(standalone["dependencySummary"], name)
+            # 用户可见文案不出现特定 VPN 品牌名
+            self.assertNotIn("闪电猫", str(module.META), name)
 
     def test_dsh_check_environment_missing_and_ok(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -50,7 +63,13 @@ class AdapterEnvironmentTest(unittest.TestCase):
             with mock.patch.object(dsh, "SESSIONS_ROOT", missing_root):
                 res = dsh.check_environment()
             self.assertFalse(res["ok"])
-            self.assertEqual(res["missing"], [f"DSH Go 会话目录（{missing_root}）"])
+            self.assertEqual(res["missing"], [f"未找到本机目录 {missing_root}"])
+            self.assertEqual(res["softwareCategory"], "work_agent")
+            self.assertEqual(res["softwareTypeLabel"], "工作类 Agent")
+            self.assertEqual(res["configType"], "local_directory")
+            self.assertEqual(res["configTypeLabel"], "本机目录直读")
+            self.assertIn("DSH Go 对话（工作类 Agent）", res["message"])
+            self.assertIn("本机目录直读", res["message"])
             self.assertTrue(res["message"])
 
             sessions = Path(tmp) / "sessions"
@@ -77,6 +96,10 @@ class AdapterEnvironmentTest(unittest.TestCase):
             self.assertTrue(res["ok"])
             self.assertTrue(res["version_ok"])
             self.assertIn("1.2.3", res["message"])
+            self.assertEqual(res["softwareTypeLabel"], "知识笔记库")
+            self.assertEqual(res["configTypeLabel"], "官方 CLI")
+            self.assertIn("得到大脑（知识笔记库）", res["message"])
+            self.assertIn("官方 CLI", res["message"])
             self.assertEqual(fake_run.call_args[0][0], [str(exe), "--version"])
             self.assertEqual(fake_run.call_args[1].get("timeout"), 5)
 
@@ -93,8 +116,9 @@ class AdapterEnvironmentTest(unittest.TestCase):
                 with mock.patch.object(dedao.os.path, "isfile", return_value=False):
                     res_missing = dedao.check_environment({}, {})
             self.assertFalse(res_missing["ok"])
-            self.assertEqual(res_missing["missing"], ["getnote 命令行"])
+            self.assertEqual(res_missing["missing"], ["未找到可用的 getnote 命令行"])
             self.assertTrue(res_missing["version_ok"])
+            self.assertIn("得到大脑（知识笔记库）", res_missing["message"])
 
             # CLI 在但 --version 失败
             bad_proc = subprocess.CompletedProcess([], 2, "", "boom")
@@ -104,6 +128,8 @@ class AdapterEnvironmentTest(unittest.TestCase):
             self.assertFalse(res_version["ok"])
             self.assertFalse(res_version["version_ok"])
             self.assertEqual(res_version["missing"], [])
+            self.assertIn("得到大脑（知识笔记库）", res_version["message"])
+            self.assertIn("官方 CLI", res_version["message"])
 
     def test_deepseek_and_grok_check_environment(self) -> None:
         def which_none(name):
@@ -119,6 +145,10 @@ class AdapterEnvironmentTest(unittest.TestCase):
             self.assertIn("vdisplay（虚拟屏工具）", missing["missing"])
             self.assertIn("wxui.jar（无障碍读屏组件）", missing["missing"])
             self.assertIn("无障碍", missing["message"])
+            self.assertEqual(missing["softwareTypeLabel"], "AI 聊天软件")
+            self.assertEqual(missing["configTypeLabel"], "虚拟屏 + 无障碍读屏")
+            self.assertIn("DeepSeek（AI 聊天软件）", missing["message"])
+            self.assertIn("虚拟屏 + 无障碍读屏", missing["message"])
 
             present = lambda path: path in (  # noqa: E731
                 "/data/local/tmp/vdisplay",
@@ -140,15 +170,20 @@ class AdapterEnvironmentTest(unittest.TestCase):
                     with mock.patch.object(grok.os, "access", return_value=True):
                         grok_ok = grok.check_environment({}, {})
             self.assertTrue(grok_ok["ok"])
-            self.assertIn("闪电猫 VPN（需手动开启）", grok_ok["missing"])
-            self.assertIn("闪电猫", grok_ok["message"])
+            self.assertIn("VPN（需手动开启）", grok_ok["missing"])
+            self.assertNotIn("闪电猫", grok_ok["message"])
+            self.assertIn("VPN", grok_ok["message"])
+            self.assertEqual(grok_ok["softwareTypeLabel"], "AI 聊天软件（海外）")
+            self.assertEqual(grok_ok["configTypeLabel"], "虚拟屏读屏 + VPN")
+            self.assertIn("Grok（AI 聊天软件（海外））", grok_ok["message"])
+            self.assertIn("虚拟屏读屏 + VPN", grok_ok["message"])
 
             with mock.patch.object(grok.shutil, "which", side_effect=which_none):
                 with mock.patch.object(grok.os.path, "isfile", return_value=False):
                     grok_missing = grok.check_environment({}, {})
             self.assertFalse(grok_missing["ok"])
             self.assertIn("vdisplay（虚拟屏工具）", grok_missing["missing"])
-            self.assertIn("闪电猫 VPN（需手动开启）", grok_missing["missing"])
+            self.assertIn("VPN（需手动开启）", grok_missing["missing"])
 
             # 坏数据/异常也不能抛
             with mock.patch.object(
@@ -287,6 +322,35 @@ class CollectionUpgradeTest(unittest.TestCase):
         self.assertFalse(by_type["dedao"]["available"])
         self.assertTrue(by_type["dedao"]["unavailableReason"].startswith("需自建："))
         self.assertIn("没有找到 getnote", by_type["dedao"]["unavailableReason"])
+        self.assertEqual(
+            by_type["dsh"]["standalone"]["softwareTypeLabel"], "工作类 Agent"
+        )
+        self.assertEqual(
+            by_type["dsh"]["standalone"]["configTypeLabel"], "本机目录直读"
+        )
+        self.assertEqual(
+            by_type["dedao"]["standalone"]["softwareTypeLabel"], "知识笔记库"
+        )
+        self.assertEqual(
+            by_type["dedao"]["standalone"]["configTypeLabel"], "官方 CLI"
+        )
+        self.assertEqual(
+            by_type["deepseek"]["standalone"]["softwareTypeLabel"], "AI 聊天软件"
+        )
+        self.assertEqual(
+            by_type["deepseek"]["standalone"]["configTypeLabel"],
+            "虚拟屏 + 无障碍读屏",
+        )
+        self.assertEqual(
+            by_type["grok"]["standalone"]["softwareTypeLabel"],
+            "AI 聊天软件（海外）",
+        )
+        self.assertEqual(
+            by_type["grok"]["standalone"]["configTypeLabel"],
+            "虚拟屏读屏 + VPN",
+        )
+        for name in ("dsh", "dedao", "deepseek", "grok"):
+            self.assertTrue(by_type[name]["standalone"]["dependencySummary"], name)
         self.assertTrue(payload["standalone"])
         self.assertEqual(payload["sources"][0]["type"], "dsh")
         self.assertEqual(
@@ -320,14 +384,22 @@ class CollectionUpgradeTest(unittest.TestCase):
 
         self.assertEqual(
             set(res.keys()),
-            {"ok", "type", "available", "missing", "versionOk", "message"},
+            {
+                "ok", "type", "available", "missing", "versionOk", "message",
+                "softwareCategory", "softwareTypeCustom", "softwareTypeLabel",
+                "configType", "configTypeLabel", "dependencySummary",
+            },
         )
         self.assertTrue(res["ok"])
         self.assertEqual(res["type"], "deepseek")
         self.assertTrue(res["available"])
         self.assertIs(res["versionOk"], True)
         self.assertEqual(res["missing"], [])
+        self.assertEqual(res["softwareTypeLabel"], "AI 聊天软件")
+        self.assertEqual(res["configTypeLabel"], "虚拟屏 + 无障碍读屏")
         self.assertEqual(res_dedao["type"], "dedao")
+        self.assertEqual(res_dedao["softwareTypeLabel"], "知识笔记库")
+        self.assertEqual(res_dedao["configTypeLabel"], "官方 CLI")
         # 每次都强制刷新，不受缓存影响
         self.assertEqual([item[1] for item in calls], [True, True])
 
@@ -355,6 +427,53 @@ class CollectionUpgradeTest(unittest.TestCase):
         self.assertFalse(unavailable["versionOk"])
         self.assertEqual(unavailable["missing"], ["vdisplay（虚拟屏工具）"])
         self.assertIn("vdisplay", unavailable["message"])
+
+    def test_software_type_custom_override_and_save(self) -> None:
+        dm = self.dm
+        dm.save_source_payload({"type": "dsh", "name": "DSH Go 对话"})
+        health = {"ok": True, "missing": [], "version_ok": True, "message": "已就绪"}
+        with mock.patch.object(dm, "STANDALONE", True), mock.patch.object(
+            dm, "_adapter_health", return_value=health
+        ):
+            dm.save_source_payload({"id": "dsh", "softwareTypeCustom": " 我的工作助手 "})
+            payload = dm.build_sources_payload()
+            chk = dm.check_source_environment({"type": "dsh"}, dm.load_config())
+        entry = payload["sources"][0]
+        self.assertEqual(
+            entry["meta"]["standalone"]["softwareTypeCustom"], "我的工作助手"
+        )
+        self.assertEqual(
+            entry["meta"]["standalone"]["softwareTypeLabel"], "我的工作助手"
+        )
+        self.assertEqual(
+            entry["meta"]["standalone"]["configTypeLabel"], "本机目录直读"
+        )
+        self.assertEqual(chk["softwareTypeLabel"], "我的工作助手")
+
+        # 清空自定义 → 回到固定统称
+        dm.save_source_payload({"id": "dsh", "softwareTypeCustom": ""})
+        with mock.patch.object(dm, "STANDALONE", True), mock.patch.object(
+            dm, "_adapter_health", return_value=health
+        ):
+            payload_reset = dm.build_sources_payload()
+        self.assertEqual(
+            payload_reset["sources"][0]["meta"]["standalone"]["softwareTypeLabel"],
+            "工作类 Agent",
+        )
+        with self.assertRaises(ValueError):
+            dm.save_source_payload({"id": "dsh", "softwareTypeCustom": "x" * 25})
+
+    def test_user_visible_copy_has_no_branded_vpn(self) -> None:
+        root = BACKEND.parent
+        texts = []
+        for path in sorted((BACKEND / "app" / "tutorials").glob("*.md")):
+            texts.append((path.name, path.read_text(encoding="utf-8")))
+        for rel in ("README.md", "lib/index.js"):
+            path = root / rel
+            if path.is_file():
+                texts.append((rel, path.read_text(encoding="utf-8")))
+        for name, text in texts:
+            self.assertNotIn("闪电猫", text, name)
 
     def test_import_preview_detects_source_and_reports_stats(self) -> None:
         dm = self.dm

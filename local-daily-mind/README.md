@@ -124,7 +124,7 @@ flowchart LR
 | `dsh` | 读取本地压缩会话文件（`zstandard`） | 按对话框读用户消息 + 助手每轮最后一段正式回答 | 只读文件 |
 | `dedao` | 调用得到大脑官方 `getnote` CLI | 笔记标题、正文、标签、链接 | 只读 |
 | `deepseek` | 自带 `vdisplay`、`vd.jar`、`wxui.jar` 读无障碍结构树 | 历史侧边栏「今天 / 昨天」的对话标题；默认点开对话，从最新消息向上滑读完整正文（用户靠右、助手靠左，双方都读），超长截中间并标注，读失败保留标题并写明原因 | 只读；用页面「打开侧边栏」按钮返回，不发送消息 |
-| `grok` | 同上，需要闪电猫 VPN | 侧边栏最近对话（首次只建立基线）；点开对话先「滚动至底部」再向上滑读双方完整正文，正文快照变化时更新同一条记录；超长截中间并标注 | 自动开关闪电猫；只读 |
+| `grok` | 同上，需要 VPN | 侧边栏最近对话（首次只建立基线）；点开对话先「滚动至底部」再向上滑读双方完整正文，正文快照变化时更新同一条记录；超长截中间并标注 | 自动开关 VPN；只读 |
 DeepSeek / Grok 适配器使用的 Android 辅助工具来自仓库里的 [`local-wechat-ai/android`](../local-wechat-ai/android)，需要先按该插件的说明部署到手机（`/data/local/tmp/vdisplay`、`/data/local/tmp/vd.jar`、`/data/local/tmp/wxui.jar`），并确保 ADB 连接可用。
 
 ## 关键设计
@@ -225,7 +225,7 @@ DAILY_MIND_ENSURE=/path/to/backend/ensure_daemon.sh
 - `deepseek`、`grok` 需要隐藏虚拟屏和 ADB，示例中默认关闭；
 - 每个来源可以设置 `scheduleMode`（`interval` / `daily` / `days`）、`intervalHours`、`scheduleTime`、`scheduleDays`；没有 `scheduleMode` 时按旧习惯兼容；
 - `sources` 的键是实例 id，值里的 `type` 是适配器类型，可以给同一个软件建多个实例；
-- Grok 的 `autoVpn` 默认开启，采集前会自动打开并连接闪电猫，采集完关闭本次自己打开的连接；
+- Grok 的 `autoVpn` 默认开启，采集前会自动打开并连接 VPN，采集完关闭本次自己打开的连接；
 
 ## HTTP 接口
 

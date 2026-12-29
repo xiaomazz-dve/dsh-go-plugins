@@ -624,7 +624,7 @@ function statusData() {
   }
   if (status.heartbeatAt) items.push(['服务心跳', formatTime(status.heartbeatAt)])
   if (!items.length) items.push(['状态', '还没有采集记录'])
-  return { items, note: '每个来源按自己的调度自动采集；Grok 会自动开关闪电猫。' }
+  return { items, note: '每个来源按自己的调度自动采集；Grok 会自动开关 VPN。' }
 }
 
 function shortError(error, max = 36) {

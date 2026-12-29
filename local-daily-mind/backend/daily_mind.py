@@ -34,6 +34,11 @@ from zoneinfo import ZoneInfo
 import backup as backup_mod
 import personalize
 
+_BACKEND_DIR = str(Path(__file__).resolve().parent)
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+from adapters import categories as adapter_categories  # noqa: E402
+
 BASE_DIR = Path(os.environ.get("DAILY_MIND_DIR", "/sdcard/Download/DSH-Go/DailyMind"))
 # 独立模式：由 embedded.start 在导入前设置 DAILY_MIND_STANDALONE=1，数据根指向应用私有目录。
 STANDALONE = os.environ.get("DAILY_MIND_STANDALONE") == "1"
@@ -973,12 +978,24 @@ def _run_adapter_health(name: str, cfg: dict | None) -> dict:
     missing = [
         str(item) for item in (result.get("missing") or []) if str(item or "").strip()
     ]
-    return {
+    out = {
         "ok": bool(result.get("ok")),
         "missing": missing,
         "version_ok": bool(result.get("version_ok", True)),
         "message": str(result.get("message") or ""),
     }
+    for key in (
+        "softwareCategory",
+        "softwareTypeCustom",
+        "softwareTypeLabel",
+        "configType",
+        "configTypeLabel",
+        "dependencySummary",
+    ):
+        val = str(result.get(key) or "").strip()
+        if val:
+            out[key] = val
+    return out
 
 
 def _adapter_health(name: str, cfg: dict | None = None, force: bool = False) -> dict:
@@ -1034,6 +1051,24 @@ def check_source_environment(payload: dict, cfg: dict | None = None) -> dict:
     if not message and missing:
         message = "缺少：" + "、".join(missing)
     available = bool(health.get("ok"))
+    info = {}
+    try:
+        module = load_adapter(source_type)
+        meta = getattr(module, "META", None)
+        raw_standalone = meta.get("standalone") if isinstance(meta, dict) else {}
+        override = ""
+        for sc in (cfg.get("sources") or {}).values():
+            if not isinstance(sc, dict):
+                continue
+            if str(sc.get("type") or "") != source_type:
+                continue
+            custom = str(sc.get("softwareTypeCustom") or "").strip()
+            if custom:
+                override = custom
+                break
+        info = adapter_categories.display_meta(raw_standalone, override)
+    except Exception:  # noqa: BLE001
+        info = adapter_categories.display_meta({})
     return {
         "ok": available,
         "type": source_type,
@@ -1041,6 +1076,7 @@ def check_source_environment(payload: dict, cfg: dict | None = None) -> dict:
         "missing": missing,
         "versionOk": bool(health.get("version_ok")),
         "message": message,
+        **info,
     }
 
 
@@ -1073,8 +1109,10 @@ def adapter_catalog(cfg: dict | None = None) -> list[dict]:
         available, unavailable_reason = _adapter_available(name, cfg)
         raw_standalone = meta.get("standalone")
         raw_standalone = raw_standalone if isinstance(raw_standalone, dict) else {}
+        display = adapter_categories.display_meta(raw_standalone)
         standalone = {
             "builtin": bool(raw_standalone.get("builtin", True)),
+            **display,
             "requires": [
                 str(x) for x in (raw_standalone.get("requires") or []) if str(x or "").strip()
             ][:12],
@@ -1121,6 +1159,7 @@ def source_meta(source_type: str, catalog: list[dict] | None = None) -> dict:
         "unavailableReason": "",
         "standalone": {
             "builtin": True,
+            **adapter_categories.display_meta({}),
             "requires": [],
             "tutorial": "",
             "healthcheck": "",
@@ -1166,6 +1205,14 @@ def build_sources_payload(now: datetime | None = None) -> dict:
             continue
         source_type = str(source_cfg.get("type") or source_id)
         meta = by_type.get(source_type) or source_meta(source_type, catalog)
+        override_custom = str(source_cfg.get("softwareTypeCustom") or "").strip()
+        if override_custom:
+            meta = dict(meta)
+            standalone_copy = dict(meta.get("standalone") or {})
+            standalone_copy.update(
+                adapter_categories.display_meta(standalone_copy, override_custom)
+            )
+            meta["standalone"] = standalone_copy
         available, unavailable_reason = _adapter_available(source_type, cfg)
         entry = collected.get(source_id) if isinstance(collected.get(source_id), dict) else {}
         last = parse_datetime(str(entry.get("at") or ""), now.tzinfo)
@@ -1247,6 +1294,19 @@ def save_source_payload(payload: dict) -> dict:
             source_id = f"{source_type}-{uuid.uuid4().hex[:6]}"
         while source_id in raw_sources:
             source_id = f"{source_type}-{uuid.uuid4().hex[:6]}"
+    if "softwareTypeCustom" in payload:
+        custom_raw = payload.get("softwareTypeCustom")
+        if custom_raw is None:
+            custom_raw = ""
+        if not isinstance(custom_raw, str):
+            raise ValueError("软件类型显示名需要文字")
+        custom = custom_raw.strip()
+        if len(custom) > 24:
+            raise ValueError("软件类型显示名最多 24 个字")
+        if custom:
+            source["softwareTypeCustom"] = custom
+        else:
+            source.pop("softwareTypeCustom", None)
     name = str(payload.get("name", source.get("name", meta.get("defaultName") or source_type)) or "").strip()
     if not name:
         name = str(meta.get("defaultName") or source_type)

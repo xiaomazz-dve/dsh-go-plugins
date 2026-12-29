@@ -18,15 +18,17 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 
+from .categories import display_meta
+
 NAME = "grok"
 META = {
     "title": "Grok",
-    "description": "在隐藏虚拟屏打开 Grok 的历史列表（侧边栏），点开最近对话读双方完整正文；正文变化才更新原记录。外部 App，需要闪电猫 VPN。",
+    "description": "通过隐藏虚拟屏读屏采集 Grok（海外 AI 聊天软件）对话，需自备 VPN。",
     "defaultName": "Grok",
     "defaultIntervalHours": 24,
     "needsVpn": True,
     "method": [
-        "自动打开闪电猫 VPN（可在来源设置里关掉自动开关）",
+        "需要时自动开关 VPN（可在来源设置里关掉自动开关）",
         "打开 Grok 的「历史对话」侧边栏，侧边栏不显示日期，只按最近对话顺序读",
         "点开对话后先点「滚动至底部」回到最新消息，再向上滑到开头读完整正文",
         "按左右位置区分用户和助手；正文默认最多 6000 字，超出截中间并标注",
@@ -34,13 +36,17 @@ META = {
     ],
     "fields": [
         {"key": "androidUser", "label": "Android 用户", "type": "number", "integer": True, "min": 0, "max": 999, "default": 0},
-        {"key": "autoVpn", "label": "自动开关闪电猫", "type": "toggle", "default": True},
+        {"key": "autoVpn", "label": "自动开关 VPN", "type": "toggle", "default": True},
         {"key": "maxItems", "label": "最多读取最近对话数", "type": "number", "integer": True, "min": 1, "max": 20, "default": 8},
         {"key": "fetchContent", "label": "自动补漏（补全对话正文）", "type": "toggle", "default": True},
         {"key": "maxContentChars", "label": "每条对话正文上限字数", "type": "number", "integer": True, "min": 500, "max": 12000, "default": 6000},
     ],
     "standalone": {
         "builtin": False,
+        "softwareCategory": "ai_chat",
+        "softwareTypeCustom": "AI 聊天软件（海外）",
+        "configType": "virtual_screen_vpn",
+        "dependencySummary": "vdisplay、wxui.jar、无障碍权限、可用 VPN",
         "requires": ["vdisplay", "wxui", "vpn"],
         "tutorial": "tutorials/grok.md",
         "healthcheck": "check_environment",
@@ -77,7 +83,7 @@ NOISE_PATTERNS = (
     re.compile(r"^\d+[.、)]$"),
 )
 WXUI_JAR = "/data/local/tmp/wxui.jar"
-VPN_REQUIREMENT = "闪电猫 VPN（需手动开启）"
+VPN_REQUIREMENT = "VPN（需手动开启）"
 
 
 def _configured_tool(config, key: str) -> str:
@@ -147,6 +153,8 @@ def _find_wxui_jar(config) -> str:
 
 def check_environment(settings=None, config=None) -> dict:
     """检查 Grok 所需的读屏工具与 VPN 条件（VPN 只能提示，无法自动检测）。"""
+    info = display_meta(META.get("standalone"))
+    prefix = f"{META['title']}（{info['softwareTypeLabel']}）· {info['configTypeLabel']}"
     try:
         vdisplay = _find_vdisplay(config)
         wxui = _find_wxui_jar(config)
@@ -159,23 +167,32 @@ def check_environment(settings=None, config=None) -> dict:
         missing.append(VPN_REQUIREMENT)
         if not (vdisplay and wxui):
             return {
+                **info,
                 "ok": False,
                 "missing": missing,
                 "version_ok": True,
-                "message": "缺少读屏工具；还需要在系统设置中开启无障碍/读屏权限，还需要开启闪电猫 VPN（需手动开启，这里无法自动检测）",
+                "message": (
+                    f"{prefix} 环境未就绪：缺少 vdisplay / wxui.jar；"
+                    "无障碍权限与 VPN 无法自动检测，请确认已开启"
+                ),
             }
         return {
+            **info,
             "ok": True,
             "missing": missing,
             "version_ok": True,
-            "message": "vdisplay 与 wxui.jar 已就位；还需要在系统设置中开启无障碍/读屏权限，还需要开启闪电猫 VPN（需手动开启，这里无法自动检测）",
+            "message": (
+                f"{prefix} 环境已就绪：vdisplay、wxui.jar 已找到；"
+                "无障碍权限与 VPN 无法自动检测，请确认已开启"
+            ),
         }
     except Exception as exc:  # noqa: BLE001
         return {
+            **info,
             "ok": False,
             "missing": ["vdisplay（虚拟屏工具）", "wxui.jar（无障碍读屏组件）", VPN_REQUIREMENT],
             "version_ok": True,
-            "message": f"检查 Grok 环境失败：{type(exc).__name__}: {exc}",
+            "message": f"{prefix} 环境检查失败：{type(exc).__name__}: {exc}",
         }
 
 
@@ -288,7 +305,7 @@ def _vpn_force_off(serial: str) -> None:
         time.sleep(1)
         if _vpn_state(serial) != "flashcat":
             return
-    raise RuntimeError("闪电猫强制停止后仍保持连接")
+    raise RuntimeError("VPN 强制停止后仍保持连接")
 
 
 def _vpn_notify(serial: str, text: str) -> None:
@@ -302,16 +319,16 @@ def _vpn_on(serial: str, display: str, user: int = 0) -> bool:
         _vpn_log("already on; leaving it")
         return False
     if state == "other":
-        raise RuntimeError("另一个 VPN 正在连接，未动闪电猫")
+        raise RuntimeError("另一个 VPN 正在连接，未切换 VPN")
     if not _vpn_show(serial, display, user):
-        raise RuntimeError("闪电猫没有在虚拟屏前台")
+        raise RuntimeError("VPN 没有在虚拟屏前台")
     time.sleep(2)
     state = _vpn_state(serial)
     if state == "flashcat":
         _vpn_log("on by itself; leaving it")
         return False
     if state == "other":
-        raise RuntimeError("另一个 VPN 正在连接，未动闪电猫")
+        raise RuntimeError("另一个 VPN 正在连接，未切换 VPN")
     _vpn_tap(serial)
     _vpn_log("tapped 点击开启")
     deadline = time.monotonic() + 30
@@ -325,7 +342,7 @@ def _vpn_on(serial: str, display: str, user: int = 0) -> bool:
         _vpn_force_off(serial)
     except Exception as exc:  # noqa: BLE001
         _vpn_log(f"connect timeout cleanup failed: {type(exc).__name__}: {exc}")
-    raise RuntimeError("闪电猫 30 秒内没有连接成功")
+    raise RuntimeError("VPN 30 秒内没有连接成功")
 
 
 def _vpn_off(serial: str, display: str, user: int = 0) -> None:
@@ -334,7 +351,7 @@ def _vpn_off(serial: str, display: str, user: int = 0) -> None:
         _vpn_log(f"no flashcat VPN to close (state={state})")
         return
     if not _vpn_show(serial, display, user):
-        raise RuntimeError("闪电猫没有在虚拟屏前台")
+        raise RuntimeError("VPN 没有在虚拟屏前台")
     time.sleep(2)
     if _vpn_state(serial) != "flashcat":
         _vpn_log("already off")
@@ -347,7 +364,7 @@ def _vpn_off(serial: str, display: str, user: int = 0) -> None:
         if _vpn_state(serial) != "flashcat":
             _vpn_log("off")
             return
-    raise RuntimeError("闪电猫 30 秒内没有关闭")
+    raise RuntimeError("VPN 30 秒内没有关闭")
 
 
 def _history_titles(root: ET.Element | None) -> list[str]:
@@ -775,4 +792,4 @@ def collect(settings: dict, config: dict, since, until) -> list[dict]:
                     _vpn_log("closed by force-stop fallback")
                 except Exception as cleanup_exc:  # noqa: BLE001
                     _vpn_log(f"强制关闭也失败: {type(cleanup_exc).__name__}: {cleanup_exc}")
-                    _vpn_notify(serial, "闪电猫没有自动关闭，请手动关闭")
+                    _vpn_notify(serial, "VPN 没有自动关闭，请手动关闭")
