@@ -82,6 +82,10 @@
 
 插件和后台是分开的：插件负责 DSH Go 原生交互，后台是独立 Python 进程。这样重开 DSH Go 不会影响已采集的数据，后台也只在 `127.0.0.1` 暴露 HTTP 接口。
 
+### 内置 AI 助手的说明文件夹
+
+AI 助手的功能说明唯一来源是 [`backend/app/guide/`](backend/app/guide)：`00-map.md` 是每次对话都会注入的功能地图，其余章节（今日、采集、收件箱、报告、行动、AI 助手、模型连接、数据与隐私、常见问题）由只读工具 `get_guide` 按需读取；四个自建采集的教程在 [`backend/app/tutorials/`](backend/app/tutorials)，`get_guide` 支持 `tutorial:dsh|dedao|deepseek|grok`。加载逻辑在 `backend/agent_guide.py`，工具注册在 `backend/agent_tools.py`，系统提示在 `backend/agent.py`。**增改功能或按钮时，同步改这里**；`make test` 会检查章节齐全、功能地图覆盖关键功能、没有旧文案或 VPN 品牌名。说明文件夹随前端由 Gradle `syncBackend` 一起打进 APK。
+
 ## 架构
 
 ```mermaid

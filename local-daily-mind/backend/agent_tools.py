@@ -22,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 import daily_mind as dm
+import agent_guide
 import personalize
 
 MAX_SOURCE_LOGS = 50
@@ -43,34 +44,6 @@ OPEN_PAGES = {
     "assistant": "AI 助手",
     "item": "一条记录",
 }
-
-GUIDE_TEXT = """今日大脑的真实功能（只按这里说的回答，不要编造不存在的按钮或功能）：
-
-一、四个底部页面
-- 今日：看今天进度、生成或查看今天总结、问今天、回顾（最近值得回看的记录）。进度卡有「导入聊天记录」和「看今日总结」；「管理来源」在进度卡右上角。
-- 收件箱：查看、搜索记录（顶部搜索框），按来源筛选；点一条记录可看原文、追问/补充背景/整理成问题、编辑、删除、标记「想学」。
-- 报告：查看日报、周报、月报。
-- 行动：待办（完成后可勾选，也能推迟、置顶、标记误识别）；想学的主题；学习计划（生成草稿、确认保存、勾选步骤）。
-
-二、常用操作在哪
-- 手动记一条：右上角「＋」，填内容和标题后保存。
-- 导入聊天记录（DeepSeek / Grok）：今日页「导入聊天记录」→ 选软件 → 按提示在对应 App 里导出 → 选导出文件或粘贴内容 → 预览（新增/重复）→ 确认导入。
-- 管理来源：今日页「管理来源」；可以添加支持的来源、开启/关闭、改时间。独立版默认用文件导入，不预置自动采集来源。
-- 导入文件：目前支持 DeepSeek、Grok 导出的聊天记录文件。
-- 添加想学的主题：行动页「加一个想学的主题」，填主题、目标、为什么想学。
-- 生成学习计划：行动页在想学主题或学习候选上点生成，确认草稿后保存，之后可以勾选步骤。
-- 模型设置：右上角齿轮 → 「模型设置」，填接口地址、模型名、API Key，可测试连接和保存；高级里能调回答长度、回答风格、关闭思考模式。没有配置模型也能记录、查看、导入和生成报告前的手动操作，但生成总结/计划/问助手需要模型。
-- AI 助手：右上角「AI」按钮或今日页「打开 AI 助手」；有「问答 / 帮我操作 / 教我使用」三种模式。
-- 删除记录、删除来源、删除学习计划、清除模型密钥：这些需要用户自己在页面上点并按确认，AI 助手不能代做。
-
-三、常见问题
-- 没有 Key 怎么办：去「设置 → 模型设置」填写你自己的 API Key（提示：服务商官网创建）；不填也能用本地功能。
-- 导入后没看到记录：检查预览里是否选了文件、是否点了「确认导入」；今日页的「今天进度」会显示各来源是否失败。
-- 总结没生成：看今日页是否提示模型错误（Key/网络/额度）；「重新生成」会调用模型并覆盖当天总结。
-- 想找以前的记录：收件箱顶部搜索，或在「报告」里翻日期。
-- 添加学习计划：行动页 → 想学主题/学习候选 → 生成计划 → 确认保存。
-"""
-
 
 # ------------------------------------------------------------------ helpers
 def redact_text(value, limit: int = 300) -> str:
@@ -360,6 +333,12 @@ def _validate_value(schema: dict, value, path: str) -> None:
 
 
 # ------------------------------------------------------------------ handlers
+def h_get_guide(cfg: dict, args: dict) -> dict:
+    """读取内置说明文件夹：不传章节返回目录，传章节返回对应说明。"""
+    args = args if isinstance(args, dict) else {}
+    return agent_guide.read_section(args.get("section"))
+
+
 def h_get_app_status(cfg: dict, args: dict) -> dict:
     status = dm.load_status()
     inbox = dm.load_inbox()
@@ -1313,6 +1292,21 @@ def _tool(name: str, description: str, parameters: dict, level: int, title: str,
 
 TOOLS: list[dict] = [
     # ---- 状态与来源
+    _tool(
+        "get_guide",
+        "查看每日大脑的使用说明（功能在哪、怎么连接模型、怎么采集/导入、各页面怎么用、数据与隐私、常见问题）。先不传 section 看目录，再按 section 读取对应章节；也支持 tutorial:dsh、tutorial:dedao、tutorial:deepseek、tutorial:grok 采集教程。",
+        _obj(
+            {
+                "section": _s(
+                    "章节 id，例如 collection、models、today、tutorial:grok；不传先看目录",
+                    max_length=80,
+                )
+            }
+        ),
+        1,
+        "查看使用说明",
+        h_get_guide,
+    ),
     _tool(
         "get_app_status",
         "查看今天大脑的运行状态：收件库数量、今天新增、最近一次采集和总结、模型是否配置。",

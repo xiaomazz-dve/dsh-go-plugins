@@ -22,6 +22,7 @@ import urllib.request
 import uuid
 
 import daily_mind as dm
+import agent_guide
 import agent_tools as tools
 import personalize
 
@@ -643,7 +644,9 @@ def _page_label(page: str, page_item_id: str) -> str:
     return labels.get(page, page)
 
 
-def _system_prompt(cfg: dict, mode: str, page: str, page_item_id: str) -> str:
+def _system_prompt(
+    cfg: dict, mode: str, page: str, page_item_id: str, with_tools: bool = True
+) -> str:
     mode = mode if mode in AGENT_MODES else "qa"
     today = dm.now_local(cfg).strftime("%Y-%m-%d %H:%M")
     page_text = "用户当前页面：" + _page_label(page, page_item_id)
@@ -660,8 +663,21 @@ def _system_prompt(cfg: dict, mode: str, page: str, page_item_id: str) -> str:
         "4. 任何会改动数据或打开/切换页面的操作都会先由系统弹出确认卡：调用工具前先用一句简短的话说明你准备做什么；等用户点「同意」后才执行，不要替用户确认，不要一次说多个要确认的操作，也不要在确认前说“已帮你打开/已完成”。只读查询（查记录、总结、来源状态等）可以直接回答。",
         "5. 回复简短，先给结论；需要步骤时用 1. 2. 3.。",
     ]
-    if mode == "teach":
-        parts.append("以下是「今日大脑」的真实功能说明；只能依据它回答，不要编造不存在的功能或按钮：\n" + tools.GUIDE_TEXT)
+    parts.append(
+        "以下是「每日大脑」的功能地图；只能依据它、用户说明和工具返回的真实结果回答，"
+        "不要编造不存在的按钮、页面或功能：\n" + agent_guide.feature_map()
+    )
+    if with_tools:
+        parts.append(
+            "需要某个功能的详细步骤、模型连接或采集流程时，先用 get_guide 读取对应章节"
+            "（不传章节会返回目录）；教用户使用时也要先查说明再给步骤。"
+            "对用户说话时不要出现工具名、章节 id 或文档路径。"
+        )
+    else:
+        parts.append(
+            "当前模型不能调用工具，无法读取详细说明章节；只能依据上面的功能地图和已有对话回答，"
+            "不确定的步骤请让用户查看 App 界面提示或采集面板里的「看教程」，不要编造。"
+        )
     return "\n".join(parts)
 
 
@@ -729,7 +745,7 @@ def _plain_qa(cfg: dict, conv: dict, cid: str, mode: str, page: str, page_item_i
             break
     history = _trim_history(stored[:-1] if stored else [])
     system = (
-        _system_prompt(cfg, mode, page, page_item_id)
+        _system_prompt(cfg, mode, page, page_item_id, with_tools=False)
         + "\n\n说明：当前模型不支持工具调用，你只能根据下面这份真实摘要和已有对话回答；"
         "查不到就说没有看到，不要编造，也不要说自己执行了操作。\n\n当前摘要：\n"
         + _light_context(cfg)
