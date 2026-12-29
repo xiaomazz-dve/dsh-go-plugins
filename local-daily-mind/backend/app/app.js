@@ -1764,7 +1764,7 @@
       ls.data = res || null;
       ls.loaded = true;
       ls.error = '';
-      toast('链接导入设置已保存');
+      toast('设置已保存');
     } catch (e) {
       ls.error = (e && e.message) || '';
       toast('保存失败：' + ((e && e.message) || '请稍后再试'), true);
@@ -2642,9 +2642,12 @@
       html += '<div class="source-list">' + rows.map(function (s) {
         var name = s.name || s.label || s.id || s.source || '';
         var sid = s.source || s.id || '';
+        var info = infoById[sid] || null;
+        var unavailable = sourceIsUnavailable(s, info);
         var badges = '';
         var failed = false;
         if (s.enabled === false) badges += ' <span class="badge warn">已停用</span>';
+        else if (unavailable) badges += ' <span class="badge warn">需自建</span>';
         else if (s.ok === false) { badges += ' <span class="badge danger">失败</span>'; failed = true; }
         else if (s.pending === true) badges += ' <span class="badge warn">还没读</span>';
         else if (s.ok === true) badges += ' <span class="badge good">已齐</span>';
@@ -2653,7 +2656,8 @@
         else badges += ' <span class="badge">未导入</span>';
 
         var detail = '';
-        if (s.ok === false) detail = esc(humanError(s.error) || '导入失败');
+        if (unavailable) detail = '自建采集还没配置好，点「采集」看教程';
+        else if (s.ok === false) detail = esc(humanError(s.error) || '导入失败');
         else if (s.lastOk === false) detail = esc(humanError(s.lastError) || '导入失败');
         else if (s.ok === true) {
           detail = (s.added || 0) > 0 ? '今天新增 ' + (s.added || 0) + ' 条' : '今天读过了，没有新增';
@@ -2665,7 +2669,7 @@
         }
         else if (s.pending === true) detail = '今天还没读';
         else detail = '还没有导入过';
-        if (s.nextRunAt) detail += ' · 下次 ' + fmtDateTime(s.nextRunAt);
+        if (s.nextRunAt && !unavailable) detail += ' · 下次 ' + fmtDateTime(s.nextRunAt);
 
         var retryBtn = failed && sid
           ? '<button class="btn tiny" data-act="collect-one" data-id="' + esc(sid) + '" ' + (state.collecting ? 'disabled' : '') + '>重试</button>'

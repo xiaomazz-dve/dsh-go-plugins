@@ -100,7 +100,7 @@ def check_environment(settings=None, config=None) -> dict:
             else:
                 message = (
                     "没有找到得到大脑命令行工具（getnote）；"
-                    "安装后可用，或在「链接导入设置」里填写 getnote 路径"
+                    "安装后可用，或在「采集」→「链接导入」→「得到大脑官方接口」里填写 getnote 路径"
                 )
             return {
                 "ok": False,

@@ -783,12 +783,15 @@
     else if (res.missing.length) label = '缺 ' + res.missing.join('、');
     else if (!res.versionOk) label = '版本不匹配';
     else label = '还没就绪';
+    // 后台的 message 通常已经是一句完整的话（缺什么 / 版本问题 / 已就绪），
+    // 出错时直接展示 message，避免再拼一遍「缺 xxx」造成重复；没有 message 才退回 label。
+    var text = res.ok ? (label + (res.message ? '：' + res.message : '')) : (res.message || label);
     return {
       ok: res.ok,
       tone: res.ok ? 'good' : 'warn',
       label: label,
       message: res.message,
-      text: label + (res.message ? '：' + res.message : '')
+      text: text
     };
   }
 

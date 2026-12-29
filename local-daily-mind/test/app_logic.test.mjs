@@ -604,6 +604,16 @@ test('自建采集：检测结果文案（已就绪 / 缺 xxx / 版本不匹配 
   const both = Logic.sourceCheckText({ ok: false, available: false, missing: ['adb'], versionOk: false, message: '' })
   assert.equal(both.label, '缺 adb') // 有缺失项时只说缺什么，不误导成版本问题
 
+  // 后台 message 已经是一句完整的话时，直接展示，不重复拼「缺 xxx」
+  const real = Logic.sourceCheckText({
+    ok: false, available: false,
+    missing: ['DSH Go 会话目录（/root/.dsh/sessions）'],
+    versionOk: true,
+    message: '缺少 DSH Go 会话目录（/root/.dsh/sessions），读不到 DSH Go 的本地会话'
+  })
+  assert.equal(real.label, '缺 DSH Go 会话目录（/root/.dsh/sessions）')
+  assert.equal(real.text, '缺少 DSH Go 会话目录（/root/.dsh/sessions），读不到 DSH Go 的本地会话')
+
   const empty = Logic.sourceCheckText(null)
   assert.equal(empty.ok, false)
   assert.equal(empty.label, '还没就绪')
