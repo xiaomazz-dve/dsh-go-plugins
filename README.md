@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Test](https://github.com/xiaomazz-dve/dsh-go-plugins/actions/workflows/test.yml/badge.svg)](https://github.com/xiaomazz-dve/dsh-go-plugins/actions/workflows/test.yml)
 
-这里收集了我为 DSH Go 手机 App 编写的 6 个原生插件，以及其中最完整的端到端项目「每日大脑」的插件与 Python 后台。它们不是 Cordis 插件，插件目录位于 `$DSH_HOME/dsh-go/plugins/`。
+这里收集了我为 DSH Go 手机 App 编写的 6 个原生插件，以及其中最完整的端到端项目「今日大脑」（DailyMind）的独立安卓应用、插件与 Python 后台。它们不是 Cordis 插件，插件目录位于 `$DSH_HOME/dsh-go/plugins/`。
 
 > 名字里的「Go」指 DSH Go 手机 App，不是 Go 语言。这里的插件是 JavaScript（ESM）与 Python，所以各插件目录用 `package.json` 管理，不需要 `go.mod`。
 
@@ -19,15 +19,15 @@ dsh plugin --profile web add "$DSH_HOME/dsh-go/plugins/local-prompt-coach"
 
 重启 DSH Go 引擎后，输入框上方会出现「教练」按钮。其他插件的额外依赖和用法见各自的 README。
 
-## 重点项目：每日大脑（DailyMind）
+## 重点项目：今日大脑（DailyMind）
 
-[**怎么用 / 界面截图 / 架构 / 复盘**](local-daily-mind/README.md) · [作者的话](local-daily-mind/backend/app/docs/author-note.md) · [使用说明](local-daily-mind/backend/app/docs/usage-guide.md) · [后台源码](local-daily-mind/backend) · [配置示例](local-daily-mind/backend/config.example.json) · [独立安卓应用](daily-mind-app/README.md)
+[**怎么用 / 界面截图 / 架构 / 复盘**](local-daily-mind/README.md) · [作者的话](local-daily-mind/backend/app/docs/author-note.md) · [使用说明](local-daily-mind/backend/app/docs/usage-guide.md) · [后台源码](local-daily-mind/backend) · [配置示例](local-daily-mind/backend/config.example.json) · [独立安卓应用](daily-mind-app/README.md) · [隐私政策](daily-mind-app/docs/privacy-policy.md)
 
-把散落在 **DSH Go、得到大脑、DeepSeek、Grok** 里的每日记录，收进一个本地收件库，按每个软件自己的时间采集，并在每日总结时刻生成分类日报。除了 DSH Go 原生面板，现在还有一个可在安卓主屏幕独立打开的「每日大脑」应用（今日 / 收件箱 / 报告 / 行动），它与插件共用同一份数据。
+把散落在 **DSH Go、得到大脑、DeepSeek、Grok** 里的每日记录，收进一个本地收件库，按每个软件自己的时间采集，并在每日总结时刻生成分类日报。除了 DSH Go 原生面板，现在还有一个可在安卓主屏幕独立打开的「今日大脑」应用（今日 / 收件箱 / 报告 / 行动），它内嵌 Python 后端，不依赖 DSH Go 或 Termux 也能使用基本功能。
 
 <p align="center">
-  <img src="local-daily-mind/docs/screenshot-today.jpg" width="300" alt="每日大脑的今日大脑面板">
-  <img src="local-daily-mind/docs/screenshot-add-source.jpg" width="300" alt="每日大脑的添加/编辑软件面板">
+  <img src="local-daily-mind/docs/screenshot-today.jpg" width="300" alt="今日大脑的今日大脑面板">
+  <img src="local-daily-mind/docs/screenshot-add-source.jpg" width="300" alt="今日大脑的添加/编辑软件面板">
 </p>
 <p align="center"><sub>左：今日大脑；右：添加/编辑软件。截图来自作者的真实使用记录。</sub></p>
 
@@ -41,7 +41,7 @@ dsh plugin --profile web add "$DSH_HOME/dsh-go/plugins/local-prompt-coach"
 
 - **原生插件**：胶囊「存为灵感」、长按消息「存入灵感库」、状态条「今日大脑：N 条」，以及四个原生面板；可在采集源里直接添加软件、改采集时间或删除；
 - **Python 后台**：多来源采集、`inbox.jsonl` 去重入库、模型总结与降级、HTTP 接口和按来源独立的调度；
-- **独立安卓应用**（[daily-mind-app](daily-mind-app/README.md)）：WebView 壳 APK + 后台托管的四页界面，带主屏幕图标、系统分享入口、应用自有模型配置、深入思考、学习主题和学习计划；收件库、历史日报和回顾状态与插件完全共用；
+- **独立安卓应用**（[daily-mind-app](daily-mind-app/README.md)）：Chaquopy 内嵌 Python 后端 + WebView 四页界面，带主屏幕图标、系统分享入口、应用自有模型配置、深入思考、学习主题和学习计划；数据保存在应用私有目录，可导出/恢复备份；
 - **来源适配器**：DSH 会话、得到大脑官方 API（填 API Key 采集笔记）、DeepSeek / Grok 侧边栏，其中 Android 来源复用 `local-wechat-ai/android` 的 `vdisplay`、`vd.jar` 与 `wxui.jar`。
 
 与只有 UI 的小插件不同，它有独立后台、来源状态、失败降级和可重跑的数据管道，适合用来观察一个个人 AI 工具如何从“能用”走到“可维护”。
@@ -50,7 +50,7 @@ dsh plugin --profile web add "$DSH_HOME/dsh-go/plugins/local-prompt-coach"
 
 | 插件 | 作用 | 说明 |
 | --- | --- | --- |
-| [local-daily-mind](local-daily-mind) | **每日大脑**：收集想法、AI 提问、得到大脑笔记、DeepSeek 和 Grok 对话，按来源自己的时间采集并生成每日总结；面板有今日大脑、收件箱、采集源、添加/编辑软件。 | [项目说明](local-daily-mind/README.md) |
+| [local-daily-mind](local-daily-mind) | **今日大脑**（DSH Go 插件版）：收集想法、AI 提问、得到大脑笔记、DeepSeek 和 Grok 对话，按来源自己的时间采集并生成每日总结；面板有今日大脑、收件箱、采集源、添加/编辑软件。 | [项目说明](local-daily-mind/README.md) |
 | [local-accelerator](local-accelerator) | 「闪电猫自动加速」：联网前自动打开并开启闪电猫加速器，结束后自动关闭。 | [用法与注意事项](local-accelerator/README.md) |
 | [local-background-screen](local-background-screen) | 「虚拟屏优先」：手机操控默认在后台虚拟屏执行，主屏保持不动。 | [用法与注意事项](local-background-screen/README.md) |
 | [local-prompt-coach](local-prompt-coach) | 「提示词教练」：点一下「教练」，每次只指出一个最值得改的提示词习惯。 | [用法与注意事项](local-prompt-coach/README.md) |

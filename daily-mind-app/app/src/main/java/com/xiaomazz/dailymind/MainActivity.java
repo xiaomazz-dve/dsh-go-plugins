@@ -1059,7 +1059,12 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String version() {
-            return "2.0";
+            try {
+                return MainActivity.this.getPackageManager()
+                        .getPackageInfo(MainActivity.this.getPackageName(), 0).versionName;
+            } catch (Exception e) {
+                return "";
+            }
         }
 
         @JavascriptInterface

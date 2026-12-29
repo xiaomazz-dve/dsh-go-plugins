@@ -3,6 +3,11 @@ plugins {
     id("com.chaquo.python")
 }
 
+val releaseKeystorePath = System.getenv("DAILYMIND_RELEASE_KEYSTORE").orEmpty()
+val releaseKeystorePassword = System.getenv("DAILYMIND_RELEASE_KEYSTORE_PASSWORD").orEmpty()
+val releaseKeyAlias = System.getenv("DAILYMIND_RELEASE_KEY_ALIAS").orEmpty()
+val releaseKeyPassword = System.getenv("DAILYMIND_RELEASE_KEY_PASSWORD").orEmpty()
+
 android {
     namespace = "com.xiaomazz.dailymind"
     compileSdk = 36
@@ -12,10 +17,29 @@ android {
         applicationId = "com.xiaomazz.dailymind"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "2.0.1"
+        versionCode = 7
+        versionName = "2.0.2"
         ndk {
             abiFilters += "arm64-v8a"
+        }
+    }
+
+    signingConfigs {
+        if (releaseKeystorePath.isNotBlank()) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            if (releaseKeystorePath.isNotBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
@@ -79,4 +103,17 @@ tasks.matching {
 }
 tasks.named("preBuild") {
     dependsOn("syncBackend")
+}
+
+// 正式发布必须使用长期保留的发布密钥签名；缺少配置时不要悄悄产出未签名 APK。
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    doFirst {
+        if (releaseKeystorePath.isBlank() || releaseKeystorePassword.isBlank() ||
+            releaseKeyAlias.isBlank() || releaseKeyPassword.isBlank()) {
+            throw GradleException(
+                "缺少发布签名配置：请设置 DAILYMIND_RELEASE_KEYSTORE、DAILYMIND_RELEASE_KEYSTORE_PASSWORD、" +
+                    "DAILYMIND_RELEASE_KEY_ALIAS、DAILYMIND_RELEASE_KEY_PASSWORD"
+            )
+        }
+    }
 }
