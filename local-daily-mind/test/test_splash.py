@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""开场动画资源检查：不启动 WebView，只核对关键步骤、跳过入口和文字。"""
+"""开场动画资源与原生启动流程检查：不启动 Android，只核对关键行为。"""
 
 from __future__ import annotations
 
@@ -7,52 +7,47 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-SPLASH = REPO / "daily-mind-app" / "app" / "src" / "main" / "assets" / "splash.html"
-MAIN_ACTIVITY = (
-    REPO / "daily-mind-app" / "app" / "src" / "main" / "java" / "com" / "xiaomazz" / "dailymind" / "MainActivity.java"
-)
+MAIN = REPO / "daily-mind-app" / "app" / "src" / "main"
+MAIN_ACTIVITY = MAIN / "java" / "com" / "xiaomazz" / "dailymind" / "MainActivity.java"
 
 
-class SplashAssetTest(unittest.TestCase):
-    def test_splash_uses_video_and_last_frame(self) -> None:
-        html = SPLASH.read_text(encoding="utf-8")
+class SplashTest(unittest.TestCase):
+    def test_splash_video_and_last_frame_resources(self) -> None:
+        video = MAIN / "res" / "raw" / "splash.mp4"
+        last = MAIN / "res" / "drawable-nodpi" / "splash_last.jpg"
+        self.assertTrue(video.is_file())
+        self.assertTrue(last.is_file())
+        self.assertGreater(video.stat().st_size, 1000)
+        self.assertGreater(last.stat().st_size, 1000)
+        # 不再用 WebView 里的 HTML 视频/旧 SVG 动画
+        self.assertFalse((MAIN / "assets" / "splash.html").exists())
+        self.assertFalse((MAIN / "assets" / "splash.mp4").exists())
 
-        # 用户提供的开场动画视频 + 停留用的最后一帧
-        self.assertIn('src="splash.mp4"', html)
-        self.assertIn('src="splash-last.jpg"', html)
-        self.assertTrue((SPLASH.parent / "splash.mp4").is_file())
-        self.assertTrue((SPLASH.parent / "splash-last.jpg").is_file())
-        self.assertGreater((SPLASH.parent / "splash.mp4").stat().st_size, 1000)
-
-        # 视频占满全屏，静音自动播放，播放完停在最后一帧
-        self.assertIn("autoplay", html)
-        self.assertIn("muted", html)
-        self.assertIn("playsinline", html)
-        self.assertIn("object-fit: cover", html)
-        self.assertIn("addEventListener('ended', finish", html)
-        self.assertIn("video.pause()", html)
-        self.assertIn("classList.add('done')", html)
-        # 点一下跳过 + 通知原生
-        self.assertIn("addEventListener('click', finish", html)
-        self.assertIn("splashDone", html)
-        # 视频异常时兜底，不会卡死启动页
-        self.assertIn("setTimeout(finish, 3200)", html)
-        self.assertIn("addEventListener('error', finish", html)
-        # 减弱动效直接停在最后一帧
-        self.assertIn("prefers-reduced-motion", html)
-
-    def test_native_waits_for_splash_then_loads_app(self) -> None:
+    def test_native_splash_behavior(self) -> None:
         java = MAIN_ACTIVITY.read_text(encoding="utf-8")
 
-        self.assertIn('webView.loadUrl("file:///android_asset/splash.html")', java)
-        self.assertIn("public void splashDone()", java)
+        # 原生 VideoView 播放，不出现 WebView 播放器控件
+        self.assertIn("new VideoView(this)", java)
+        self.assertIn('R.raw.splash', java)
+        self.assertIn("setOnPreparedListener", java)
+        self.assertIn("setOnCompletionListener", java)
+        self.assertIn("setOnErrorListener", java)
+        # 播完/点掉/出错都停在最后一帧
+        self.assertIn("R.drawable.splash_last", java)
+        self.assertIn("finishSplash()", java)
+        self.assertIn("showSplashLastFrame()", java)
+        # 点一下跳过
+        self.assertIn("setOnClickListener", java)
+        # 后台没加载完就停在最后一帧，等动画结束后再进入应用
         self.assertIn("navigateAfterSplash()", java)
-        # 后台已就绪但动画没结束时不能跳过最后一帧
         self.assertIn("if (!splashDone) return;", java)
-        # 应用真正加载完成后才允许 onNewIntent 直接刷新
-        self.assertIn("if (appLoaded && backendReady", java)
-        # 允许无声本地视频自动播放
-        self.assertIn("setMediaPlaybackRequiresUserGesture(false)", java)
+        # 应用页面画完才揭开最后一帧
+        self.assertIn("onPageFinished", java)
+        self.assertIn("hideSplashLayer()", java)
+        # 减弱动效时直接停在最后一帧
+        self.assertIn("ANIMATOR_DURATION_SCALE", java)
+        # WebView 不再自带开场 HTML
+        self.assertNotIn("splash.html", java)
 
 
 if __name__ == "__main__":

@@ -16,6 +16,9 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.VideoView;
 
 import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.PeriodicWorkRequest;
@@ -51,6 +54,10 @@ public class MainActivity extends Activity {
     private boolean splashDone = false;
     private boolean backendFailed = false;
     private boolean appLoaded = false;
+    private FrameLayout splashLayer;
+    private VideoView splashVideo;
+    private ImageView splashLast;
+    private boolean splashHidden = false;
     private String pendingSaveBase64 = null;
     private String pendingSaveName = "backup.dmbackup";
 
@@ -62,7 +69,7 @@ public class MainActivity extends Activity {
             getWindow().setNavigationBarColor(Color.parseColor("#112A53"));
         }
         webView = new WebView(this);
-        webView.setBackgroundColor(Color.parseColor("#112A53"));
+        webView.setBackgroundColor(Color.parseColor("#F7F5F0"));
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -70,8 +77,6 @@ public class MainActivity extends Activity {
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(false);
         settings.setAllowFileAccess(false);
-        // 开场动画是无声本地视频，允许自动播放
-        settings.setMediaPlaybackRequiresUserGesture(false);
         if (Build.VERSION.SDK_INT >= 21) {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
@@ -121,6 +126,7 @@ public class MainActivity extends Activity {
             @Override
             public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
                 if (failingUrl != null && failingUrl.startsWith("http://127.0.0.1:")) {
+                    hideSplashLayer();
                     view.clearHistory();
                     view.loadUrl("file:///android_asset/offline.html");
                 }
@@ -129,18 +135,130 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 if (url != null && url.startsWith("http://127.0.0.1:")) {
+                    hideSplashLayer();
                     view.evaluateJavascript(
                             "window.__dshSharePing && window.__dshSharePing();", null);
                 }
             }
         });
-        setContentView(webView);
-
-        // 开场动画：纯 SVG 描线（约 2 秒），点一下可跳过；后台加载期间停在最后一帧。
-        webView.loadUrl("file:///android_asset/splash.html");
+        FrameLayout root = new FrameLayout(this);
+        root.addView(webView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        buildSplashLayer();
+        root.addView(splashLayer, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
 
         initPortToken();
         beginStartup();
+    }
+
+    /** 开场动画：原生 VideoView 播放用户提供的视频，无播放器控件；点一下可跳过。 */
+    private void buildSplashLayer() {
+        splashLayer = new FrameLayout(this);
+        splashLayer.setBackgroundColor(Color.parseColor("#122B54"));
+        splashLayer.setClickable(true);
+        splashLayer.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                finishSplash();
+            }
+        });
+
+        splashLast = new ImageView(this);
+        splashLast.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        splashLast.setImageResource(R.drawable.splash_last);
+        splashLast.setVisibility(View.GONE);
+        splashLayer.addView(splashLast, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        boolean animate = true;
+        try {
+            float scale = Settings.Global.getFloat(getContentResolver(),
+                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+            animate = scale != 0f;
+        } catch (Throwable ignored) {
+        }
+        if (!animate) {
+            finishSplash();
+            return;
+        }
+
+        splashVideo = new VideoView(this);
+        splashVideo.setBackgroundColor(Color.parseColor("#122B54"));
+        splashLayer.addView(splashVideo, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        splashVideo.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                finishSplash();
+            }
+        });
+        splashVideo.setOnPreparedListener(new android.media.MediaPlayer.OnPreparedListener() {
+            @Override
+            public void onPrepared(android.media.MediaPlayer mp) {
+                try {
+                    mp.setLooping(false);
+                } catch (Throwable ignored) {
+                }
+                try {
+                    splashVideo.start();
+                } catch (Throwable ignored) {
+                    finishSplash();
+                }
+            }
+        });
+        splashVideo.setOnCompletionListener(new android.media.MediaPlayer.OnCompletionListener() {
+            @Override
+            public void onCompletion(android.media.MediaPlayer mp) {
+                finishSplash();
+            }
+        });
+        splashVideo.setOnErrorListener(new android.media.MediaPlayer.OnErrorListener() {
+            @Override
+            public boolean onError(android.media.MediaPlayer mp, int what, int extra) {
+                finishSplash();
+                return true;
+            }
+        });
+        splashVideo.setVideoURI(Uri.parse(
+                "android.resource://" + getPackageName() + "/" + R.raw.splash));
+    }
+
+    /** 开场视频播完 / 被点掉 / 出错：停在最后一帧；后台没好就一直停着。 */
+    private void finishSplash() {
+        if (splashDone) return;
+        splashDone = true;
+        showSplashLastFrame();
+        navigateAfterSplash();
+    }
+
+    private void showSplashLastFrame() {
+        try {
+            if (splashVideo != null) {
+                splashVideo.setOnCompletionListener(null);
+                splashVideo.setOnErrorListener(null);
+                splashVideo.stopPlayback();
+                splashVideo.setVisibility(View.GONE);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (splashLast != null) splashLast.setVisibility(View.VISIBLE);
+    }
+
+    private void hideSplashLayer() {
+        if (splashHidden) return;
+        splashHidden = true;
+        try {
+            if (splashVideo != null) splashVideo.stopPlayback();
+        } catch (Throwable ignored) {
+        }
+        if (splashLayer != null) splashLayer.setVisibility(View.GONE);
+        if (Build.VERSION.SDK_INT >= 21) {
+            getWindow().setStatusBarColor(Color.parseColor("#F7F5F0"));
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+            getWindow().setNavigationBarColor(Color.parseColor("#FFFFFF"));
+        }
     }
 
     private void initPortToken() {
@@ -302,17 +420,13 @@ public class MainActivity extends Activity {
     private void navigateAfterSplash() {
         if (!splashDone) return;
         if (backendFailed) {
+            hideSplashLayer();
             webView.loadUrl("file:///android_asset/offline.html");
             return;
         }
         if (!backendReady || appLoaded) return;
         appLoaded = true;
-        if (Build.VERSION.SDK_INT >= 21) {
-            getWindow().setStatusBarColor(Color.parseColor("#F7F5F0"));
-            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
-            getWindow().setNavigationBarColor(Color.parseColor("#FFFFFF"));
-        }
-        webView.setBackgroundColor(Color.parseColor("#F7F5F0"));
+        // 开场最后一帧继续盖着，等应用页面加载完成再揭开（onPageFinished）。
         boolean shared = handleIntent(getIntent(), true);
         if (!shared) {
             webView.loadUrl(appBaseUrl + "?t=" + token);
@@ -496,6 +610,10 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (splashLayer != null && !splashHidden) {
+            finish();
+            return;
+        }
         if (webView == null) {
             super.onBackPressed();
             return;
@@ -574,18 +692,6 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     startBackendAndLoad();
-                }
-            });
-        }
-
-        /** 开场动画结束或被点掉：交给原生决定是否进入应用。 */
-        @JavascriptInterface
-        public void splashDone() {
-            runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    MainActivity.this.splashDone = true;
-                    navigateAfterSplash();
                 }
             });
         }
