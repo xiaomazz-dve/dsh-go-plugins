@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 240" role="img" aria-label="空状态：离线或未连接">
-  <g fill="none" stroke="#C7CEE3" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M110 156 L118 156 L128 138 L140 168 L150 144 L160 170 L170 156 L186 156" stroke="#4C5BD6"/>
-    <path d="M150 82 A44 44 0 0 1 210 116" stroke="#4C5BD6"/>
-    <path d="M196 92 L224 120" stroke="#C02A1E"/>
-  </g>
-  <path d="M236 176 L240 186 L250 190 L240 194 L236 204 L232 194 L222 190 L232 186 Z" fill="#7C4DFF"/>
-</svg>

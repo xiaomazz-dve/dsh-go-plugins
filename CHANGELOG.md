@@ -2,6 +2,11 @@
 
 本项目的变更记录。更早的提交可以在 git 历史中查看。
 
+## 2026-12-30（仓库拆分）
+
+- 今日大脑（独立应用、Python 后端、DSH Go 插件 `local-daily-mind`）迁到独立仓库 [xiaomazz-dve/dailymind](https://github.com/xiaomazz-dve/dailymind)。
+- 本仓库移除每日大脑代码、应用构建/发布工作流与测试；插件列表更新为 5 个，测试入口精简为提示词教练和学习空间。
+
 ## 2026-12-30
 
 ### 正式发布（2.0.2）

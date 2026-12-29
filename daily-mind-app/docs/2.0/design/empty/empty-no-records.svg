@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 240" role="img" aria-label="空状态：还没有记录">
-  <g fill="none" stroke="#C7CEE3" stroke-width="6" stroke-linecap="round">
-    <rect x="80" y="52" width="160" height="120" rx="14" stroke="#4C5BD6"/>
-    <path d="M104 96 L216 96"/>
-    <path d="M104 124 L192 124" stroke-dasharray="2 12"/>
-    <path d="M104 152 L168 152" stroke-dasharray="2 12"/>
-  </g>
-  <path d="M236 66 L240 76 L250 80 L240 84 L236 94 L232 84 L222 80 L232 76 Z" fill="#7C4DFF"/>
-</svg>
