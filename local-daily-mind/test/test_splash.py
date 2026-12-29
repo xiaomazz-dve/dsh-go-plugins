@@ -26,12 +26,13 @@ class SplashTest(unittest.TestCase):
     def test_native_splash_behavior(self) -> None:
         java = MAIN_ACTIVITY.read_text(encoding="utf-8")
 
-        # 原生 VideoView 播放，不出现 WebView 播放器控件
-        self.assertIn("new VideoView(this)", java)
+        # 原生 TextureView + MediaPlayer 播放（不用 SurfaceView 的 VideoView，避免被 WebView 盖住）
+        self.assertIn("new TextureView(this)", java)
         self.assertIn('R.raw.splash', java)
-        self.assertIn("setOnPreparedListener", java)
+        self.assertIn("MediaPlayer.create(this, R.raw.splash)", java)
         self.assertIn("setOnCompletionListener", java)
         self.assertIn("setOnErrorListener", java)
+        self.assertNotIn("new VideoView(this)", java)
         # 播完/点掉/出错都停在最后一帧
         self.assertIn("R.drawable.splash_last", java)
         self.assertIn("finishSplash()", java)

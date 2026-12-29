@@ -4,11 +4,15 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.SurfaceTexture;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
+import android.view.Surface;
+import android.view.TextureView;
 import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -18,7 +22,6 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
-import android.widget.VideoView;
 
 import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.PeriodicWorkRequest;
@@ -55,7 +58,9 @@ public class MainActivity extends Activity {
     private boolean backendFailed = false;
     private boolean appLoaded = false;
     private FrameLayout splashLayer;
-    private VideoView splashVideo;
+    private TextureView splashVideo;
+    private MediaPlayer splashPlayer;
+    private Surface splashSurface;
     private ImageView splashLast;
     private boolean splashHidden = false;
     private String pendingSaveBase64 = null;
@@ -153,7 +158,7 @@ public class MainActivity extends Activity {
         beginStartup();
     }
 
-    /** 开场动画：原生 VideoView 播放用户提供的视频，无播放器控件；点一下可跳过。 */
+    /** 开场动画：原生 TextureView 播放用户提供的视频，无播放器控件；点一下可跳过。 */
     private void buildSplashLayer() {
         splashLayer = new FrameLayout(this);
         splashLayer.setBackgroundColor(Color.parseColor("#122B54"));
@@ -184,8 +189,9 @@ public class MainActivity extends Activity {
             return;
         }
 
-        splashVideo = new VideoView(this);
-        splashVideo.setBackgroundColor(Color.parseColor("#122B54"));
+        // 用 TextureView 播放：画面画在普通视图层里，不会被 WebView 盖住（VideoView 的 SurfaceView 在这台手机上会被盖住，只剩蓝底）。
+        splashVideo = new TextureView(this);
+        splashVideo.setOpaque(true);
         splashLayer.addView(splashVideo, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         splashVideo.setOnClickListener(new View.OnClickListener() {
@@ -194,35 +200,56 @@ public class MainActivity extends Activity {
                 finishSplash();
             }
         });
-        splashVideo.setOnPreparedListener(new android.media.MediaPlayer.OnPreparedListener() {
+        splashVideo.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override
-            public void onPrepared(android.media.MediaPlayer mp) {
-                try {
-                    mp.setLooping(false);
-                } catch (Throwable ignored) {
-                }
-                try {
-                    splashVideo.start();
-                } catch (Throwable ignored) {
-                    finishSplash();
-                }
+            public void onSurfaceTextureAvailable(SurfaceTexture surfaceTexture, int width, int height) {
+                startSplashVideo(surfaceTexture);
             }
-        });
-        splashVideo.setOnCompletionListener(new android.media.MediaPlayer.OnCompletionListener() {
+
             @Override
-            public void onCompletion(android.media.MediaPlayer mp) {
-                finishSplash();
+            public void onSurfaceTextureSizeChanged(SurfaceTexture surfaceTexture, int width, int height) {
             }
-        });
-        splashVideo.setOnErrorListener(new android.media.MediaPlayer.OnErrorListener() {
+
             @Override
-            public boolean onError(android.media.MediaPlayer mp, int what, int extra) {
-                finishSplash();
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture surfaceTexture) {
                 return true;
             }
+
+            @Override
+            public void onSurfaceTextureUpdated(SurfaceTexture surfaceTexture) {
+            }
         });
-        splashVideo.setVideoURI(Uri.parse(
-                "android.resource://" + getPackageName() + "/" + R.raw.splash));
+    }
+
+    /** 画面出来后开始播放；不需要用户点，也没有系统播放器按钮。 */
+    private void startSplashVideo(SurfaceTexture surfaceTexture) {
+        if (splashDone || splashPlayer != null) return;
+        try {
+            splashSurface = new Surface(surfaceTexture);
+            splashPlayer = MediaPlayer.create(this, R.raw.splash);
+            if (splashPlayer == null) {
+                finishSplash();
+                return;
+            }
+            splashPlayer.setLooping(false);
+            splashPlayer.setSurface(splashSurface);
+            splashPlayer.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                @Override
+                public void onCompletion(MediaPlayer mp) {
+                    finishSplash();
+                }
+            });
+            splashPlayer.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                @Override
+                public boolean onError(MediaPlayer mp, int what, int extra) {
+                    finishSplash();
+                    return true;
+                }
+            });
+            splashPlayer.start();
+        } catch (Throwable t) {
+            finishSplash();
+        }
     }
 
     /** 开场视频播完 / 被点掉 / 出错：停在最后一帧；后台没好就一直停着。 */
@@ -233,14 +260,31 @@ public class MainActivity extends Activity {
         navigateAfterSplash();
     }
 
-    private void showSplashLastFrame() {
+    private void stopSplashPlayer() {
         try {
-            if (splashVideo != null) {
-                splashVideo.setOnCompletionListener(null);
-                splashVideo.setOnErrorListener(null);
-                splashVideo.stopPlayback();
-                splashVideo.setVisibility(View.GONE);
+            if (splashPlayer != null) {
+                splashPlayer.setOnCompletionListener(null);
+                splashPlayer.setOnErrorListener(null);
+                try {
+                    splashPlayer.stop();
+                } catch (Throwable ignored) {
+                }
+                splashPlayer.release();
             }
+        } catch (Throwable ignored) {
+        }
+        splashPlayer = null;
+        try {
+            if (splashSurface != null) splashSurface.release();
+        } catch (Throwable ignored) {
+        }
+        splashSurface = null;
+    }
+
+    private void showSplashLastFrame() {
+        stopSplashPlayer();
+        try {
+            if (splashVideo != null) splashVideo.setVisibility(View.GONE);
         } catch (Throwable ignored) {
         }
         if (splashLast != null) splashLast.setVisibility(View.VISIBLE);
@@ -249,10 +293,7 @@ public class MainActivity extends Activity {
     private void hideSplashLayer() {
         if (splashHidden) return;
         splashHidden = true;
-        try {
-            if (splashVideo != null) splashVideo.stopPlayback();
-        } catch (Throwable ignored) {
-        }
+        stopSplashPlayer();
         if (splashLayer != null) splashLayer.setVisibility(View.GONE);
         if (Build.VERSION.SDK_INT >= 21) {
             getWindow().setStatusBarColor(Color.parseColor("#F7F5F0"));
