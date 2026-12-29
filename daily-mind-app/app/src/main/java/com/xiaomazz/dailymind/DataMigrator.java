@@ -61,6 +61,21 @@ public final class DataMigrator {
         return null;
     }
 
+    /** 用户第一次打开选择「空白开始」时写一个标记，以后不再询问要不要导入旧版。 */
+    public static void markFreshStart(File dataDir) {
+        try {
+            dataDir.mkdirs();
+            JSONObject meta = new JSONObject();
+            meta.put("version", 1);
+            meta.put("source", "fresh");
+            meta.put("at", new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US).format(new Date()));
+            meta.put("inboxCount", 0);
+            meta.put("files", new JSONArray());
+            writeString(new File(dataDir, "migration.json"), meta.toString(2) + "\n");
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static class Result {
         public boolean ok;
         public String message;

@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.SurfaceTexture;
+import android.graphics.drawable.GradientDrawable;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
@@ -18,7 +19,9 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.Surface;
 import android.view.TextureView;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -27,6 +30,8 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.PeriodicWorkRequest;
@@ -67,8 +72,8 @@ public class MainActivity extends Activity {
     private String token;
     private String appBaseUrl;
     private boolean backendReady = false;
-    private boolean allFilesRequested = false;
     private boolean backendStarting = false;
+    private View firstRunLayer = null;
     private boolean splashDone = false;
     private boolean backendFailed = false;
     private boolean appLoaded = false;
@@ -341,33 +346,23 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 启动前先做数据迁移：优先直接读旧目录（需“所有文件访问”），否则 SAF 让用户选。 */
+    /**
+     * 第一次启动（还没有任何私有数据）时不出系统权限弹窗，先在应用内让用户选择：
+     * 空白开始，或主动选择「导入旧版数据」。已有数据的用户直接启动。
+     */
     private void beginStartup() {
         final File dataDir = new File(getFilesDir(), "dailymind");
         new Thread(new Runnable() {
             @Override
             public void run() {
                 if (!DataMigrator.alreadyMigrated(dataDir)) {
-                    File legacy = DataMigrator.detectLegacyDir();
-                    if (legacy != null) {
-                        DataMigrator.migrate(legacy, dataDir);
-                    } else if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
-                        runOnUiThread(new Runnable() {
-                            @Override
-                            public void run() {
-                                requestAllFilesAccess();
-                            }
-                        });
-                        return;
-                    } else {
-                        runOnUiThread(new Runnable() {
-                            @Override
-                            public void run() {
-                                launchSafPicker();
-                            }
-                        });
-                        return;
-                    }
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            showFirstRunChoice(dataDir);
+                        }
+                    });
+                    return;
                 }
                 runOnUiThread(new Runnable() {
                     @Override
@@ -379,19 +374,136 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void requestAllFilesAccess() {
-        allFilesRequested = true;
-        try {
-            Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                    Uri.parse("package:" + getPackageName()));
-            startActivity(intent);
-        } catch (Exception e) {
-            try {
-                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-            } catch (Exception e2) {
-                launchSafPicker();
+    private void showFirstRunChoice(final File dataDir) {
+        if (firstRunLayer != null || backendReady || backendStarting) return;
+        if (splashLayer == null || !(splashLayer.getParent() instanceof ViewGroup)) return;
+        final float d = getResources().getDisplayMetrics().density;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setBackgroundColor(Color.parseColor("#F7F5F0"));
+        box.setPadding((int) (28 * d), (int) (24 * d), (int) (28 * d), (int) (24 * d));
+        box.setClickable(true);
+
+        TextView title = new TextView(this);
+        title.setText("每日大脑");
+        title.setTextSize(24);
+        title.setTextColor(Color.parseColor("#1E2430"));
+        title.setGravity(Gravity.CENTER);
+        box.addView(title, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        TextView desc = new TextView(this);
+        desc.setText("第一次使用\n\n如果手机里还有旧版每日大脑的数据，可以导入。\n想从头开始，就直接进入空白版。");
+        desc.setTextSize(15);
+        desc.setTextColor(Color.parseColor("#5A6475"));
+        desc.setGravity(Gravity.CENTER);
+        desc.setLineSpacing(0, 1.25f);
+        LinearLayout.LayoutParams descParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        descParams.topMargin = (int) (18 * d);
+        box.addView(desc, descParams);
+
+        TextView importBtn = new TextView(this);
+        importBtn.setText("导入旧版数据");
+        importBtn.setTextSize(16);
+        importBtn.setTextColor(Color.parseColor("#1F5C55"));
+        importBtn.setGravity(Gravity.CENTER);
+        importBtn.setPadding(0, (int) (14 * d), 0, (int) (14 * d));
+        importBtn.setBackground(outlinePill("#FFFFFF", "#C9D3D0", d));
+        importBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideFirstRunChoice();
+                beginLegacyImport(dataDir);
             }
+        });
+        LinearLayout.LayoutParams importParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        importParams.topMargin = (int) (30 * d);
+        box.addView(importBtn, importParams);
+
+        TextView blankBtn = new TextView(this);
+        blankBtn.setText("空白开始");
+        blankBtn.setTextSize(16);
+        blankBtn.setTextColor(Color.WHITE);
+        blankBtn.setGravity(Gravity.CENTER);
+        blankBtn.setPadding(0, (int) (14 * d), 0, (int) (14 * d));
+        blankBtn.setBackground(pill("#1F5C55", 14, d));
+        blankBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideFirstRunChoice();
+                DataMigrator.markFreshStart(dataDir);
+                startBackendAndLoad();
+            }
+        });
+        LinearLayout.LayoutParams blankParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        blankParams.topMargin = (int) (12 * d);
+        box.addView(blankBtn, blankParams);
+
+        firstRunLayer = box;
+        ViewGroup parent = (ViewGroup) splashLayer.getParent();
+        parent.addView(firstRunLayer, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        firstRunLayer.bringToFront();
+    }
+
+    private GradientDrawable pill(String color, float radiusDp, float density) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(Color.parseColor(color));
+        g.setCornerRadius(radiusDp * density);
+        return g;
+    }
+
+    private GradientDrawable outlinePill(String fill, String stroke, float density) {
+        GradientDrawable g = pill(fill, 14, density);
+        g.setStroke((int) density, Color.parseColor(stroke));
+        return g;
+    }
+
+    private void hideFirstRunChoice() {
+        if (firstRunLayer == null) return;
+        try {
+            ViewGroup parent = (ViewGroup) firstRunLayer.getParent();
+            if (parent != null) parent.removeView(firstRunLayer);
+        } catch (Throwable ignored) {
         }
+        firstRunLayer = null;
+    }
+
+    /**
+     * 用户主动点了「导入旧版数据」才走迁移：旧目录能直接读就迁移，否则由用户
+     * 用系统的文件夹选择器选中旧数据目录；取消或失败就从空白开始。
+     */
+    private void beginLegacyImport(final File dataDir) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) {
+                    final File legacy = DataMigrator.detectLegacyDir();
+                    if (legacy != null) {
+                        final DataMigrator.Result r = DataMigrator.migrate(legacy, dataDir);
+                        if (r != null && r.ok) {
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    startBackendAndLoad();
+                                }
+                            });
+                            return;
+                        }
+                    }
+                }
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        launchSafPicker();
+                    }
+                });
+            }
+        }).start();
     }
 
     @Override
@@ -399,15 +511,6 @@ public class MainActivity extends Activity {
         super.onResume();
         appForeground = true;
         scheduleClipboardCheck(CLIPBOARD_CHECK_DELAY_MS);
-        if (backendReady) return;
-        final File dataDir = new File(getFilesDir(), "dailymind");
-        if (DataMigrator.alreadyMigrated(dataDir)) return;
-        if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) {
-            beginStartup();
-        } else if (allFilesRequested) {
-            allFilesRequested = false;
-            launchSafPicker();
-        }
     }
 
     @Override
@@ -605,6 +708,9 @@ public class MainActivity extends Activity {
                 public void run() {
                     if (treeUri != null && !DataMigrator.alreadyMigrated(dataDir)) {
                         DataMigrator.migrateFromSaf(MainActivity.this, treeUri, dataDir);
+                    }
+                    if (!DataMigrator.alreadyMigrated(dataDir)) {
+                        DataMigrator.markFreshStart(dataDir);
                     }
                     runOnUiThread(new Runnable() {
                         @Override
