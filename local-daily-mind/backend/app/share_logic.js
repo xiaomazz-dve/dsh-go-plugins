@@ -567,6 +567,18 @@
     return { x: sx, y: p.y, side: side };
   }
 
+  // ------------------------------------------------------------ 数字滚动纯逻辑
+  // 比较上一次和本次显示的数字：位数不同或首次出现从 0 开始；相同则不动。
+  function rollDigits(prev, next) {
+    var to = String(next == null ? '' : next);
+    if (!/^\d+$/.test(to)) return null;
+    var from = String(prev == null ? '' : prev);
+    if (!/^\d+$/.test(from) || from.length !== to.length) {
+      from = new Array(to.length + 1).join('0');
+    }
+    return { from: from.split(''), to: to.split(''), changed: from !== to };
+  }
+
   // ------------------------------------------------------------ 链接导入纯逻辑
   // 用户只粘贴域名/路径时默认补 https://；其它情况原样返回，交给后端/校验处理。
   function normalizeLinkUrl(raw) {
@@ -663,6 +675,7 @@
     parseAiFabPos: parseAiFabPos,
     fabBounds: fabBounds,
     clampFabPos: clampFabPos,
-    snapFabPos: snapFabPos
+    snapFabPos: snapFabPos,
+    rollDigits: rollDigits
   };
 });

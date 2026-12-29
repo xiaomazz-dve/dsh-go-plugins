@@ -53,6 +53,8 @@
     prefs: null,
     privacy: null,
     dataStats: null,
+    rollShown: {},
+    titleShownKey: '',
     snapshots: [],
     categoriesData: null,
     prefsDraftPersonality: '',
@@ -222,9 +224,27 @@
     } catch (e) { return false; }
   }
 
-  function copyText(text) {
+  function markCopied(el) {
+    if (!el || !el.classList) return;
+    var orig = el.getAttribute('data-orig-label');
+    if (orig == null) {
+      orig = el.textContent || '复制';
+      el.setAttribute('data-orig-label', orig);
+    }
+    el.classList.remove('copied');
+    void el.offsetWidth;
+    el.classList.add('copied');
+    el.textContent = '✓ 已复制';
+    clearTimeout(el._copiedTimer);
+    el._copiedTimer = setTimeout(function () {
+      el.classList.remove('copied');
+      el.textContent = orig;
+    }, 1500);
+  }
+
+  function copyText(text, btn) {
     var s = String(text == null ? '' : text);
-    function done() { toast('已复制'); }
+    function done() { toast('已复制'); markCopied(btn); }
     function fail() { toast('复制失败，请长按手动复制', true); }
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       navigator.clipboard.writeText(s).then(done, function () { fallbackCopy(s) ? done() : fail(); });
@@ -233,6 +253,90 @@
     } else {
       fail();
     }
+  }
+
+  // ------------------------------------------------------------ 数字滚动 / 标题逐字
+  function prefersReducedMotion() {
+    try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; }
+  }
+
+  function rollHtml(value, key) {
+    var s = String(value == null ? '' : value);
+    return '<span class="num-roll" data-roll="' + esc(s) + '" data-roll-key="' + esc(key) + '">' + esc(s) + '</span>';
+  }
+
+  function buildRollNumber(el) {
+    var target = String(el.getAttribute('data-roll') || '');
+    var key = el.getAttribute('data-roll-key') || target;
+    var prev = state.rollShown && state.rollShown[key] != null ? state.rollShown[key] : '';
+    el.textContent = '';
+    if (!/^\d+$/.test(target) || prefersReducedMotion() || !Logic.rollDigits) {
+      el.textContent = target;
+      state.rollShown[key] = target;
+      return;
+    }
+    var frames = Logic.rollDigits(prev, target);
+    if (!frames) { el.textContent = target; state.rollShown[key] = target; return; }
+    var cols = [];
+    for (var i = 0; i < frames.to.length; i++) {
+      var col = document.createElement('span');
+      col.className = 'num-digit';
+      var strip = document.createElement('span');
+      strip.className = 'num-strip';
+      for (var d = 0; d < 10; d++) {
+        var cell = document.createElement('span');
+        cell.className = 'num-cell';
+        cell.textContent = String(d);
+        strip.appendChild(cell);
+      }
+      var fromDigit = Number(frames.from[i]) || 0;
+      strip.style.transform = 'translateY(-' + fromDigit + 'em)';
+      col.appendChild(strip);
+      el.appendChild(col);
+      cols.push(strip);
+    }
+    state.rollShown[key] = target;
+    if (!frames.changed) {
+      for (var j = 0; j < cols.length; j++) cols[j].style.transform = 'translateY(-' + (Number(frames.to[j]) || 0) + 'em)';
+      return;
+    }
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        for (var k = 0; k < cols.length; k++) {
+          cols[k].style.transition = 'transform 0.62s cubic-bezier(0.22, 1, 0.36, 1) ' + (k * 0.045) + 's';
+          cols[k].style.transform = 'translateY(-' + (Number(frames.to[k]) || 0) + 'em)';
+        }
+      });
+    });
+  }
+
+  function animateRollNumbers(root) {
+    var els = (root || document).querySelectorAll('[data-roll]');
+    for (var i = 0; i < els.length; i++) buildRollNumber(els[i]);
+  }
+
+  function applyTitleReveal() {
+    var el = document.querySelector('#today-summary .card-title');
+    if (!el) return;
+    var t = state.today;
+    var daily = t && t.daily;
+    var key = 'today-summary:' + (daily ? String(daily.generatedAt || '') : 'none') + '|' + String((t && t.date) || '');
+    if (state.titleShownKey === key) return;
+    state.titleShownKey = key;
+    var text = el.textContent || '';
+    if (!text || prefersReducedMotion()) return;
+    el.textContent = '';
+    el.classList.add('title-reveal');
+    var frag = document.createDocumentFragment();
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      var span = document.createElement('span');
+      span.className = 'title-char';
+      span.style.animationDelay = (i * 0.045) + 's';
+      span.textContent = ch === ' ' ? '\u00a0' : ch;
+      frag.appendChild(span);
+    }
+    el.appendChild(frag);
   }
 
   function sanitizeError(text) {
@@ -2184,6 +2288,7 @@
     var prevTab = state._renderedTab;
     var scrollY = window.scrollY;
     var prevSheetKey = state._renderedSheetKey;
+    var wasAgentOpen = !!state._renderedAgentOpen;
     var oldSheet = document.querySelector('.sheet');
     var oldSheetScroll = oldSheet ? oldSheet.scrollTop : 0;
     var oldAgentBody = document.querySelector('.assistant-body');
@@ -2203,6 +2308,8 @@
     }
 
     view.innerHTML = viewHtml();
+    animateRollNumbers(view);
+    applyTitleReveal();
     var sheetKey = state.sheet ? sheetKeyOf(state.sheet) : '';
     sheetRoot.innerHTML = state.sheet ? sheetHtml() : '';
     // 同一个弹层里的操作重绘时，不重播“滑上来”动画，否则屏幕会跳一下
@@ -2218,6 +2325,10 @@
     if (agentRoot) {
       agentRoot.className = 'assistant-root' + (state.assistant.open ? ' open' : '');
       agentRoot.innerHTML = state.assistant.open ? assistantHtml() : '';
+      if (state.assistant.open && !wasAgentOpen) {
+        var panelEl = agentRoot.querySelector('.assistant-panel');
+        if (panelEl) panelEl.classList.add('panel-enter');
+      }
     }
     var fabRoot = document.getElementById('ai-fab-root');
     if (fabRoot) {
@@ -2239,6 +2350,7 @@
     if (pickerRoot) pickerRoot.innerHTML = state.picker ? pickerHtml() : '';
     state._renderedSheetKey = sheetKey;
     state._renderedTab = state.tab;
+    state._renderedAgentOpen = !!state.assistant.open;
 
     // 回到前台或数据刷新时，保留还没保存的输入（记一条/主题/模型设置等）
     if (Logic.restoreInputs) Logic.restoreInputs(document, snap);
@@ -2343,7 +2455,7 @@
     var daily = t.daily;
     var html = '<div class="card hero" id="today-summary">';
     if (daily) {
-      html += '<div class="card-head"><div><h3 class="card-title">今天的总结</h3><p class="card-sub">' + esc(fmtDateTime(daily.generatedAt)) + ' · ' + (daily.itemCount || 0) + ' 条记录</p></div><button class="btn-link" data-act="gen-today" ' + (state.generating ? 'disabled' : '') + '>' + (state.generating ? '生成中…' : '重新生成') + '</button></div>';
+      html += '<div class="card-head"><div><h3 class="card-title">今天的总结</h3><p class="card-sub">' + esc(fmtDateTime(daily.generatedAt)) + ' · ' + rollHtml(daily.itemCount || 0, 'summary-count') + ' 条记录</p></div><button class="btn-link" data-act="gen-today" ' + (state.generating ? 'disabled' : '') + '>' + (state.generating ? '生成中…' : '重新生成') + '</button></div>';
       if (daily.error) {
         html += modelNoticeHtml({ kind: daily.errorKind || '', message: daily.error }) + '<div class="muted tiny">模型失败时下面按来源列出原始记录。</div>';
       }
@@ -2390,7 +2502,7 @@
     var pendingToday = enabled.filter(function (s) { return s.pending === true; });
     var doneToday = enabled.filter(function (s) { return s.ok === true; });
 
-    var parts = ['今天已导入 ' + todayCount + ' 条记录'];
+    var parts = ['今天已导入 ' + rollHtml(todayCount, 'today-count') + ' 条记录'];
     if (enabled.length) {
       if (failedToday.length) parts.push(failedToday.length + ' 个来源失败');
       else if (pendingToday.length) parts.push(pendingToday.length + ' 个来源还没读');
@@ -2398,7 +2510,7 @@
     }
     var subtitle = parts.join(' · ');
 
-    var html = '<div class="card" id="today-progress"><div class="card-head"><div><h3 class="card-title">今天进度</h3><p class="card-sub">' + esc(subtitle) + '</p></div>' +
+    var html = '<div class="card" id="today-progress"><div class="card-head"><div><h3 class="card-title">今天进度</h3><p class="card-sub">' + subtitle + '</p></div>' +
       '<button class="btn small" data-act="open-sources">管理来源</button></div>';
     if (!rows.length) {
       html += '<p class="muted small mb-0">还没有导入来源。点「管理来源」添加，再用下面的「导入聊天记录」导进来。</p>';
@@ -2622,7 +2734,7 @@
   function reportHtml(report, type) {
     var label = type === 'daily' ? '日报' : type === 'monthly' ? '月报' : '周报';
     var html = '<div class="card">';
-    html += '<div class="card-head"><div><h3 class="card-title">' + esc(label) + ' · ' + esc(fmtDateCN(report.date || state.reportDate)) + '</h3><p class="card-sub">' + (report.generatedAt ? esc(fmtDateTime(report.generatedAt)) + ' 生成' : '') + (report.itemCount != null ? ' · ' + report.itemCount + ' 条记录' : '') + '</p></div></div>';
+    html += '<div class="card-head"><div><h3 class="card-title">' + esc(label) + ' · ' + esc(fmtDateCN(report.date || state.reportDate)) + '</h3><p class="card-sub">' + (report.generatedAt ? esc(fmtDateTime(report.generatedAt)) + ' 生成' : '') + (report.itemCount != null ? ' · ' + rollHtml(report.itemCount, 'report-count') + ' 条记录' : '') + '</p></div></div>';
     if (report.error) html += modelNoticeHtml({ kind: report.errorKind || '', message: report.error }) + '<div class="muted tiny">模型失败时下面保留原始记录或按来源汇总。</div>';
     html += '<p class="summary-text">' + md(report.summary || '（暂无总结）') + '</p>';
     if (type === 'daily') {
@@ -4455,7 +4567,7 @@
     if (act === 'open-settings') { state.modelTest = null; resetModelFormUi(); openSheet({ type: 'settings' }); loadModel(); return; }
     if (act === 'refresh-today') { loadToday(); return; }
     if (act === 'gen-today') { generateDaily(); return; }
-    if (act === 'copy-error') { copyText(sanitizeError(el.dataset.text)); return; }
+    if (act === 'copy-error') { copyText(sanitizeError(el.dataset.text), el); return; }
     if (act === 'action') { doAction(el.dataset.key, el.dataset.op, el.dataset.days); return; }
     if (act === 'dismiss-confirm') { dismissWithConfirm(el.dataset.key, el.dataset.days); return; }
     if (act === 'open-item') { openItem(el.dataset.id); return; }
