@@ -33,7 +33,6 @@ import androidx.work.PeriodicWorkRequest;
 import androidx.work.WorkManager;
 
 import com.chaquo.python.Python;
-import com.chaquo.python.android.AndroidPlatform;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -457,9 +456,7 @@ public class MainActivity extends Activity {
                     // Web 前端从 assets 解包到私有目录，供 Python 后端托管
                     File webDir = new File(dataDir, "webapp");
                     copyAssetDir("app", webDir);
-                    if (!Python.isStarted()) {
-                        Python.start(new AndroidPlatform(MainActivity.this));
-                    }
+                    PythonRuntime.ensureStarted(MainActivity.this);
                     Python py = Python.getInstance();
                     py.getModule("embedded").callAttr(
                             "start", port, token, dataDir.getAbsolutePath(),

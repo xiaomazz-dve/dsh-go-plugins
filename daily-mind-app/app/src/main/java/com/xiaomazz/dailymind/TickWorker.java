@@ -7,7 +7,6 @@ import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 
 import com.chaquo.python.Python;
-import com.chaquo.python.android.AndroidPlatform;
 
 import java.io.File;
 
@@ -24,9 +23,7 @@ public class TickWorker extends Worker {
         try {
             Context ctx = getApplicationContext();
             File dataDir = new File(ctx.getFilesDir(), "dailymind");
-            if (!Python.isStarted()) {
-                Python.start(new AndroidPlatform(ctx));
-            }
+            PythonRuntime.ensureStarted(ctx);
             Python.getInstance().getModule("embedded").callAttr("tick", dataDir.getAbsolutePath());
             return Result.success();
         } catch (Throwable t) {
