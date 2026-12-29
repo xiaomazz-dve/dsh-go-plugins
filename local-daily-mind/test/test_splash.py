@@ -14,27 +14,32 @@ MAIN_ACTIVITY = (
 
 
 class SplashAssetTest(unittest.TestCase):
-    def test_splash_has_four_steps_and_text(self) -> None:
+    def test_splash_uses_video_and_last_frame(self) -> None:
         html = SPLASH.read_text(encoding="utf-8")
 
-        self.assertIn("今日大脑", html)
-        self.assertIn("把今天看到的，收成一页", html)
-        # 圆环 → 书页 → 中线 → 大脑轮廓 → 纹路 → 底部文字
-        for name in ("ringDraw", "bookDraw", "spineDraw", "brainDraw", "gyrusDraw", "titleIn", "taglineIn"):
-            self.assertIn(name, html)
-        # 只用描线：每个描线元素用 pathLength=1 归一化 dashed 动画
-        self.assertGreaterEqual(html.count('pathLength="1"'), 10)
-        # 总时长约 2 秒
-        self.assertIn("2000ms", html)
-        self.assertIn("setTimeout(finish, 2000)", html)
+        # 用户提供的开场动画视频 + 停留用的最后一帧
+        self.assertIn('src="splash.mp4"', html)
+        self.assertIn('src="splash-last.jpg"', html)
+        self.assertTrue((SPLASH.parent / "splash.mp4").is_file())
+        self.assertTrue((SPLASH.parent / "splash-last.jpg").is_file())
+        self.assertGreater((SPLASH.parent / "splash.mp4").stat().st_size, 1000)
+
+        # 视频占满全屏，静音自动播放，播放完停在最后一帧
+        self.assertIn("autoplay", html)
+        self.assertIn("muted", html)
+        self.assertIn("playsinline", html)
+        self.assertIn("object-fit: cover", html)
+        self.assertIn("addEventListener('ended', finish", html)
+        self.assertIn("video.pause()", html)
+        self.assertIn("classList.add('done')", html)
         # 点一下跳过 + 通知原生
-        self.assertIn("document.addEventListener('click', finish", html)
+        self.assertIn("addEventListener('click', finish", html)
         self.assertIn("splashDone", html)
+        # 视频异常时兜底，不会卡死启动页
+        self.assertIn("setTimeout(finish, 3200)", html)
+        self.assertIn("addEventListener('error', finish", html)
         # 减弱动效直接停在最后一帧
         self.assertIn("prefers-reduced-motion", html)
-        # 不加弹跳 / 闪光
-        self.assertNotIn("radial-gradient", html)
-        self.assertNotIn("box-shadow", html)
 
     def test_native_waits_for_splash_then_loads_app(self) -> None:
         java = MAIN_ACTIVITY.read_text(encoding="utf-8")
@@ -46,6 +51,8 @@ class SplashAssetTest(unittest.TestCase):
         self.assertIn("if (!splashDone) return;", java)
         # 应用真正加载完成后才允许 onNewIntent 直接刷新
         self.assertIn("if (appLoaded && backendReady", java)
+        # 允许无声本地视频自动播放
+        self.assertIn("setMediaPlaybackRequiresUserGesture(false)", java)
 
 
 if __name__ == "__main__":
