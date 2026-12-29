@@ -14,5 +14,3 @@ local.properties
 app/src/main/python/
 app/src/main/assets/app/
 
-# 离线语音模型（约 30MB），由 fetch_tts_model.sh / CI 在构建前下载，不进 git
-app/src/main/assets/tts/

@@ -38,21 +38,6 @@ jobs:
         with:
           gradle-version: '8.13'
 
-      - name: Download offline TTS model (vits-icefall-zh-aishell3)
-        run: |
-          set -euo pipefail
-          DEST="daily-mind-app/app/src/main/assets/tts"
-          rm -rf "$DEST"
-          mkdir -p "$DEST"
-          curl -L --retry 3 -o /tmp/tts-model.tar.bz2 \
-            https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-icefall-zh-aishell3.tar.bz2
-          tar xjf /tmp/tts-model.tar.bz2 -C /tmp/
-          # 只打包 TTS 需要的文件；rule.far（180MB，多语言规则）本模型用不到，不放进 APK
-          for f in model.onnx lexicon.txt tokens.txt phone.fst date.fst number.fst; do
-            cp "/tmp/vits-icefall-zh-aishell3/$f" "$DEST/"
-          done
-          ls -lh "$DEST"
-
       - name: Build debug APK
         working-directory: daily-mind-app
         run: gradle --no-daemon assembleDebug

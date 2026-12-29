@@ -39,13 +39,9 @@ public class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQUEST = 1001;
     private static final int MIGRATION_DIR_REQUEST = 1002;
     private static final int SAVE_FILE_REQUEST = 1003;
-    /** 麦克风权限申请（语音输入）用的请求码。 */
-    public static final int REQUEST_RECORD_AUDIO = 2001;
 
     private WebView webView;
     private ValueCallback<Uri[]> filePathCallback;
-    private VoiceController voiceController;
-    private OfflineTtsEngine offlineTts;
     private int port;
     private String token;
     private String appBaseUrl;
@@ -75,31 +71,6 @@ public class MainActivity extends Activity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
         webView.addJavascriptInterface(new Bridge(), "DailyMindAndroid");
-        voiceController = new VoiceController(this, new VoiceController.Listener() {
-            @Override
-            public void runJs(String expression) {
-                if (webView == null) return;
-                try {
-                    webView.evaluateJavascript(expression, null);
-                } catch (Throwable ignored) {
-                }
-            }
-        });
-        offlineTts = new OfflineTtsEngine(this, new OfflineTtsEngine.Listener() {
-            @Override
-            public void runJs(String expression) {
-                if (webView == null) return;
-                try {
-                    webView.evaluateJavascript(expression, null);
-                } catch (Throwable ignored) {
-                }
-            }
-        }, new OfflineTtsEngine.Fallback() {
-            @Override
-            public void speakSystem(String text) {
-                if (voiceController != null) voiceController.speak(text);
-            }
-        });
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
@@ -242,30 +213,6 @@ public class MainActivity extends Activity {
         } else if (allFilesRequested) {
             allFilesRequested = false;
             launchSafPicker();
-        }
-    }
-
-    @Override
-    protected void onPause() {
-        super.onPause();
-        if (voiceController != null) voiceController.onPause();
-        if (offlineTts != null) offlineTts.onPause();
-    }
-
-    @Override
-    protected void onDestroy() {
-        if (voiceController != null) voiceController.destroy();
-        if (offlineTts != null) offlineTts.destroy();
-        super.onDestroy();
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQUEST_RECORD_AUDIO) {
-            boolean granted = grantResults != null && grantResults.length > 0
-                    && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
-            if (voiceController != null) voiceController.onPermissionResult(granted);
         }
     }
 
@@ -619,133 +566,5 @@ public class MainActivity extends Activity {
             });
         }
 
-        /** 语音输入：开始听（没有麦克风权限时会触发系统申请）。 */
-        @JavascriptInterface
-        public void voiceStart() {
-            if (voiceController != null) voiceController.startListening();
-        }
-
-        /** 语音输入：提前结束识别（尽量返回已识别的文字）。 */
-        @JavascriptInterface
-        public void voiceStop() {
-            if (voiceController != null) voiceController.stopListening();
-        }
-
-        /** 语音输入：取消识别，不产生结果。 */
-        @JavascriptInterface
-        public void voiceCancel() {
-            if (voiceController != null) voiceController.cancelListening();
-        }
-
-        /** 返回 JSON：识别服务 / 播报 / 麦克风权限 / 语言，供前端判断降级。 */
-        @JavascriptInterface
-        public String voiceState() {
-            return voiceController != null ? voiceController.voiceState() : "{\"recognizer\":false,\"tts\":false,\"permission\":\"unknown\",\"language\":\"zh-CN\"}";
-        }
-
-        /** 预热语音播报（TextToSpeech 初始化）。 */
-        @JavascriptInterface
-        public void ensureTts() {
-            if (voiceController != null) voiceController.ensureTts();
-        }
-
-        /** 语音播报：读出一段最终回复文本。 */
-        @JavascriptInterface
-        public void speak(final String text) {
-            if (voiceController != null) voiceController.speak(text);
-        }
-
-        /** 停止播报。 */
-        @JavascriptInterface
-        public void stopSpeak() {
-            if (voiceController != null) voiceController.stopSpeak();
-        }
-
-        /** 打开应用设置页（麦克风被永久拒绝时引导授权）。 */
-        @JavascriptInterface
-        public void openAppSettings() {
-            runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.parse("package:" + getPackageName()));
-                        startActivity(intent);
-                    } catch (Throwable ignored) {
-                    }
-                }
-            });
-        }
-
-        /** 播报是否可用（"true"/"false"）。 */
-        @JavascriptInterface
-        public String ttsAvailable() {
-            return (voiceController != null && voiceController.isTtsAvailable()) ? "true" : "false";
-        }
-
-        /** 语音识别服务是否可用（"true"/"false"）。 */
-        @JavascriptInterface
-        public String voiceAvailable() {
-            return (voiceController != null && voiceController.isRecognitionAvailable()) ? "true" : "false";
-        }
-
-        // 别名，贴合前端更直白的命名。
-        @JavascriptInterface
-        public void startListening() {
-            voiceStart();
-        }
-
-        @JavascriptInterface
-        public void stopListening() {
-            voiceStop();
-        }
-
-        // ---- 内置离线语音（sherpa-onnx 多说话人）----
-
-        /** 离线语音模型是否已加载好（"true"/"false"）。 */
-        @JavascriptInterface
-        public String packAvailable() {
-            return (offlineTts != null && offlineTts.isAvailable()) ? "true" : "false";
-        }
-
-        /** 返回 4 个推荐音色的 JSON 数组：[{id,name,sid,sampleRate}]。 */
-        @JavascriptInterface
-        public String voicePackList() {
-            return offlineTts != null ? offlineTts.voicePackList() : "[]";
-        }
-
-        /** 选中一个音色（id 来自 voicePackList）。 */
-        @JavascriptInterface
-        public void setVoicePack(final String id) {
-            if (offlineTts != null) offlineTts.setVoicePack(id);
-        }
-
-        /** 设置离线语音语速（0.5–2.0，字符串形式的浮点数）。 */
-        @JavascriptInterface
-        public void setVoiceSpeed(final String speed) {
-            if (offlineTts == null) return;
-            try {
-                offlineTts.setSpeed(Float.parseFloat(String.valueOf(speed).trim()));
-            } catch (Throwable ignored) {
-            }
-        }
-
-        /** 用离线语音朗读；没加载好 / 合成失败时自动回退系统 TextToSpeech。 */
-        @JavascriptInterface
-        public void speakPack(final String text) {
-            if (offlineTts != null) offlineTts.speak(text);
-        }
-
-        /** 停止离线语音播报。 */
-        @JavascriptInterface
-        public void stopPack() {
-            if (offlineTts != null) offlineTts.stopPack();
-        }
-
-        /** 试听某个音色（id 来自 voicePackList）。 */
-        @JavascriptInterface
-        public void previewPack(final String id) {
-            if (offlineTts != null) offlineTts.previewPack(id);
-        }
     }
 }
